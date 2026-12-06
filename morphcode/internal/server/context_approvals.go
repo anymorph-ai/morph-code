@@ -1,0 +1,894 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"mime"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/router"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/store"
+)
+
+// compactSummaryPrefix opens legacy fallback compaction notes stored before CompactionMeta existed.
+// A new agent session reads the conversation from the latest compaction summary on, so the compacted part
+// is not replayed.
+const compactSummaryPrefix = "[대화 요약]"
+
+// compactMarkerContent is the concise display label stored on every compaction system message.
+// Detailed fallback handoff summaries live inside Message.Compaction.Summary and are never rendered as chat prose.
+const compactMarkerContent = "컨텍스트 압축됨"
+
+// legacyNativeCompactContent is the display text older daemons stored for native compaction.
+const legacyNativeCompactContent = "대화 컨텍스트를 압축했습니다."
+
+// Limits of a fallback compaction summary.
+const (
+	compactRequestLimit  = 12
+	compactDecisionLimit = 8
+	compactLineChars     = 300
+	compactFileLimit     = 40
+)
+
+// daemonCapabilities are the features this daemon serves, for the apps to turn on matching UI.
+func daemonCapabilities() []string {
+	caps := []string{
+		"session_resume",
+		"native_fork",
+		"fork_worktree",
+		"approval_rules",
+		"approval_feedback",
+		"approval_previews",
+		"compact",
+		"token_usage",
+		"thread_pinning",
+		"attachments",
+		"steer",
+		"claude_interactive_approvals",
+		"codex_elicitation",
+		"plan_approval",
+		"pr_details",
+		"ci_logs",
+		"commit_log",
+		"code_review",
+		"cli_sessions",
+		"hooks",
+		"shared_hooks",
+		"auto_compact",
+		"native_claude_compact",
+		"morph_harness",
+		"custom_providers",
+		"provider_harness_switch",
+		"orchestrator_model",
+		"loop",
+		"cost_breakdown",
+	}
+	return caps
+}
+
+// --- Provider sessions and token usage ---
+
+// persistProviderSession keeps a provider session an adapter created for the thread, so the thread continues it
+// after a daemon restart. The map is replaced, never changed in place, since threads read earlier share it.
+func (s *Server) persistProviderSession(threadID string, provider model.Provider, sessionID, accountID string) {
+	if threadID == "" || provider == "" || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	_, _ = s.store.MarkThread(threadID, func(t *model.Thread) {
+		sessions := maps.Clone(t.ProviderSessions)
+		if sessions == nil {
+			sessions = map[string]string{}
+		}
+		sessions[string(provider)] = sessionID
+		t.ProviderSessions = sessions
+		t.ProviderSessionAccountID = accountID
+	})
+}
+
+// resetThreadSessions makes every adapter forget the thread's provider session and drops the stored ones, so the
+// thread's next turn starts a new session from the conversation the server passes.
+func (s *Server) resetThreadSessions(threadID string) {
+	s.orch.ResetThread(threadID)
+	_, _ = s.store.MarkThread(threadID, func(t *model.Thread) {
+		t.ProviderSessions = nil
+		t.ProviderSessionAccountID = ""
+	})
+}
+
+// persistUsage keeps the thread's latest token usage.
+func (s *Server) persistUsage(threadID string, usage *model.TokenUsage) {
+	if usage == nil {
+		return
+	}
+	cp := *usage
+	_, _ = s.store.MarkThread(threadID, func(t *model.Thread) { t.Usage = &cp })
+}
+
+// observeTurnEvent keeps what a turn's stream reports about the thread itself, such as its token usage.
+func (s *Server) observeTurnEvent(threadID string, ev model.StreamEvent) {
+	if ev.Type == "token_usage" && ev.Usage != nil {
+		s.persistUsage(threadID, ev.Usage)
+	}
+}
+
+// --- Attachments ---
+
+var imageExtensions = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".heic": true}
+
+func isImageAttachment(att model.ImageInput) bool {
+	if strings.HasPrefix(strings.ToLower(att.MimeType), "image/") {
+		return true
+	}
+	name := att.Path
+	if name == "" {
+		name = att.Name
+	}
+	return imageExtensions[strings.ToLower(filepath.Ext(name))]
+}
+
+// resolveAttachment fills an uploaded file's path, name and type from its artifact.
+func (s *Server) resolveAttachment(att model.ImageInput) model.ImageInput {
+	if att.ID != "" && (att.Path == "" || att.Name == "" || att.MimeType == "") {
+		if art, err := s.store.GetArtifact(att.ID); err == nil {
+			if att.Path == "" {
+				att.Path = art.FilePath
+			}
+			if att.Name == "" {
+				att.Name = art.Name
+			}
+			if att.MimeType == "" {
+				att.MimeType = art.MimeType
+			}
+		}
+	}
+	if att.Name == "" && att.Path != "" {
+		att.Name = filepath.Base(att.Path)
+	}
+	if att.MimeType == "" && att.Path != "" {
+		att.MimeType = mime.TypeByExtension(strings.ToLower(filepath.Ext(att.Path)))
+	}
+	return att
+}
+
+// attachmentInputs splits a request's file attachments: images go to the agent as images, other files (PDF, CSV,
+// JSON, code) are named with their paths in front of the request so every CLI can read them. It also returns
+// the cards the request shows them with.
+func (s *Server) attachmentInputs(atts []model.ImageInput) ([]model.ImageInput, string, []model.TurnBlock) {
+	var images []model.ImageInput
+	var lines []string
+	var blocks []model.TurnBlock
+	for idx, raw := range atts {
+		att := s.resolveAttachment(raw)
+		urlStr := att.URL
+		if urlStr == "" && att.ID != "" {
+			urlStr = "/v1/code/artifacts/" + att.ID + "/content"
+		}
+		block := model.TurnBlock{
+			ID:         fmt.Sprintf("blk-uatt-%d", idx),
+			Kind:       model.BlockArtifact,
+			Title:      att.Name,
+			ArtifactID: att.ID,
+			MimeType:   att.MimeType,
+			FilePath:   att.Path,
+			Status:     "ok",
+		}
+		if isImageAttachment(att) {
+			images = append(images, att)
+			block.ArtifactKind = "image"
+			block.ImageURL = urlStr
+		} else {
+			block.ArtifactKind = "file"
+			location := att.Path
+			if location == "" {
+				location = urlStr
+			}
+			if location != "" {
+				label := att.Name
+				if att.MimeType != "" {
+					label += " (" + att.MimeType + ")"
+				}
+				lines = append(lines, "- "+label+": "+location)
+			}
+		}
+		blocks = append(blocks, block)
+	}
+	note := ""
+	if len(lines) > 0 {
+		note = "[첨부 파일]\n" + strings.Join(lines, "\n")
+	}
+	return images, note, blocks
+}
+
+// imageBlocks is how a request's pasted images show in the conversation.
+func imageBlocks(images []model.ImageInput) []model.TurnBlock {
+	var blocks []model.TurnBlock
+	for idx, img := range images {
+		urlStr := img.URL
+		if urlStr == "" && img.ID != "" {
+			urlStr = "/v1/code/artifacts/" + img.ID + "/content"
+		}
+		blocks = append(blocks, model.TurnBlock{
+			ID:           fmt.Sprintf("blk-uimg-%d", idx),
+			Kind:         model.BlockArtifact,
+			Title:        img.Name,
+			ArtifactID:   img.ID,
+			ArtifactKind: "image",
+			MimeType:     img.MimeType,
+			FilePath:     img.Path,
+			ImageURL:     urlStr,
+			Status:       "ok",
+		})
+	}
+	return blocks
+}
+
+// expandInput is input sent into a running turn with its attachments: the request text with the files named,
+// and every image.
+func (s *Server) expandInput(in model.PromptInput) (string, []model.ImageInput) {
+	images, note, _ := s.attachmentInputs(in.Attachments)
+	prompt := strings.TrimSpace(in.Prompt)
+	if note != "" {
+		prompt = strings.TrimSpace(prompt + "\n\n" + note)
+	}
+	return prompt, slices.Concat(in.Images, images)
+}
+
+// --- Tool approvals ---
+
+// planApprovalKind is the action kind of an agent's implementation plan waiting for the member's approval.
+const planApprovalKind = "plan_approval"
+
+// harnessDenyReason is what the agent reads when the member's permission rules block a tool call.
+const harnessDenyReason = "하네스 권한 규칙(deny)에 의해 차단되었습니다."
+
+// planChoices carries the execution mode and context a member picked on a plan approval from the decision to
+// the turn waiting on it, keyed by server and approval.
+var planChoices sync.Map
+
+type planChoiceKey struct {
+	server     *Server
+	approvalID string
+}
+
+type planChoice struct {
+	targetAccessMode model.AccessMode
+	clearContext     bool
+}
+
+// requestToolApproval pauses a live CLI tool call on the member. The member's harness permission rules come
+// first: a deny rule blocks the call, an allow rule runs it unless the action is sensitive, and an ask rule
+// always shows a card. Otherwise Full access (for non-sensitive actions), a thread-wide approval or a saved
+// prefix rule allows it at once, and anything else shows an approval card with the command, diff or plan and
+// waits for the decision and the member's feedback.
+func (s *Server) requestToolApproval(ctx context.Context, req harness.ToolApprovalRequest) (harness.ApprovalOutcome, error) {
+	preview := harness.NormalizeCommandPreview(req.CommandPreview)
+	alwaysAsk := false
+	// A plan approval is the member's review of the agent's plan, never a tool call a rule decides.
+	if req.ActionKind != planApprovalKind {
+		switch s.harnessPermission(req.MemberID, req.ProjectID, approvalToolNames(req), approvalTarget(req, preview)) {
+		case "deny":
+			return harness.ApprovalOutcome{Decision: model.ApprovalDenied, Reason: harnessDenyReason}, nil
+		case "allow":
+			if !model.SensitiveActionKinds[req.ActionKind] {
+				return harness.ApprovalOutcome{Decision: model.ApprovalAllowOnce}, nil
+			}
+		case "ask":
+			alwaysAsk = true
+		}
+	}
+	if !alwaysAsk && model.AllowsThreadWideApproval(req.ActionKind) {
+		if th, err := s.store.GetThread(req.ThreadID); err == nil && th.AccessMode == model.AccessFullAccess {
+			return harness.ApprovalOutcome{Decision: model.ApprovalAllowOnce, Reason: "full_access"}, nil
+		}
+	}
+	if !alwaysAsk && s.store.HasThreadWideApproval(req.ThreadID, req.ActionKind) {
+		return harness.ApprovalOutcome{Decision: model.ApprovalAllowThread}, nil
+	}
+	if !alwaysAsk && preview != "" && s.store.MatchesApprovalRule(req.MemberID, req.ProjectID, req.ActionKind, preview) {
+		return harness.ApprovalOutcome{Decision: model.ApprovalAllowOnce}, nil
+	}
+	prefix := strings.TrimSpace(req.CommandPrefix)
+	if prefix == "" && preview != "" {
+		prefix = harness.CommandPrefixOf(preview)
+	}
+	apr, err := s.store.CreateApproval(model.Approval{
+		ThreadID:           req.ThreadID,
+		ProjectID:          req.ProjectID,
+		MemberID:           req.MemberID,
+		Target:             req.Target,
+		ActionKind:         req.ActionKind,
+		Title:              req.Title,
+		Summary:            req.Summary,
+		Payload:            req.Payload,
+		CommandPreview:     preview,
+		DiffPreview:        req.DiffPreview,
+		PlanContent:        req.PlanContent,
+		CommandPrefix:      prefix,
+		AllowPrefixAllowed: model.AllowsPrefixApproval(req.ActionKind) && prefix != "",
+	})
+	if err != nil {
+		return harness.ApprovalOutcome{Decision: model.ApprovalDenied}, err
+	}
+	decisions := s.watchApproval(apr.ID)
+	defer s.unwatchApproval(apr.ID, decisions)
+	choiceKey := planChoiceKey{server: s, approvalID: apr.ID}
+	defer planChoices.Delete(choiceKey)
+
+	block := approvalBlock(apr)
+	s.publish(model.StreamEvent{
+		Type:      "approval_required",
+		ThreadID:  req.ThreadID,
+		Block:     &block,
+		Approval:  &apr,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	})
+	if runner := s.turnHookRunner(req.MemberID, req.ProjectID); runner != nil {
+		go runner(context.Background(), harness.HookInvocation{
+			Event:     "Notification",
+			ToolName:  req.ToolName,
+			Message:   apr.Title + ": " + apr.Summary,
+			MemberID:  req.MemberID,
+			ProjectID: req.ProjectID,
+			ThreadID:  req.ThreadID,
+		})
+	}
+
+	select {
+	case dec := <-decisions:
+		outcome := harness.ApprovalOutcome{Decision: dec}
+		if decided, err := s.store.GetApproval(apr.ID); err == nil {
+			outcome.Reason = decided.DecisionReason
+		}
+		if choice, ok := planChoices.LoadAndDelete(choiceKey); ok {
+			outcome.TargetAccessMode = choice.(planChoice).targetAccessMode
+			outcome.ClearContext = choice.(planChoice).clearContext
+		}
+		// The saved rule covers later calls; this call runs once.
+		if outcome.Decision == model.ApprovalAllowPrefix {
+			outcome.Decision = model.ApprovalAllowOnce
+		}
+		return outcome, nil
+	case <-ctx.Done():
+		_, _ = s.store.DecideApproval(apr.ID, model.ApprovalDenied, "system-cancel")
+		return harness.ApprovalOutcome{Decision: model.ApprovalDenied}, errors.New("approval cancelled")
+	}
+}
+
+// requestToolApprovalDecision is requestToolApproval for an adapter that reads only the decision.
+func (s *Server) requestToolApprovalDecision(ctx context.Context, req harness.ToolApprovalRequest) (model.ApprovalDecision, error) {
+	outcome, err := s.requestToolApproval(ctx, req)
+	return outcome.Decision, err
+}
+
+// approvalToolNames are the names a member's permission rule may give an approval's tool: the CLI's tool name,
+// the action kind, and for an adapter that reports no tool name the tools Claude Code calls for that kind.
+func approvalToolNames(req harness.ToolApprovalRequest) []string {
+	names := []string{req.ToolName, req.ActionKind}
+	if req.ToolName == "" {
+		switch req.ActionKind {
+		case "tool_command":
+			names = append(names, "Bash")
+		case "tool_file_change":
+			names = append(names, "Edit", "Write")
+		}
+	}
+	return names
+}
+
+// approvalTarget is what a permission rule's pattern matches for an approval: the command, else the file or
+// URL in the tool's input.
+func approvalTarget(req harness.ToolApprovalRequest, preview string) string {
+	if preview != "" {
+		return preview
+	}
+	var input map[string]any
+	if json.Unmarshal([]byte(req.Payload), &input) != nil {
+		return ""
+	}
+	for _, key := range []string{"file_path", "notebook_path", "path", "url"} {
+		if value, ok := input[key].(string); ok && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+// approvalBlock is the inline card for an approval.
+func approvalBlock(apr model.Approval) model.TurnBlock {
+	return model.TurnBlock{
+		ID:                 "blk-apr-" + apr.ID,
+		Kind:               model.BlockLocalApproval,
+		Title:              apr.Title,
+		Content:            apr.Summary,
+		Status:             string(apr.Status),
+		ApprovalID:         apr.ID,
+		ActionKind:         apr.ActionKind,
+		AllowThreadAllowed: apr.AllowThreadAllowed,
+		Command:            apr.CommandPreview,
+		Diff:               apr.DiffPreview,
+	}
+}
+
+// --- Approval rules ---
+
+func (s *Server) handleListApprovalRules(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"rules": s.store.ListApprovalRules(memberFromReq(r))})
+}
+
+func (s *Server) handleCreateApprovalRule(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Prefix     string `json:"prefix"`
+		ActionKind string `json:"actionKind"`
+		ProjectID  string `json:"projectId"`
+		Scope      string `json:"scope"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json"})
+		return
+	}
+	projectID := strings.TrimSpace(body.ProjectID)
+	if strings.EqualFold(strings.TrimSpace(body.Scope), "global") {
+		projectID = ""
+	}
+	if projectID != "" {
+		if _, ok := s.memberProject(r, projectID); !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "project_not_found"})
+			return
+		}
+	}
+	rule, err := s.store.CreateApprovalRule(model.ApprovalRule{
+		MemberID:   memberFromReq(r),
+		ProjectID:  projectID,
+		ActionKind: strings.TrimSpace(body.ActionKind),
+		Prefix:     body.Prefix,
+	})
+	if err != nil {
+		writeApprovalRuleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"rule": rule})
+}
+
+func (s *Server) handleDeleteApprovalRule(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.store.DeleteApprovalRule(memberFromReq(r), id); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, store.ErrNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": "approval_rule_not_found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
+}
+
+// writeApprovalRuleError answers a rule the store refused: 422 for a sensitive action, 400 for a bad prefix.
+func writeApprovalRuleError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrPrefixApprovalBlock):
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+	case errors.Is(err, store.ErrInvalidApprovalRule):
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+	default:
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+	}
+}
+
+// --- Compaction ---
+
+// handleCompactThread shrinks a thread's context: natively when its provider can compact the session, otherwise
+// by replacing the provider session with a structured summary of the conversation kept in CompactionMeta.Summary.
+func (s *Server) handleCompactThread(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	th, ok := s.memberThread(r, id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "thread_not_found"})
+		return
+	}
+	lt, ok := s.reserveTurn(id)
+	if !ok {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "thread_busy"})
+		return
+	}
+	defer s.releaseTurn(id, lt)
+	// Native CLI compaction (Codex, Claude, agy) invokes the model to summarize and can take up to ~60s.
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	out, err := s.compactThread(ctx, th, memberFromReq(r), "manual")
+	if errors.Is(err, errNothingToCompact) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "nothing_to_compact"})
+		return
+	}
+	if err != nil {
+		writeTurnError(w, err)
+		return
+	}
+	s.broadcast(model.StreamEvent{
+		Type:      "compacted",
+		ThreadID:  id,
+		Message:   &out.note,
+		Thread:    &out.thread,
+		Usage:     out.usage,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "native": out.native, "summary": out.summary, "message": out.note, "thread": out.thread, "usage": out.usage})
+}
+
+// errNothingToCompact reports a thread with no conversation to compact.
+var errNothingToCompact = errors.New("nothing_to_compact")
+
+// compactResult is what compacting a thread left: the note in the conversation, the summary of a fallback
+// compaction, and the thread with its new context size.
+type compactResult struct {
+	native  bool
+	summary string
+	note    model.Message
+	thread  model.Thread
+	usage   *model.TokenUsage
+}
+
+// compactThread shrinks a thread's context natively when its provider can compact the session, otherwise by
+// replacing the provider session with a structured summary stored inside Message.Compaction.Summary.
+// The caller holds the thread's turn reservation.
+func (s *Server) compactThread(ctx context.Context, th model.Thread, memberID, trigger string) (compactResult, error) {
+	id := th.ID
+	if trigger == "" {
+		trigger = "manual"
+	}
+	msgs := s.store.ListMessages(id)
+	if len(msgs) == 0 {
+		return compactResult{}, errNothingToCompact
+	}
+	var preTokens int64
+	if th.Usage != nil {
+		preTokens = th.Usage.ContextTokens
+	}
+	req := s.sessionTurnRequest(th, memberID)
+	nativeRes, nativeErr := s.orch.Compact(ctx, req)
+	if nativeErr == nil {
+		meta := &model.CompactionMeta{
+			Trigger:   trigger,
+			Native:    true,
+			PreTokens: preTokens,
+		}
+		updated := th
+		var updatedUsage *model.TokenUsage
+		if nativeRes != nil {
+			if nativeRes.PreTokens > 0 {
+				meta.PreTokens = nativeRes.PreTokens
+			}
+			if nativeRes.Usage != nil {
+				u := *nativeRes.Usage
+				if u.ContextWindow == 0 {
+					if th.Usage != nil && th.Usage.ContextWindow > 0 {
+						u.ContextWindow = th.Usage.ContextWindow
+					} else {
+						u.ContextWindow = harness.ContextWindowForModel(th.Model)
+					}
+				}
+				if u.ContextTokens > 0 {
+					meta.PostTokens = u.ContextTokens
+				}
+				updated, _ = s.store.MarkThread(id, func(t *model.Thread) { t.Usage = &u })
+				updatedUsage = &u
+				s.broadcast(model.StreamEvent{Type: "token_usage", ThreadID: id, Usage: &u, Thread: &updated, Timestamp: time.Now().UTC().Format(time.RFC3339)})
+			} else if nativeRes.PostTokens > 0 {
+				meta.PostTokens = nativeRes.PostTokens
+			}
+		}
+		if updatedUsage == nil {
+			if cur, err := s.store.GetThread(id); err == nil {
+				updated = cur
+				updatedUsage = cur.Usage
+			}
+		}
+		note, err := s.store.AppendMessage(model.Message{
+			ThreadID:   id,
+			Role:       "system",
+			Content:    compactMarkerContent,
+			Compaction: meta,
+		})
+		if err != nil {
+			return compactResult{}, err
+		}
+		return compactResult{native: true, note: note, thread: updated, usage: updatedUsage}, nil
+	}
+	if !errors.Is(nativeErr, harness.ErrCompactUnsupported) {
+		log.Printf("compact: thread %s: native compaction failed, summarizing instead: %v", id, nativeErr)
+	}
+
+	summary := buildCompactSummary(msgs)
+	s.resetThreadSessions(id)
+	postTokens := harness.EstimateTokens(summary)
+	note, err := s.store.AppendMessage(model.Message{
+		ThreadID: id,
+		Role:     "system",
+		Content:  compactMarkerContent,
+		Compaction: &model.CompactionMeta{
+			Trigger:    trigger,
+			Native:     false,
+			PreTokens:  preTokens,
+			PostTokens: postTokens,
+			Summary:    summary,
+		},
+	})
+	if err != nil {
+		return compactResult{}, err
+	}
+	usage := model.TokenUsage{}
+	if th.Usage != nil {
+		usage = *th.Usage
+	}
+	usage.ContextTokens = postTokens
+	if usage.ContextWindow == 0 {
+		usage.ContextWindow = harness.ContextWindowForModel(th.Model)
+	}
+	updated, _ := s.store.MarkThread(id, func(t *model.Thread) { t.Usage = &usage })
+	s.broadcast(model.StreamEvent{Type: "token_usage", ThreadID: id, Usage: &usage, Thread: &updated, Timestamp: time.Now().UTC().Format(time.RFC3339)})
+	return compactResult{summary: summary, note: note, thread: updated, usage: &usage}, nil
+}
+
+// MaybeAutoCompact compacts a member's thread whose context has reached the auto-compaction threshold in the
+// member's harness settings, for providers without native CLI auto-compaction (such as DeepSeek).
+// Providers whose official CLIs compact natively (Codex, Claude, agy) manage auto-compaction inside their own
+// sessions, so Morph leaves them alone instead of resetting their sessions.
+func (s *Server) MaybeAutoCompact(ctx context.Context, memberID, threadID string) (bool, error) {
+	th, err := s.store.GetThread(threadID)
+	if err != nil || !ownedBy(th.MemberID, memberID) {
+		return false, errThreadNotFound
+	}
+	if s.threadUsesNativeAutoCompact(th) {
+		return false, nil
+	}
+	if !s.autoCompactDue(memberID, th) {
+		return false, nil
+	}
+	lt, ok := s.reserveTurn(threadID)
+	if !ok {
+		return false, nil
+	}
+	defer s.releaseTurn(threadID, lt)
+	// The turn that just ended may have changed the thread; decide on its latest state.
+	if th, err = s.store.GetThread(threadID); err != nil {
+		return false, err
+	}
+	if s.threadUsesNativeAutoCompact(th) || !s.autoCompactDue(memberID, th) {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	out, err := s.compactThread(ctx, th, memberID, "auto")
+	if errors.Is(err, errNothingToCompact) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	s.broadcast(model.StreamEvent{
+		Type:      "auto_compacted",
+		ThreadID:  threadID,
+		Message:   &out.note,
+		Thread:    &out.thread,
+		Usage:     out.usage,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	})
+	return true, nil
+}
+
+// threadUsesNativeAutoCompact reports whether the thread's provider handles auto-compaction inside its own CLI.
+func (s *Server) threadUsesNativeAutoCompact(th model.Thread) bool {
+	provider := th.Provider
+	if provider == "" {
+		provider, _ = router.ResolveModelProvider(th.Model, "")
+	}
+	return s.orch.HasNativeAutoCompact(provider)
+}
+
+// autoCompactDue reports whether a thread's context has reached the member's auto-compaction threshold.
+func (s *Server) autoCompactDue(memberID string, th model.Thread) bool {
+	settings := s.LoadHarnessSettings(memberID, th.ProjectID)
+	if settings.AutoCompactEnabled != nil && !*settings.AutoCompactEnabled {
+		return false
+	}
+	if th.Usage == nil || th.Usage.ContextWindow <= 0 {
+		return false
+	}
+	threshold := harness.MorphAutoCompactThreshold(settings.AutoCompactTokens, th.Usage.ContextWindow)
+	return threshold > 0 && th.Usage.ContextTokens >= threshold
+}
+
+// turnHookRunner builds a HookRunnerFunc that evaluates the member's global + project HarnessHooks.
+func (s *Server) turnHookRunner(memberID, projectID string) harness.HookRunnerFunc {
+	return func(ctx context.Context, inv harness.HookInvocation) harness.HookOutcome {
+		settings := s.LoadHarnessSettings(memberID, projectID)
+		if len(settings.Hooks) == 0 {
+			return harness.HookOutcome{}
+		}
+		return harness.ExecuteHooks(ctx, settings.Hooks, inv)
+	}
+}
+
+// sessionTurnRequest is a request that reaches the thread's provider session outside a turn, to fork or compact it.
+func (s *Server) sessionTurnRequest(th model.Thread, memberID string) harness.TurnRequest {
+	workDir := th.WorktreePath
+	if strings.TrimSpace(workDir) == "" {
+		if proj, err := s.store.GetProject(th.ProjectID); err == nil {
+			workDir = proj.WorkspacePath
+		}
+	}
+	provider := th.Provider
+	if provider == "" {
+		provider, _ = router.ResolveModelProvider(th.Model, "")
+	}
+	settings := s.LoadHarnessSettings(memberID, th.ProjectID)
+	req := harness.TurnRequest{
+		MemberID:               memberID,
+		ProjectID:              th.ProjectID,
+		WorkspacePath:          workDir,
+		ThreadID:               th.ID,
+		ModelID:                th.Model,
+		Provider:               provider,
+		ExecutionTarget:        th.ExecutionTarget.Normalized(),
+		AccessMode:             th.AccessMode,
+		ReasoningEffort:        th.ReasoningEffort,
+		ServiceTier:        th.ServiceTier,
+		DataRoot:           s.opts.DataRoot,
+		MCPConfigPath:      filepath.Join(s.memberStateRoot(memberID), "mcp.json"),
+		ProviderSessions:   maps.Clone(th.ProviderSessions),
+		NetworkSandbox:     settings.NetworkSandbox,
+		AutoCompactEnabled: settings.AutoCompactEnabled,
+		AutoCompactTokens:  settings.AutoCompactTokens,
+		ProviderHarnesses:  settings.ProviderHarnesses,
+		OrchestratorModel:  settings.OrchestratorModel,
+		WorkerDefaultModel: settings.WorkerDefaultModel,
+		WorkerEffort:       model.ReasoningEffort(settings.WorkerEffort),
+		WorkerHarnesses:    settings.WorkerHarnesses,
+		HookRunner:         s.turnHookRunner(memberID, th.ProjectID),
+		OnSessionID: func(p model.Provider, sessionID, accountID string) {
+			s.persistProviderSession(th.ID, p, sessionID, accountID)
+		},
+	}
+	s.attachPlugins(&req)
+	return req
+}
+
+// isCompactionMessage reports whether m is a context compaction divider (structured or legacy).
+func isCompactionMessage(m model.Message) bool {
+	if m.Compaction != nil {
+		return true
+	}
+	if m.Role != "system" {
+		return false
+	}
+	trimmed := strings.TrimSpace(m.Content)
+	return strings.HasPrefix(trimmed, compactSummaryPrefix) ||
+		trimmed == legacyNativeCompactContent ||
+		trimmed == compactMarkerContent
+}
+
+// compactSummaryText returns the internal handoff summary carried by a fallback compaction message,
+// or "" for native compaction markers and ordinary messages.
+func compactSummaryText(m model.Message) string {
+	if m.Compaction != nil {
+		return strings.TrimSpace(m.Compaction.Summary)
+	}
+	if m.Role == "system" {
+		trimmed := strings.TrimSpace(m.Content)
+		if strings.HasPrefix(trimmed, compactSummaryPrefix) {
+			return strings.TrimSpace(strings.TrimPrefix(trimmed, compactSummaryPrefix))
+		}
+	}
+	return ""
+}
+
+func isCompactSummary(m model.Message) bool {
+	return compactSummaryText(m) != ""
+}
+
+// compactedHistory is msgs[:end] from the latest compaction summary on, the part of the conversation a new agent
+// session still needs. A summary at or after end leaves nothing: it reaches the agent as a note instead.
+func compactedHistory(msgs []model.Message, end int) []model.Message {
+	start := 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if isCompactSummary(msgs[i]) {
+			start = i
+			break
+		}
+	}
+	if start > end {
+		start = end
+	}
+	return msgs[start:end]
+}
+
+// buildCompactSummary sums up a conversation for a session that starts over: what was asked, what was decided or
+// answered, which files changed, and the to-dos the latest plan left open.
+func buildCompactSummary(msgs []model.Message) string {
+	msgs = compactedHistory(msgs, len(msgs))
+	var earlier string
+	var requests, decisions []string
+	files := map[string]bool{}
+	var openTodos []string
+	for _, m := range msgs {
+		text := strings.TrimSpace(m.Content)
+		switch {
+		case isCompactSummary(m):
+			earlier = compactSummaryText(m)
+		case m.Role == "user" && text != "":
+			requests = append(requests, clipLine(text))
+		case m.Role == "assistant" && text != "":
+			decisions = append(decisions, clipLine(text))
+		}
+		for _, change := range m.FileChanges {
+			files[change.Path] = true
+		}
+		for _, b := range m.Blocks {
+			if b.FilePath != "" && b.ToolKind == model.ToolKindEdit {
+				files[b.FilePath] = true
+			}
+			if b.ToolName == "plan" && b.Content != "" {
+				openTodos = openTodos[:0]
+				for _, line := range strings.Split(b.Content, "\n") {
+					line = strings.TrimSpace(line)
+					if strings.HasPrefix(line, "[ ]") || strings.HasPrefix(line, "[~]") {
+						openTodos = append(openTodos, strings.TrimSpace(line[3:]))
+					}
+				}
+			}
+		}
+	}
+	var b strings.Builder
+	section := func(title string, lines []string) {
+		if len(lines) == 0 {
+			return
+		}
+		b.WriteString("## " + title + "\n")
+		for _, line := range lines {
+			b.WriteString("- " + line + "\n")
+		}
+		b.WriteString("\n")
+	}
+	if earlier != "" {
+		b.WriteString("## 이전 요약\n" + earlier + "\n\n")
+	}
+	section("요청", lastN(requests, compactRequestLimit))
+	section("결정과 결과", lastN(decisions, compactDecisionLimit))
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	if len(paths) > compactFileLimit {
+		paths = append(paths[:compactFileLimit], fmt.Sprintf("외 %d개", len(paths)-compactFileLimit))
+	}
+	section("수정한 파일", paths)
+	section("남은 할 일", openTodos)
+	return strings.TrimSpace(b.String())
+}
+
+func clipLine(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if runes := []rune(text); len(runes) > compactLineChars {
+		text = string(runes[:compactLineChars]) + "…"
+	}
+	return text
+}
+
+func lastN(items []string, n int) []string {
+	if len(items) > n {
+		return items[len(items)-n:]
+	}
+	return items
+}

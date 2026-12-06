@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  morphcode-go:
+    name: morphcode (Go)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: morphcode
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: morphcode/go.mod
+          cache-dependency-path: morphcode/go.sum
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test (race)
+        run: go test -race ./...
+
+      - name: Build binary
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/morphcode ./cmd/morphcode
+
+  macos-app:
+    name: Morph Code (macOS)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: morphcode/go.mod
+          cache-dependency-path: morphcode/go.sum
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      - name: Swift package tests (MorphCore)
+        working-directory: apple/Packages/MorphCore
+        run: swift test
+
+      - name: Generate Xcode project
+        working-directory: apple
+        run: xcodegen generate
+
+      - name: Build Morph Code (macOS + bundled morphcode)
+        working-directory: apple
+        run: |
+          xcodebuild \
+            -project MorphCode.xcodeproj \
+            -scheme MorphCode \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            build

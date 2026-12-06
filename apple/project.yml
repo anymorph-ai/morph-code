@@ -1,0 +1,38 @@
+name: MorphCode
+options:
+  bundleIdPrefix: ai.anymorph
+  deploymentTarget:
+    macOS: "15.0"
+  xcodeVersion: "16.4"
+
+packages:
+  MorphCore:
+    path: Packages/MorphCore
+
+targets:
+  MorphCode:
+    type: application
+    platform: macOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: Apps/Shared
+      - path: Apps/MorphMac
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.anymorph.morphcode
+        PRODUCT_NAME: Morph Code
+        SWIFT_VERSION: "6.0"
+        INFOPLIST_FILE: Apps/MorphMac/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        MACOSX_DEPLOYMENT_TARGET: "15.0"
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: Apps/MorphMac/MorphMac.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    dependencies:
+      - package: MorphCore
+    postCompileScripts:
+      - name: Bundle morphcode Helper
+        script: |
+          bash "$PROJECT_DIR/scripts/bundle-morphcode.sh"
+        basedOnDependencyAnalysis: false

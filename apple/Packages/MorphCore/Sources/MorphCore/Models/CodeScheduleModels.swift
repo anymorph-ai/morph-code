@@ -1,0 +1,392 @@
+import Foundation
+
+/// One time a scheduled task ran or was skipped.
+public struct CodeScheduleRun: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let threadId: String?
+    /// "schedule" for a run the recurrence started, "manual" for 지금 실행.
+    public let trigger: String
+    /// "started", "skipped" (the thread was still busy) or "failed" (the run could not start).
+    public let status: String
+    public let note: String?
+    public let startedAt: String
+
+    public init(id: String, threadId: String? = nil, trigger: String, status: String, note: String? = nil, startedAt: String) {
+        self.id = id
+        self.threadId = threadId
+        self.trigger = trigger
+        self.status = status
+        self.note = note
+        self.startedAt = startedAt
+    }
+}
+
+/// A scheduled task: a prompt an agent runs on a recurrence, the way Codex runs automations. A task with a thread runs
+/// in that thread each time; one without starts a new thread in its project for every run.
+public struct CodeSchedule: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let memberId: String
+    public let title: String
+    public let prompt: String
+    public let projectId: String
+    public let threadId: String?
+    public let rrule: String
+    public let timezone: String
+    public let model: String
+    public let reasoningEffort: String?
+    public let accessMode: String?
+    public let enabled: Bool
+    public let nextRunAt: String?
+    public let lastRunAt: String?
+    /// The latest runs, newest first.
+    public let runs: [CodeScheduleRun]
+    /// "member" for a task made in the app, "agent" for one an agent made after the member approved it.
+    public let createdBy: String?
+    public let createdAt: String
+    public let updatedAt: String
+
+    public init(
+        id: String,
+        memberId: String,
+        title: String,
+        prompt: String,
+        projectId: String,
+        threadId: String? = nil,
+        rrule: String,
+        timezone: String = "Asia/Seoul",
+        model: String = "",
+        reasoningEffort: String? = nil,
+        accessMode: String? = nil,
+        enabled: Bool = true,
+        nextRunAt: String? = nil,
+        lastRunAt: String? = nil,
+        runs: [CodeScheduleRun] = [],
+        createdBy: String? = nil,
+        createdAt: String,
+        updatedAt: String
+    ) {
+        self.id = id
+        self.memberId = memberId
+        self.title = title
+        self.prompt = prompt
+        self.projectId = projectId
+        self.threadId = threadId
+        self.rrule = rrule
+        self.timezone = timezone
+        self.model = model
+        self.reasoningEffort = reasoningEffort
+        self.accessMode = accessMode
+        self.enabled = enabled
+        self.nextRunAt = nextRunAt
+        self.lastRunAt = lastRunAt
+        self.runs = runs
+        self.createdBy = createdBy
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
+/// A scheduled task to create or the fields to change. Fields left nil keep their value.
+public struct CodeScheduleInput: Encodable, Sendable, Equatable {
+    public var title: String?
+    public var prompt: String?
+    public var projectId: String?
+    public var threadId: String?
+    public var rrule: String?
+    public var timezone: String?
+    public var model: String?
+    public var reasoningEffort: CodeReasoningEffort?
+    public var accessMode: CodeAccessMode?
+    public var enabled: Bool?
+    /// ISO-8601 timestamp for a one-shot scheduled run.
+    public var runAt: String?
+    /// Relative delay in seconds for a one-shot scheduled run.
+    public var afterSeconds: Int?
+
+    public init(
+        title: String? = nil,
+        prompt: String? = nil,
+        projectId: String? = nil,
+        threadId: String? = nil,
+        rrule: String? = nil,
+        timezone: String? = nil,
+        model: String? = nil,
+        reasoningEffort: CodeReasoningEffort? = nil,
+        accessMode: CodeAccessMode? = nil,
+        enabled: Bool? = nil,
+        runAt: String? = nil,
+        afterSeconds: Int? = nil
+    ) {
+        self.title = title
+        self.prompt = prompt
+        self.projectId = projectId
+        self.threadId = threadId
+        self.rrule = rrule
+        self.timezone = timezone
+        self.model = model
+        self.reasoningEffort = reasoningEffort
+        self.accessMode = accessMode
+        self.enabled = enabled
+        self.runAt = runAt
+        self.afterSeconds = afterSeconds
+    }
+}
+
+public struct CodeScheduleRunResponse: Decodable, Sendable, Equatable {
+    public let schedule: CodeSchedule
+    public let run: CodeScheduleRun
+}
+
+/// A scheduled task's recurrence as the editor shows it: a preset with its time, or a rule typed by hand. It reads and
+/// writes the RFC 5545 RRULE subset morphcode runs (morphcode/internal/schedule).
+public struct CodeScheduleCadence: Equatable, Sendable {
+    public enum Kind: String, CaseIterable, Identifiable, Sendable {
+        case everyMinutes, hourly, daily, weekdays, weekly, monthly, custom
+
+        public var id: String { rawValue }
+
+        public var label: String {
+            switch self {
+            case .everyMinutes: return "몇 분마다"
+            case .hourly: return "매시간"
+            case .daily: return "매일"
+            case .weekdays: return "평일"
+            case .weekly: return "매주"
+            case .monthly: return "매월"
+            case .custom: return "직접 입력"
+            }
+        }
+    }
+
+    public var kind: Kind
+    public var hour: Int
+    public var minute: Int
+    /// ISO weekdays, 1 for Monday through 7 for Sunday.
+    public var weekdays: Set<Int>
+    public var monthDay: Int
+    public var minuteInterval: Int
+    public var customRule: String
+
+    /// The shortest minute loop morphcode runs (supports `/loop 1m ...`).
+    public static let minMinuteInterval = 1
+
+    static let dayCodes = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+    /// Weekday names for ISO weekdays 1 (Monday) through 7, at index weekday - 1.
+    public static let dayNames = ["월", "화", "수", "목", "금", "토", "일"]
+
+    public init(
+        kind: Kind = .daily,
+        hour: Int = 9,
+        minute: Int = 0,
+        weekdays: Set<Int> = [1],
+        monthDay: Int = 1,
+        minuteInterval: Int = 30,
+        customRule: String = ""
+    ) {
+        self.kind = kind
+        self.hour = hour
+        self.minute = minute
+        self.weekdays = weekdays
+        self.monthDay = monthDay
+        self.minuteInterval = minuteInterval
+        self.customRule = customRule
+    }
+
+    /// Reads a stored rule back into the preset it came from, or into a rule typed by hand.
+    public init(rrule: String) {
+        self.init()
+        let parts = Self.parts(of: rrule)
+        let interval = Int(parts["INTERVAL"] ?? "1") ?? 1
+        let hours = Self.numbers(parts["BYHOUR"])
+        let minutes = Self.numbers(parts["BYMINUTE"])
+        let days = (parts["BYDAY"]?.split(separator: ",") ?? []).compactMap { Self.dayCodes.firstIndex(of: String($0)).map { $0 + 1 } }
+        let monthDays = Self.numbers(parts["BYMONTHDAY"])
+        let oneTime = hours.count <= 1 && minutes.count <= 1
+        hour = hours.first ?? 9
+        minute = minutes.first ?? 0
+        customRule = Self.stripPrefix(rrule)
+        switch parts["FREQ"] {
+        case "MINUTELY" where hours.isEmpty && minutes.isEmpty && days.isEmpty:
+            kind = .everyMinutes
+            minuteInterval = interval
+        case "HOURLY" where interval == 1 && hours.isEmpty && minutes.count <= 1 && days.isEmpty:
+            kind = .hourly
+        case "DAILY" where interval == 1 && oneTime && days.isEmpty:
+            kind = .daily
+        case "WEEKLY" where interval == 1 && oneTime && Set(days) == [1, 2, 3, 4, 5]:
+            kind = .weekdays
+        case "WEEKLY" where interval == 1 && oneTime && !days.isEmpty:
+            kind = .weekly
+            weekdays = Set(days)
+        case "MONTHLY" where interval == 1 && oneTime && monthDays.count <= 1:
+            kind = .monthly
+            monthDay = monthDays.first ?? 1
+        default:
+            kind = .custom
+        }
+    }
+
+    public var rrule: String {
+        let time = "BYHOUR=\(hour);BYMINUTE=\(minute)"
+        switch kind {
+        case .everyMinutes:
+            return "FREQ=MINUTELY;INTERVAL=\(max(Self.minMinuteInterval, minuteInterval))"
+        case .hourly:
+            return "FREQ=HOURLY;BYMINUTE=\(minute)"
+        case .daily:
+            return "FREQ=DAILY;\(time)"
+        case .weekdays:
+            return "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;\(time)"
+        case .weekly:
+            let days = (1...7).filter { weekdays.contains($0) }.map { Self.dayCodes[$0 - 1] }
+            return "FREQ=WEEKLY;BYDAY=\((days.isEmpty ? ["MO"] : days).joined(separator: ","));\(time)"
+        case .monthly:
+            return "FREQ=MONTHLY;BYMONTHDAY=\(monthDay);\(time)"
+        case .custom:
+            return Self.stripPrefix(customRule)
+        }
+    }
+
+    /// A rule in the member's words, such as "평일 09:00" or "매월 1일 18:00", worded like the approval cards an agent's
+    /// request shows (server/src/plugins/morph-workspace.ts). A rule outside the subset stays as written.
+    public static func label(for rrule: String, timezone: String? = nil) -> String {
+        let parts = Self.parts(of: rrule)
+        let interval = max(1, Int(parts["INTERVAL"] ?? "1") ?? 1)
+        let hours = numbers(parts["BYHOUR"])
+        let minutes = numbers(parts["BYMINUTE"])
+        let times = (hours.isEmpty ? [9] : hours)
+            .flatMap { h in (minutes.isEmpty ? [0] : minutes).map { m in String(format: "%02d:%02d", h, m) } }
+            .joined(separator: ", ")
+        let days = (parts["BYDAY"]?.split(separator: ",") ?? []).map { code in
+            dayCodes.firstIndex(of: String(code)).map { dayNames[$0] } ?? String(code)
+        }
+        let zone = timezone.map { $0.isEmpty || $0 == "Asia/Seoul" ? "" : " (\($0))" } ?? ""
+        let words: String
+        switch parts["FREQ"] {
+        case "MINUTELY":
+            words = "\(interval)분마다"
+        case "HOURLY":
+            let at = minutes.isEmpty ? "0" : minutes.map(String.init).joined(separator: ", ")
+            words = "\(interval == 1 ? "매시간" : "\(interval)시간마다") \(at)분"
+        case "DAILY":
+            words = "\(interval == 1 ? "매일" : "\(interval)일마다") \(times)"
+        case "WEEKLY":
+            let named = days.isEmpty ? "월" : days.joined(separator: "·")
+            let which = named == "월·화·수·목·금" && interval == 1 ? "평일" : "\(interval == 1 ? "매주" : "\(interval)주마다") \(named)"
+            words = "\(which) \(times)"
+        case "MONTHLY":
+            let monthDays = numbers(parts["BYMONTHDAY"])
+            let on = (monthDays.isEmpty ? [1] : monthDays).map(String.init).joined(separator: ", ")
+            words = "\(interval == 1 ? "매월" : "\(interval)개월마다") \(on)일 \(times)"
+        default:
+            return rrule
+        }
+        return words + zone
+    }
+
+    /// How often a rule runs in a word or two, such as "매일", "평일" or "30분마다", for the 예약됨 list.
+    public static func shortLabel(for rrule: String) -> String {
+        let cadence = CodeScheduleCadence(rrule: rrule)
+        switch cadence.kind {
+        case .everyMinutes:
+            return "\(cadence.minuteInterval)분마다"
+        case .custom:
+            return "직접 정한 주기"
+        default:
+            return cadence.kind.label
+        }
+    }
+
+    static func stripPrefix(_ rule: String) -> String {
+        let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.uppercased().hasPrefix("RRULE:") ? String(trimmed.dropFirst(6)) : trimmed
+    }
+
+    static func parts(of rule: String) -> [String: String] {
+        var parts: [String: String] = [:]
+        for part in stripPrefix(rule).split(separator: ";") {
+            let pair = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces).uppercased() }
+            if pair.count == 2, !pair[0].isEmpty, !pair[1].isEmpty {
+                parts[pair[0]] = pair[1]
+            }
+        }
+        return parts
+    }
+
+    static func numbers(_ list: String?) -> [Int] {
+        (list?.split(separator: ",") ?? []).compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+    }
+}
+
+/// Parsed `/loop` composer command backed by morphcode's unified scheduler (`FREQ=MINUTELY|HOURLY|DAILY`).
+/// Supports `/loop 5m <prompt>`, `/loop 2h <prompt>`, `/loop <prompt>` (defaults to 10m like Claude Code),
+/// and `/loop stop` to pause active loops on the current thread.
+public enum CodeLoopCommand: Equatable, Sendable {
+    case start(rrule: String, intervalLabel: String, prompt: String)
+    case stop
+    case help(String)
+
+    public static let usageHelp = "사용법: /loop 5m CI 상태 확인해줘 (기본 10분 · 중지: /loop stop)"
+
+    public static func parse(_ raw: String) -> CodeLoopCommand? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        guard lower == "/loop" || lower.hasPrefix("/loop ") || lower.hasPrefix("/loop\n") || lower.hasPrefix("/loop\t") else {
+            return nil
+        }
+        let rest = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if rest.isEmpty {
+            return .help(usageHelp)
+        }
+        let restLower = rest.lowercased()
+        if ["stop", "off", "cancel", "clear", "중지", "취소", "끄기"].contains(restLower) {
+            return .stop
+        }
+
+        // Check whether the first token is an interval like `5m`, `1m`, `2h`, `1d`, `10분`, `1시간`.
+        let firstSplit = rest.firstIndex(where: \.isWhitespace)
+        let firstToken = firstSplit.map { String(rest[..<$0]) } ?? rest
+        let remainder = firstSplit.map { String(rest[$0...]).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+
+        if let parsed = parseInterval(firstToken) {
+            guard !remainder.isEmpty else {
+                return .help("반복할 지시를 함께 입력해 주세요. 예: /loop \(firstToken) CI 상태 확인해줘")
+            }
+            return .start(rrule: parsed.rrule, intervalLabel: parsed.label, prompt: remainder)
+        }
+
+        // No explicit interval token: default to 10 minutes (matching Claude Code's `/loop` default).
+        return .start(rrule: "FREQ=MINUTELY;INTERVAL=10", intervalLabel: "10분마다", prompt: rest)
+    }
+
+    private static func parseInterval(_ token: String) -> (rrule: String, label: String)? {
+        let t = token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let suffixes: [(suffix: String, freq: String, maxVal: Int, unit: String)] = [
+            ("min", "MINUTELY", 1440, "분마다"),
+            ("mins", "MINUTELY", 1440, "분마다"),
+            ("m", "MINUTELY", 1440, "분마다"),
+            ("분", "MINUTELY", 1440, "분마다"),
+            ("hr", "HOURLY", 168, "시간마다"),
+            ("hrs", "HOURLY", 168, "시간마다"),
+            ("h", "HOURLY", 168, "시간마다"),
+            ("시간", "HOURLY", 168, "시간마다"),
+            ("d", "DAILY", 365, "일마다"),
+            ("일", "DAILY", 365, "일마다"),
+        ]
+        for spec in suffixes {
+            guard t.hasSuffix(spec.suffix) else { continue }
+            let numStr = String(t.dropLast(spec.suffix.count))
+            guard !numStr.isEmpty, numStr.allSatisfy(\.isNumber), let n = Int(numStr), n >= 1, n <= spec.maxVal else {
+                continue
+            }
+            let rrule = n == 1 && spec.freq != "MINUTELY"
+                ? "FREQ=\(spec.freq)"
+                : "FREQ=\(spec.freq);INTERVAL=\(n)"
+            let label = (spec.freq == "HOURLY" && n == 1) ? "매시간"
+                : (spec.freq == "DAILY" && n == 1) ? "매일"
+                : "\(n)\(spec.unit)"
+            return (rrule, label)
+        }
+        return nil
+    }
+}

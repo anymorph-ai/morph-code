@@ -1,0 +1,52 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:1.00000,1.00000,1.00000,1.00000",
+          "srgb:0.93500,0.93500,0.94500,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.13500,0.13500,0.14500,1.00000",
+          "srgb:0.04500,0.04500,0.05200,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name-specializations": [
+            {
+              "value": "morph-face-light.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "morph-face-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "morph-face-dark.svg"
+            }
+          ],
+          "name": "MorphFace"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      },
+      "specular": true
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
