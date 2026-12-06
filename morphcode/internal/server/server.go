@@ -138,6 +138,7 @@ func New(st *store.Store, providers *router.ProviderStore, opts Options) *Server
 				model.ProviderDeepSeek: native,
 			},
 			NativeCLIAdapters: map[model.Provider]harness.Adapter{
+				model.ProviderAgy:    harness.NewAgyACPAdapter(""),
 				model.ProviderClaude: harness.NewClaudeCLIAdapter(""),
 				model.ProviderCodex:  harness.NewCodexAppServerAdapter(""),
 			},

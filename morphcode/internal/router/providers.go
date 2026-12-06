@@ -222,6 +222,10 @@ func ResolveModelProvider(modelID string, prompt string) (model.Provider, string
 		return model.ProviderOrchestrator, ""
 	}
 	switch {
+	case strings.HasPrefix(id, "agy/"):
+		return model.ProviderAgy, raw[len("agy/"):]
+	case strings.HasPrefix(id, "antigravity/"):
+		return model.ProviderAgy, raw[len("antigravity/"):]
 	case strings.HasPrefix(id, "claude/"):
 		return model.ProviderClaude, raw[len("claude/"):]
 	case strings.HasPrefix(id, "claude-"):

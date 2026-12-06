@@ -264,6 +264,7 @@ func runDoctor() {
 		name   string
 		driver string
 	}{
+		{"agy", "Antigravity official CLI (ACP)"},
 		{"claude", "Claude Code official CLI"},
 		{"codex", "OpenAI Codex official CLI (app-server)"},
 		{"git", "Git worktrees, diffs, and checkpoints"},

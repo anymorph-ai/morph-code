@@ -2627,10 +2627,11 @@ func RunWorkspaceCommandWithEnv(ctx context.Context, cwd string, command string,
 	return outB.String(), errB.String(), code, runErr
 }
 
-// DetectNativeCLIAvailability checks whether official claude and codex CLIs exist on disk
+// DetectNativeCLIAvailability checks whether official agy, claude, and codex CLIs exist on disk
 // without spawning any process.
 func DetectNativeCLIAvailability() map[string]bool {
 	return map[string]bool{
+		string(model.ProviderAgy):    findOfficialCLI("agy") != "",
 		string(model.ProviderClaude): findOfficialCLI("claude") != "",
 		string(model.ProviderCodex):  findOfficialCLI("codex") != "",
 	}
@@ -2727,6 +2728,18 @@ func (o *Orchestrator) resolveOrchestratorRequest(req TurnRequest) TurnRequest {
 // selectAdapter resolves whether provider runs on the built-in Go morphcode harness
 // or the provider's official local CLI adapter.
 func (o *Orchestrator) selectAdapter(provider model.Provider, req TurnRequest) (Adapter, bool) {
+	// Antigravity (agy) always runs through the official local `agy acp` CLI adapter.
+	if provider == model.ProviderAgy {
+		if a, ok := o.NativeCLIAdapters[model.ProviderAgy]; ok && a != nil {
+			return a, true
+		}
+		if a, ok := o.Adapters[model.ProviderAgy]; ok && a != nil {
+			if _, isNative := a.(*NativeAdapter); !isNative {
+				return a, true
+			}
+		}
+		return nil, false
+	}
 	if req.IsOrchestrator || provider == model.ProviderOrchestrator {
 		if na := o.findNativeAdapter(); na != nil {
 			return na, true

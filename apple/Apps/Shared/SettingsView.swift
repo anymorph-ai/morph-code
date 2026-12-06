@@ -254,7 +254,7 @@ public struct SettingsView: View {
         VStack(alignment: .leading, spacing: 24) {
             MorphSettingsGroup(
                 "Built-In Providers & Local CLIs",
-                footnote: "Morph Code automatically uses your locally installed Claude Code or Codex CLI authentication. You can also configure API keys stored locally in ~/.morph-code/providers.json (0600) or via standard environment variables."
+                footnote: "Morph Code automatically uses your locally installed Antigravity (agy), Claude Code, or Codex CLI authentication. You can also configure API keys stored locally in ~/.morph-code/providers.json (0600) or via standard environment variables."
             ) {
                 Button {
                     Task {
@@ -287,13 +287,17 @@ public struct SettingsView: View {
 
     private func builtinProviderRow(_ choice: LocalProviderChoice) -> some View {
         let hasCLI = choice.supportsLocalCLI && (state.nativeCliAvailable[choice.rawValue] == true)
-        let hasKey = state.providerKeyStatus[choice.rawValue] == true
+        let hasKey = choice.supportsAPIKey && (state.providerKeyStatus[choice.rawValue] == true)
         let detail: String = {
             var parts: [String] = []
             if choice.supportsLocalCLI {
                 parts.append(hasCLI ? "Local \(choice.cliBinaryName) CLI detected" : "\(choice.cliBinaryName) CLI not found")
             }
-            parts.append(hasKey ? "API key configured" : "Env: \(choice.envKeyName)")
+            if choice.supportsAPIKey {
+                parts.append(hasKey ? "API key configured" : "Env: \(choice.envKeyName)")
+            } else {
+                parts.append("Official \(choice.cliBinaryName) CLI (ACP)")
+            }
             return parts.joined(separator: " · ")
         }()
 
@@ -304,18 +308,22 @@ public struct SettingsView: View {
                 if hasCLI || hasKey {
                     AnymorphBadge(hasKey ? "API Key" : "Local CLI")
                 }
-                Button(hasKey ? "Update Key" : "Set API Key") {
-                    editingProviderKey = choice
-                }
-                .anymorphButton(size: .inline, appearance: .secondary)
-                if hasKey {
-                    Button {
-                        Task { await state.clearProviderKey(provider: choice.rawValue) }
-                    } label: {
-                        Image(systemName: "trash")
+                if choice.supportsAPIKey {
+                    Button(hasKey ? "Update Key" : "Set API Key") {
+                        editingProviderKey = choice
                     }
-                    .morphRound(diameter: 24)
-                    .help("Clear saved API key")
+                    .anymorphButton(size: .inline, appearance: .secondary)
+                    if hasKey {
+                        Button {
+                            Task { await state.clearProviderKey(provider: choice.rawValue) }
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .morphRound(diameter: 24)
+                        .help("Clear saved API key")
+                    }
+                } else if !hasCLI {
+                    AnymorphBadge("Not Installed")
                 }
             }
         }
@@ -364,6 +372,7 @@ private struct SettingsNavRow: View {
 // MARK: - Add Local Provider Account / Key Sheet
 
 private enum LocalProviderChoice: String, CaseIterable, Identifiable {
+    case agy
     case claude
     case codex
     case deepseek
@@ -372,6 +381,7 @@ private enum LocalProviderChoice: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .agy: return "Antigravity (Agy)"
         case .claude: return "Claude"
         case .codex: return "Codex"
         case .deepseek: return "DeepSeek"
@@ -379,11 +389,16 @@ private enum LocalProviderChoice: String, CaseIterable, Identifiable {
     }
 
     var supportsLocalCLI: Bool {
-        self == .claude || self == .codex
+        self == .agy || self == .claude || self == .codex
+    }
+
+    var supportsAPIKey: Bool {
+        self != .agy
     }
 
     var cliBinaryName: String {
         switch self {
+        case .agy: return "agy"
         case .claude: return "claude"
         case .codex: return "codex"
         case .deepseek: return ""
@@ -392,6 +407,7 @@ private enum LocalProviderChoice: String, CaseIterable, Identifiable {
 
     var envKeyName: String {
         switch self {
+        case .agy: return ""
         case .claude: return "ANTHROPIC_API_KEY"
         case .codex: return "OPENAI_API_KEY"
         case .deepseek: return "DEEPSEEK_API_KEY"
@@ -400,6 +416,7 @@ private enum LocalProviderChoice: String, CaseIterable, Identifiable {
 
     var brand: MorphBrand {
         switch self {
+        case .agy: return .gemini
         case .claude: return .claude
         case .codex: return .openai
         case .deepseek: return .deepseek

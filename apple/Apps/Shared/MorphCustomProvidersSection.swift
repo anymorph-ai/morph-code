@@ -10,11 +10,13 @@ struct MorphProviderHarnessesSection: View {
         let title: String
         let cliName: String
         let brand: MorphBrand
+        let nativeOnly: Bool
     }
 
     private let providers: [ProviderSpec] = [
-        ProviderSpec(id: "claude", title: "Claude", cliName: "claude", brand: .claude),
-        ProviderSpec(id: "codex", title: "Codex", cliName: "codex", brand: .openai),
+        ProviderSpec(id: "claude", title: "Claude", cliName: "claude", brand: .claude, nativeOnly: false),
+        ProviderSpec(id: "codex", title: "Codex", cliName: "codex", brand: .openai, nativeOnly: false),
+        ProviderSpec(id: "agy", title: "Antigravity (Agy)", cliName: "agy", brand: .gemini, nativeOnly: true),
     ]
 
     private func concreteModelSections(selection: String) -> CodeModelMenu.Sections {
@@ -39,9 +41,12 @@ struct MorphProviderHarnessesSection: View {
                 "Orchestrator",
                 footnote: "When you pick Orchestrator in the model menu, the selected model decomposes and verifies tasks and dispatches worker subagents."
             ) {
+                let isAgyOrch = state.orchestratorModel.lowercased().hasPrefix("agy/")
                 MorphSettingsRow(
                     "Orchestrator Model",
-                    detail: "\(providerDisplayName(for: state.orchestratorModel)) · morphcode Go harness"
+                    detail: isAgyOrch
+                        ? "\(providerDisplayName(for: state.orchestratorModel)) · Official agy CLI (ACP)"
+                        : "\(providerDisplayName(for: state.orchestratorModel)) · morphcode Go harness"
                 ) {
                     EmptyView()
                 } trailing: {
@@ -157,9 +162,11 @@ struct MorphProviderHarnessesSection: View {
                 }
 
                 ForEach(providers) { spec in
-                    let workerMode = CodeProviderHarnessMode(
-                        rawValue: (state.workerHarnesses[spec.id] ?? "morphcode").lowercased()
-                    ) ?? .morphcode
+                    let workerMode: CodeProviderHarnessMode = spec.nativeOnly
+                        ? .native
+                        : (CodeProviderHarnessMode(
+                            rawValue: (state.workerHarnesses[spec.id] ?? "morphcode").lowercased()
+                        ) ?? .morphcode)
                     let cliInstalled = state.nativeCliAvailable[spec.id]
                     let cliLabel: String = {
                         if let installed = cliInstalled {
@@ -167,39 +174,47 @@ struct MorphProviderHarnessesSection: View {
                         }
                         return "Checking \(spec.cliName) CLI"
                     }()
-                    let detail = workerMode == .morphcode
-                        ? "Worker: built-in morphcode Go harness · \(cliLabel)"
-                        : "Worker: official \(spec.cliName) CLI · \(cliLabel)"
+                    let detail = spec.nativeOnly
+                        ? "Worker: official \(spec.cliName) CLI (ACP) · \(cliLabel)"
+                        : (workerMode == .morphcode
+                            ? "Worker: built-in morphcode Go harness · \(cliLabel)"
+                            : "Worker: official \(spec.cliName) CLI · \(cliLabel)")
 
                     MorphSettingsRow("\(spec.title) Worker", detail: detail) {
                         MorphServiceIcon(brand: spec.brand)
                     } trailing: {
-                        AnymorphSegmentControl(
-                            items: CodeProviderHarnessMode.allCases,
-                            selection: Binding(
-                                get: { workerMode },
-                                set: { newMode in
-                                    guard newMode != workerMode else { return }
-                                    Task {
-                                        await state.setWorkerHarness(provider: spec.id, mode: newMode)
+                        if spec.nativeOnly {
+                            AnymorphBadge("Native CLI")
+                        } else {
+                            AnymorphSegmentControl(
+                                items: CodeProviderHarnessMode.allCases,
+                                selection: Binding(
+                                    get: { workerMode },
+                                    set: { newMode in
+                                        guard newMode != workerMode else { return }
+                                        Task {
+                                            await state.setWorkerHarness(provider: spec.id, mode: newMode)
+                                        }
                                     }
-                                }
-                            ),
-                            label: { $0.label }
-                        )
-                        .disabled(state.isSavingProviderHarnesses)
+                                ),
+                                label: { $0.label }
+                            )
+                            .disabled(state.isSavingProviderHarnesses)
+                        }
                     }
                 }
             }
 
             MorphSettingsGroup(
                 "Default Provider Harness",
-                footnote: "Choose whether Claude and Codex run through morphcode's built-in Go harness (zero external CLI dependency) or proxy through their official local CLI."
+                footnote: "Choose whether Claude and Codex run through morphcode's built-in Go harness (zero external CLI dependency) or their official local CLI. Antigravity (Agy) runs exclusively via the official local agy CLI (ACP)."
             ) {
                 ForEach(providers) { spec in
-                    let currentMode = CodeProviderHarnessMode(
-                        rawValue: (state.providerHarnesses[spec.id] ?? "morphcode").lowercased()
-                    ) ?? .morphcode
+                    let currentMode: CodeProviderHarnessMode = spec.nativeOnly
+                        ? .native
+                        : (CodeProviderHarnessMode(
+                            rawValue: (state.providerHarnesses[spec.id] ?? "morphcode").lowercased()
+                        ) ?? .morphcode)
                     let cliInstalled = state.nativeCliAvailable[spec.id]
                     let cliState: String = {
                         if let installed = cliInstalled {
@@ -207,27 +222,33 @@ struct MorphProviderHarnessesSection: View {
                         }
                         return "Checking \(spec.cliName) CLI"
                     }()
-                    let statusDetail = currentMode == .morphcode
-                        ? "Built-in morphcode Go harness · \(cliState)"
-                        : "Official \(spec.cliName) CLI proxy · \(cliState)"
+                    let statusDetail = spec.nativeOnly
+                        ? "Official \(spec.cliName) CLI (ACP) · \(cliState)"
+                        : (currentMode == .morphcode
+                            ? "Built-in morphcode Go harness · \(cliState)"
+                            : "Official \(spec.cliName) CLI · \(cliState)")
 
                     MorphSettingsRow(spec.title, detail: statusDetail) {
                         MorphServiceIcon(brand: spec.brand)
                     } trailing: {
-                        AnymorphSegmentControl(
-                            items: CodeProviderHarnessMode.allCases,
-                            selection: Binding(
-                                get: { currentMode },
-                                set: { newMode in
-                                    guard newMode != currentMode else { return }
-                                    Task {
-                                        await state.setProviderHarness(provider: spec.id, mode: newMode)
+                        if spec.nativeOnly {
+                            AnymorphBadge("Native CLI")
+                        } else {
+                            AnymorphSegmentControl(
+                                items: CodeProviderHarnessMode.allCases,
+                                selection: Binding(
+                                    get: { currentMode },
+                                    set: { newMode in
+                                        guard newMode != currentMode else { return }
+                                        Task {
+                                            await state.setProviderHarness(provider: spec.id, mode: newMode)
+                                        }
                                     }
-                                }
-                            ),
-                            label: { $0.label }
-                        )
-                        .disabled(state.isSavingProviderHarnesses)
+                                ),
+                                label: { $0.label }
+                            )
+                            .disabled(state.isSavingProviderHarnesses)
+                        }
                     }
                 }
             }

@@ -217,11 +217,12 @@ func (s *Server) buildAvailableModels(memberID string) []model.ModelOption {
 	cliAvail := harness.DetectNativeCLIAvailability()
 	keyAvail := s.providers.BuiltinKeyStatus()
 	healthy := map[model.Provider]bool{
+		model.ProviderAgy:      cliAvail[string(model.ProviderAgy)],
 		model.ProviderClaude:   cliAvail[string(model.ProviderClaude)] || keyAvail[string(model.ProviderClaude)],
 		model.ProviderCodex:    cliAvail[string(model.ProviderCodex)] || keyAvail[string(model.ProviderCodex)],
 		model.ProviderDeepSeek: keyAvail[string(model.ProviderDeepSeek)],
 	}
-	anyHealthy := healthy[model.ProviderClaude] || healthy[model.ProviderCodex] || healthy[model.ProviderDeepSeek]
+	anyHealthy := healthy[model.ProviderAgy] || healthy[model.ProviderClaude] || healthy[model.ProviderCodex] || healthy[model.ProviderDeepSeek]
 	for _, cp := range s.providers.List() {
 		if cp.Enabled && len(cp.Models) > 0 {
 			anyHealthy = true
@@ -233,6 +234,8 @@ func (s *Server) buildAvailableModels(memberID string) []model.ModelOption {
 			return ""
 		}
 		switch p {
+		case model.ProviderAgy:
+			return "Install official agy CLI and sign in locally"
 		case model.ProviderClaude:
 			return "Install claude CLI or set ANTHROPIC_API_KEY"
 		case model.ProviderCodex:
@@ -250,7 +253,7 @@ func (s *Server) buildAvailableModels(memberID string) []model.ModelOption {
 		{ID: "auto", Name: "Auto", Provider: "auto", Detail: "Route to best available model", Available: anyHealthy, Efforts: allEfforts},
 	}
 	if !anyHealthy {
-		out[0].UnavailableReason = "Install Claude/Codex CLI or configure an API key in Settings"
+		out[0].UnavailableReason = "Install Antigravity/Claude/Codex CLI or configure an API key in Settings"
 	}
 
 	seen := map[string]bool{"auto": true, model.ModelOrchestrator: true}
@@ -270,6 +273,26 @@ func (s *Server) buildAvailableModels(memberID string) []model.ModelOption {
 		Efforts:  allEfforts,
 	})
 
+	agyEfforts := []model.ReasoningEffort{model.EffortLow, model.EffortMedium, model.EffortHigh, model.EffortXHigh}
+	if agyAd, ok := s.orch.NativeCLIAdapters[model.ProviderAgy].(*harness.AgyACPAdapter); ok {
+		if discovered := agyAd.AvailableModels(); len(discovered) > 0 {
+			for _, mid := range discovered {
+				effs := harness.AgyEfforts(mid, discovered)
+				addOpt(model.ModelOption{
+					ID:                "agy/" + mid,
+					Name:              mid,
+					Provider:          "antigravity",
+					Detail:            "Official agy CLI (ACP)",
+					Available:         healthy[model.ProviderAgy],
+					UnavailableReason: reasonFor(model.ProviderAgy),
+					Efforts:           effs,
+				})
+			}
+		}
+	}
+	addOpt(model.ModelOption{ID: "agy/gemini-4-neon-medium", Name: "Gemini 4 Neon", Provider: "antigravity", Detail: "Balanced default · Official agy CLI", Available: healthy[model.ProviderAgy], UnavailableReason: reasonFor(model.ProviderAgy), Efforts: agyEfforts})
+	addOpt(model.ModelOption{ID: "agy/gemini-pro-orchestrator-neon", Name: "Gemini Pro Orchestrator Neon", Provider: "antigravity", Detail: "Antigravity orchestrator · Official agy CLI", Available: healthy[model.ProviderAgy], UnavailableReason: reasonFor(model.ProviderAgy), Efforts: agyEfforts})
+	addOpt(model.ModelOption{ID: "agy/gemini-3.8-flash-medium", Name: "Gemini 3.8 Flash", Provider: "antigravity", Detail: "Fast iterations · Official agy CLI", Available: healthy[model.ProviderAgy], UnavailableReason: reasonFor(model.ProviderAgy), Efforts: agyEfforts})
 	addOpt(model.ModelOption{ID: "claude/claude-opus-5-5", Name: "Claude Opus 5.5", Provider: "claude", Detail: "Deep debugging and architecture", Available: healthy[model.ProviderClaude], UnavailableReason: reasonFor(model.ProviderClaude), Efforts: allEfforts})
 	addOpt(model.ModelOption{ID: "claude/claude-sonnet-5-5", Name: "Claude Sonnet 5.5", Provider: "claude", Detail: "Fast everyday coding", Available: healthy[model.ProviderClaude], UnavailableReason: reasonFor(model.ProviderClaude), Efforts: allEfforts})
 	addOpt(model.ModelOption{ID: "claude/claude-fable-5-2", Name: "Claude Fable 5.2", Provider: "claude", Detail: "Long-horizon autonomous work", Available: healthy[model.ProviderClaude], UnavailableReason: reasonFor(model.ProviderClaude), Efforts: allEfforts})
@@ -1035,11 +1058,17 @@ func (s *Server) requestInteractiveQuestion(ctx context.Context, req harness.Use
 	}
 }
 
-// WarmUp pre-warms a local Codex worker on daemon startup when the official codex CLI is installed.
-func (s *Server) WarmUp(_ context.Context) {
+// WarmUp pre-warms local Codex and Antigravity CLI workers on daemon startup when installed.
+func (s *Server) WarmUp(ctx context.Context) {
+	avail := harness.DetectNativeCLIAvailability()
 	if codexAd, ok := s.orch.NativeCLIAdapters[model.ProviderCodex].(*harness.CodexAppServerAdapter); ok {
-		if harness.DetectNativeCLIAvailability()[string(model.ProviderCodex)] {
+		if avail[string(model.ProviderCodex)] {
 			go codexAd.WarmUp("local", s.opts.DataRoot)
+		}
+	}
+	if agyAd, ok := s.orch.NativeCLIAdapters[model.ProviderAgy].(*harness.AgyACPAdapter); ok {
+		if avail[string(model.ProviderAgy)] {
+			go agyAd.WarmUp(ctx, s.opts.DataRoot)
 		}
 	}
 }

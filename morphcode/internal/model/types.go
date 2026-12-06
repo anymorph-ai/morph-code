@@ -9,6 +9,7 @@ import (
 type Provider string
 
 const (
+	ProviderAgy          Provider = "agy"
 	ProviderClaude       Provider = "claude"
 	ProviderCodex        Provider = "codex"
 	ProviderDeepSeek     Provider = "deepseek"

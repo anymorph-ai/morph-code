@@ -836,6 +836,7 @@ func defaultProviderHarnesses() map[string]string {
 	return map[string]string{
 		string(model.ProviderClaude): model.HarnessEngineMorphcode,
 		string(model.ProviderCodex):  model.HarnessEngineMorphcode,
+		string(model.ProviderAgy):    model.HarnessEngineNative,
 	}
 }
 
@@ -843,12 +844,17 @@ func normalizeProviderHarnesses(in map[string]string) (map[string]string, error)
 	allowedProviders := map[string]bool{
 		string(model.ProviderClaude): true,
 		string(model.ProviderCodex):  true,
+		string(model.ProviderAgy):    true,
 	}
 	out := defaultProviderHarnesses()
 	for rawKey, rawVal := range in {
 		k := strings.ToLower(strings.TrimSpace(rawKey))
 		if !allowedProviders[k] {
-			return nil, fmt.Errorf("invalid harness provider %q (expected claude or codex)", rawKey)
+			return nil, fmt.Errorf("invalid harness provider %q (expected claude, codex, or agy)", rawKey)
+		}
+		if k == string(model.ProviderAgy) {
+			out[k] = model.HarnessEngineNative
+			continue
 		}
 		v := strings.ToLower(strings.TrimSpace(rawVal))
 		switch v {
@@ -961,11 +967,19 @@ func (s *Server) harnessSettings(memberID, projectID string) (model.HarnessConfi
 		cfg.WorkerEffort = normalizedEffort
 	}
 	for k, v := range global.ProviderHarnesses {
+		if k == string(model.ProviderAgy) {
+			cfg.ProviderHarnesses[k] = model.HarnessEngineNative
+			continue
+		}
 		if v == model.HarnessEngineMorphcode || v == model.HarnessEngineNative {
 			cfg.ProviderHarnesses[k] = v
 		}
 	}
 	for k, v := range global.WorkerHarnesses {
+		if k == string(model.ProviderAgy) {
+			cfg.WorkerHarnesses[k] = model.HarnessEngineNative
+			continue
+		}
 		if v == model.HarnessEngineMorphcode || v == model.HarnessEngineNative {
 			cfg.WorkerHarnesses[k] = v
 		}
@@ -1005,11 +1019,19 @@ func (s *Server) harnessSettings(memberID, projectID string) (model.HarnessConfi
 			}
 		}
 		for k, v := range project.ProviderHarnesses {
+			if k == string(model.ProviderAgy) {
+				cfg.ProviderHarnesses[k] = model.HarnessEngineNative
+				continue
+			}
 			if v == model.HarnessEngineMorphcode || v == model.HarnessEngineNative {
 				cfg.ProviderHarnesses[k] = v
 			}
 		}
 		for k, v := range project.WorkerHarnesses {
+			if k == string(model.ProviderAgy) {
+				cfg.WorkerHarnesses[k] = model.HarnessEngineNative
+				continue
+			}
 			if v == model.HarnessEngineMorphcode || v == model.HarnessEngineNative {
 				cfg.WorkerHarnesses[k] = v
 			}

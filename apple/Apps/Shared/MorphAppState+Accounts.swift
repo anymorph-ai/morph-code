@@ -84,7 +84,7 @@ extension MorphAppState {
             if let map = cfg.providerHarnesses, !map.isEmpty {
                 providerHarnesses = map
             } else {
-                providerHarnesses = ["claude": "morphcode", "codex": "morphcode"]
+                providerHarnesses = ["claude": "morphcode", "codex": "morphcode", "agy": "native"]
             }
             if let orchModel = cfg.orchestratorModel?.trimmingCharacters(in: .whitespacesAndNewlines), !orchModel.isEmpty {
                 orchestratorModel = orchModel
@@ -96,7 +96,7 @@ extension MorphAppState {
             if let workers = cfg.workerHarnesses, !workers.isEmpty {
                 workerHarnesses = workers
             } else {
-                workerHarnesses = ["claude": "morphcode", "codex": "morphcode"]
+                workerHarnesses = ["claude": "morphcode", "codex": "morphcode", "agy": "native"]
             }
             nativeCliAvailable = cfg.nativeCliAvailable ?? [:]
         } catch {

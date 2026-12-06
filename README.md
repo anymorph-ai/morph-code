@@ -4,7 +4,7 @@
 
 **Morph Code** is a fast, local-first native macOS coding agent studio powered by a single-binary pure-Go daemon (`morphcode`).
 
-No Electron. No Node.js runtime required. Instant SQLite startup, native SwiftUI rendering, built-in Live Web Preview, Git diff & worktree workflows, interactive PTY terminal, and first-class support for **Claude Code**, **OpenAI Codex**, **DeepSeek**, and any **OpenAI / Anthropic-compatible custom provider** (OpenRouter, Ollama, Groq, xAI, LM Studio, and more).
+No Electron. No Node.js runtime required. Instant SQLite startup, native SwiftUI rendering, built-in Live Web Preview, Git diff & worktree workflows, interactive PTY terminal, and first-class support for **Antigravity (`agy`)**, **Claude Code**, **OpenAI Codex**, **DeepSeek**, and any **OpenAI / Anthropic-compatible custom provider** (OpenRouter, Ollama, Groq, xAI, LM Studio, and more).
 
 ---
 
@@ -19,8 +19,8 @@ Morph Code is built natively from the ground up in **SwiftUI + AppKit** and **pu
 | **UI Stack** | Native macOS SwiftUI + AppKit (120Hz ProMotion) | Electron / Chromium renderer |
 | **Backend Daemon** | Single zero-CGO pure-Go binary (`~22 MB` RSS) | Node.js runtime & dependency tree |
 | **Live Web Preview** | Built-in native `WKWebView` + viewports + Element Picker + Console/Network | Chromium WebView / external browser |
-| **Execution Engine** | Built-in pure-Go **Morph Harness** + official `claude` / `codex` CLIs | External CLI wrapper |
-| **Model Providers** | Claude, Codex, DeepSeek, OpenRouter, Ollama, Groq, xAI, any custom endpoint | CLI-bound providers |
+| **Execution Engine** | Built-in pure-Go **Morph Harness** + official `agy` / `claude` / `codex` CLIs | External CLI wrapper |
+| **Model Providers** | Antigravity (`agy`), Claude, Codex, DeepSeek, OpenRouter, Ollama, Groq, xAI, any custom endpoint | CLI-bound providers |
 | **Local Storage & Search** | Embedded SQLite WAL + FTS5 instant rendering | Web / Node state layer |
 | **Parallel Orchestration** | Configurable Orchestrator + per-provider Worker harnesses & worktrees | Thread-level CLI execution |
 
@@ -29,7 +29,7 @@ Morph Code is built natively from the ground up in **SwiftUI + AppKit** and **pu
 ## Highlights
 
 - **Bring Your Own CLI or API Keys**
-  - Works out of the box with your locally installed **`claude`** (Claude Code) and **`codex`** (`codex app-server`) CLIs using your own local authentication.
+  - Works out of the box with your locally installed **`agy`** (Antigravity ACP), **`claude`** (Claude Code), and **`codex`** (`codex app-server`) CLIs using your own local authentication.
   - Or run directly through Morph Code's built-in pure-Go agent harness (**Morph Harness**) using `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, or custom OpenAI/Anthropic-compatible endpoints (OpenRouter, Ollama, Groq, xAI, etc.).
 - **Parallel Multi-Thread & Worktree Workspace**
   - Run independent coding threads across multiple local repositories and isolated Git worktrees in parallel.
@@ -63,7 +63,7 @@ morph-code/
       ├─ agent/                    # Built-in pure-Go coding agent loop, tools, compaction, MCP client
       ├─ checkpoint/               # Automatic per-turn workspace checkpoints and revert
       ├─ gitops/                   # Git status, diff, worktrees, commits, GitHub PR ops
-      ├─ harness/                  # Official Claude CLI, Codex app-server, and built-in Morph Harness adapters
+      ├─ harness/                  # Official Agy ACP, Claude CLI, Codex app-server, and built-in Morph Harness adapters
       ├─ model/                    # Shared workspace & streaming event schema
       ├─ router/                   # Single-user local API key & custom provider configuration
       ├─ schedule/                 # Persistent RRULE scheduler
@@ -80,7 +80,7 @@ morph-code/
 - **macOS 15.0+** and **Xcode 16.4+**
 - **Go 1.25+**
 - **XcodeGen** (`brew install xcodegen`)
-- Optional: official [`claude`](https://docs.anthropic.com/en/docs/claude-code) and/or [`codex`](https://github.com/openai/codex) CLI installed locally, or API keys configured in **Settings → Providers & Models**.
+- Optional: official `agy` (Antigravity CLI), [`claude`](https://docs.anthropic.com/en/docs/claude-code), and/or [`codex`](https://github.com/openai/codex) CLI installed locally, or API keys configured in **Settings → Providers & Models**.
 
 ### 1. Run `morphcode` Daemon Tests & Build
 
