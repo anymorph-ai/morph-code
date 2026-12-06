@@ -150,16 +150,18 @@ struct MorphMacApp: App {
     }
 }
 
-/// Template mark for the macOS menu bar.
+/// Template mark for the macOS menu bar (Morph character figure matching the AppIcon).
 @MainActor
 private enum MorphMenuBarIcon {
     static let image: NSImage = {
-        let width: CGFloat = 18
-        let size = NSSize(width: width, height: (width * 19.6216 / 27.0).rounded())
+        let width: CGFloat = 19
+        let size = NSSize(width: width, height: (width * MorphAssistantFigure.aspectRatio).rounded())
         let image = NSImage(size: size, flipped: true) { rect in
             NSColor.black.setFill()
-            for diamond in AnymorphLogoMark.diamondPaths(in: rect.size) {
-                NSBezierPath(cgPath: diamond.cgPath).fill()
+            for shape in MorphAssistantFigure.paths(in: rect.size) {
+                let bz = NSBezierPath(cgPath: shape.cgPath)
+                bz.windingRule = .evenOdd
+                bz.fill()
             }
             return true
         }
@@ -348,7 +350,7 @@ private struct MorphMenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                AnymorphLogoMark(width: 18, color: AnymorphColor.fgPrimary)
+                MorphAssistantMark(width: 22)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Morph Code")
                         .anymorphText(.callout, weight: .strong, color: AnymorphColor.fgPrimary)

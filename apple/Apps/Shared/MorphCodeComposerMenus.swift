@@ -583,7 +583,7 @@ struct MorphCodeProjectMenu: View {
         } label: {
             MorphComposerControlLabel(
                 glyph: .symbol("folder"),
-                title: project?.name ?? "프로젝트 선택",
+                title: project?.name ?? "Select project",
                 tint: AnymorphColor.fgSecondary,
                 titleWeight: .base
             )

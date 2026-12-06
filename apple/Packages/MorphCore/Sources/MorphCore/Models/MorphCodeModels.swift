@@ -2226,7 +2226,7 @@ public enum CodeProviderHarnessMode: String, Codable, CaseIterable, Identifiable
     public var label: String {
         switch self {
         case .morphcode: return "morphcode"
-        case .native: return "네이티브 CLI"
+        case .native: return "Native CLI"
         }
     }
 }

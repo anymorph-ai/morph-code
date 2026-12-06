@@ -198,8 +198,8 @@ public struct MorphRootView: View {
     private var sidebarBar: some View {
         HStack(spacing: 6) {
             Color.clear.frame(width: Self.trafficLightsWidth - 8, height: 1)
-            HStack(spacing: 6) {
-                AnymorphLogoMark(width: 14, color: AnymorphColor.fgPrimary)
+            HStack(spacing: 7) {
+                MorphAssistantMark(width: 18)
                 Text("Morph Code")
                     .anymorphText(.callout, weight: .strong, color: AnymorphColor.fgPrimary)
                     .lineLimit(1)

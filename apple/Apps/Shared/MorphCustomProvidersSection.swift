@@ -9,11 +9,12 @@ struct MorphProviderHarnessesSection: View {
         let id: String
         let title: String
         let cliName: String
+        let brand: MorphBrand
     }
 
     private let providers: [ProviderSpec] = [
-        ProviderSpec(id: "claude", title: "Claude", cliName: "claude"),
-        ProviderSpec(id: "codex", title: "Codex", cliName: "codex"),
+        ProviderSpec(id: "claude", title: "Claude", cliName: "claude", brand: .claude),
+        ProviderSpec(id: "codex", title: "Codex", cliName: "codex", brand: .openai),
     ]
 
     private func concreteModelSections(selection: String) -> CodeModelMenu.Sections {
@@ -171,7 +172,7 @@ struct MorphProviderHarnessesSection: View {
                         : "Worker: official \(spec.cliName) CLI · \(cliLabel)"
 
                     MorphSettingsRow("\(spec.title) Worker", detail: detail) {
-                        EmptyView()
+                        MorphServiceIcon(brand: spec.brand)
                     } trailing: {
                         AnymorphSegmentControl(
                             items: CodeProviderHarnessMode.allCases,
@@ -211,7 +212,7 @@ struct MorphProviderHarnessesSection: View {
                         : "Official \(spec.cliName) CLI proxy · \(cliState)"
 
                     MorphSettingsRow(spec.title, detail: statusDetail) {
-                        EmptyView()
+                        MorphServiceIcon(brand: spec.brand)
                     } trailing: {
                         AnymorphSegmentControl(
                             items: CodeProviderHarnessMode.allCases,
@@ -271,9 +272,7 @@ struct MorphCustomProvidersSection: View {
                     "No custom providers configured",
                     detail: "Add OpenRouter, Ollama, xAI, Groq, or any OpenAI/Anthropic-compatible endpoint."
                 ) {
-                    Image(systemName: "cpu")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(AnymorphColor.fgTertiary)
+                    MorphServiceIcon("cpu")
                 } trailing: {
                     EmptyView()
                 }
@@ -283,9 +282,11 @@ struct MorphCustomProvidersSection: View {
                         provider.name,
                         detail: "\(provider.id) · \(provider.protocolKind.label) · \(provider.models?.count ?? 0) models · \(provider.baseUrl)"
                     ) {
-                        Image(systemName: "server.rack")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(AnymorphColor.fgPrimary)
+                        if let brand = MorphBrand(provider: provider.id) {
+                            MorphServiceIcon(brand: brand)
+                        } else {
+                            MorphServiceIcon("server.rack")
+                        }
                     } trailing: {
                         HStack(spacing: 6) {
                             Button("Discover Models") {

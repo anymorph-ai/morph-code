@@ -190,7 +190,7 @@ public struct MorphCodeSidebarView: View {
                 onOpen()
             }
             MorphMenuDivider()
-            MorphMenuItem("로컬 CLI 세션 가져오기", subtitle: "Claude Code · Codex", icon: .symbol("square.and.arrow.down"), id: "import-cli-session") {
+            MorphMenuItem("Import local CLI session", subtitle: "Claude Code · Codex", icon: .symbol("square.and.arrow.down"), id: "import-cli-session") {
                 state.isCLISessionImportSheetPresented = true
             }
         } label: {
@@ -200,8 +200,8 @@ public struct MorphCodeSidebarView: View {
                 .frame(width: 32, height: 32)
                 .modifier(MorphComposerHoverPlate(cornerRadius: AnymorphRadius.xxxl))
         }
-        .help("새 스레드")
-        .accessibilityLabel("새 스레드")
+        .help("New Thread")
+        .accessibilityLabel("New Thread")
     }
 
     /// A list, so rows take swipe actions and the phone's list pulls to refresh: the folder projects in fixed user
@@ -218,7 +218,7 @@ public struct MorphCodeSidebarView: View {
         let archivedSearchMatches = matchingArchivedCount(snippets: snippets)
         return List {
             if !pinned.isEmpty {
-                sectionCaption("고정됨")
+                sectionCaption("Pinned")
                     .sidebarListRow(top: 6)
                 ForEach(pinned) { entry in
                     if entry.startsCalmGroup {
@@ -236,7 +236,7 @@ public struct MorphCodeSidebarView: View {
                 }
             }
             if projects.isEmpty {
-                MorphSidebarRow("폴더 추가", action: { state.pickCodeFolder() }) {
+                MorphSidebarRow("Add Folder", action: { state.pickCodeFolder() }) {
                     Image(systemName: "folder.badge.plus")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(AnymorphColor.fgSecondary)

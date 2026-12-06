@@ -103,10 +103,10 @@ public struct SettingsView: View {
     // MARK: - General
 
     private var generalSection: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            MorphSettingsGroup("Appearance & Composer") {
+        VStack(alignment: .leading, spacing: 24) {
+            MorphSettingsGroup("Appearance") {
                 MorphSettingsRow("Theme", detail: "Match macOS or lock light/dark appearance") {
-                    MorphServiceIcon("circle.lefthalf.filled")
+                    EmptyView()
                 } trailing: {
                     AnymorphSegmentControl(
                         items: MorphThemeMode.allCases,
@@ -114,9 +114,11 @@ public struct SettingsView: View {
                         label: { $0.label }
                     )
                 }
+            }
 
-                MorphSettingsRow("Follow-up Messages", detail: "Choose whether messages sent while running steer immediately or wait in queue") {
-                    MorphServiceIcon("arrow.turn.down.right")
+            MorphSettingsGroup("Morph Code") {
+                MorphSettingsRow("Follow-up Messages", detail: "Steer the active run immediately or queue behind it") {
+                    EmptyView()
                 } trailing: {
                     AnymorphSegmentControl(
                         items: CodeFollowUpMode.allCases,
@@ -125,34 +127,26 @@ public struct SettingsView: View {
                     )
                 }
 
-                MorphSettingsRow("Thread Title Style", detail: state.codeTitleStyle.example) {
-                    MorphServiceIcon("textformat")
+                MorphSettingsRow("New Thread Title", detail: state.codeTitleStyle.example) {
+                    EmptyView()
                 } trailing: {
-                    MorphPopupButton(state.codeTitleStyle.label, menuWidth: 240, name: "thread-title-style") {
-                        ForEach(CodeTitleStyle.allCases) { style in
-                            MorphMenuItem(
-                                style.label,
-                                subtitle: style.example,
-                                isSelected: style == state.codeTitleStyle,
-                                id: style.rawValue
-                            ) {
-                                state.codeTitleStyle = style
-                            }
-                        }
-                    }
+                    AnymorphSegmentControl(
+                        items: CodeTitleStyle.allCases,
+                        selection: $state.codeTitleStyle,
+                        label: { $0.label }
+                    )
                 }
 
                 if state.codeTitleStyle == .custom {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Custom Title Format")
-                            .anymorphText(.footnote, weight: .emphasis, color: AnymorphColor.fgSecondary)
+                    MorphSettingsRow("Title Format", detail: "Keep brackets and separators as-is; the remaining slot fills from your prompt") {
+                        EmptyView()
+                    } trailing: {
                         AnymorphTextField(
                             "e.g. [Area] Short action title",
                             text: $state.codeTitleFormat
                         )
+                        .frame(width: 220)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
                 }
             }
 
@@ -180,7 +174,7 @@ public struct SettingsView: View {
             MorphSettingsGroup("About") {
                 let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "4.0.0"
                 MorphSettingsRow("Morph Code", detail: "Local-first macOS coding client · Version \(appVersion)") {
-                    AnymorphLogoMark(width: 18, color: AnymorphColor.fgPrimary)
+                    MorphAssistantMark(width: 22)
                 } trailing: {
                     AnymorphBadge("v\(appVersion)")
                 }
@@ -191,16 +185,16 @@ public struct SettingsView: View {
     // MARK: - Notifications
 
     private var notificationsSection: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 24) {
             MorphSettingsGroup(
-                "macOS Notifications",
-                footnote: "Get notified when a long-running coding turn finishes, fails, or waits for approval."
+                "Code Notifications",
+                footnote: "Only notifies when you are viewing another thread or Morph Code is in the background. Clicking a notification jumps directly to that thread."
             ) {
-                MorphSettingsRow("Enable Notifications", detail: state.codeNotificationsEnabled ? "Desktop alerts active" : "Desktop alerts muted") {
-                    MorphServiceIcon("bell")
+                MorphSettingsRow("Code Notifications", detail: "Alerts for completed turns, failures, approvals, and questions") {
+                    EmptyView()
                 } trailing: {
                     Toggle(
-                        "Enable Notifications",
+                        "Code Notifications",
                         isOn: Binding(
                             get: { state.codeNotificationsEnabled },
                             set: { enabled in
@@ -216,7 +210,7 @@ public struct SettingsView: View {
                 }
 
                 MorphSettingsRow("Turn Completed", detail: "Notify when an agent finishes responding") {
-                    MorphServiceIcon("checkmark.circle")
+                    EmptyView()
                 } trailing: {
                     Toggle("Turn Completed", isOn: $state.codeNotifyTurnDone)
                         .toggleStyle(AnymorphSwitchStyle())
@@ -225,7 +219,7 @@ public struct SettingsView: View {
                 }
 
                 MorphSettingsRow("Turn Failed", detail: "Notify if a run exits with an error") {
-                    MorphServiceIcon("xmark.circle")
+                    EmptyView()
                 } trailing: {
                     Toggle("Turn Failed", isOn: $state.codeNotifyTurnFailed)
                         .toggleStyle(AnymorphSwitchStyle())
@@ -234,7 +228,7 @@ public struct SettingsView: View {
                 }
 
                 MorphSettingsRow("Approvals & Questions", detail: "Notify when a tool run or question needs your input") {
-                    MorphServiceIcon("hand.raised")
+                    EmptyView()
                 } trailing: {
                     Toggle("Approvals & Questions", isOn: $state.codeNotifyAttention)
                         .toggleStyle(AnymorphSwitchStyle())
@@ -243,7 +237,7 @@ public struct SettingsView: View {
                 }
 
                 MorphSettingsRow("Notification Sound", detail: "Play the default alert sound") {
-                    MorphServiceIcon("speaker.wave.2")
+                    EmptyView()
                 } trailing: {
                     Toggle("Notification Sound", isOn: $state.codeNotificationSoundEnabled)
                         .toggleStyle(AnymorphSwitchStyle())
@@ -254,10 +248,10 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - Providers & API Keys
+    // MARK: - Providers & Models
 
     private var providersSection: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 24) {
             MorphSettingsGroup(
                 "Built-In Providers & Local CLIs",
                 footnote: "Morph Code automatically uses your locally installed Claude Code or Codex CLI authentication. You can also configure API keys stored locally in ~/.morph-code/providers.json (0600) or via standard environment variables."
@@ -265,6 +259,7 @@ public struct SettingsView: View {
                 Button {
                     Task {
                         await state.loadProviderKeys()
+                        await state.loadProviderHarnesses()
                         await state.refreshCodeState()
                     }
                 } label: {
@@ -278,10 +273,13 @@ public struct SettingsView: View {
                 }
             }
 
+            MorphProviderHarnessesSection(state: state)
+
             MorphCustomProvidersSection(state: state)
         }
         .task {
             await state.loadProviderKeys()
+            await state.loadProviderHarnesses()
             await state.loadCustomProviders()
             await state.refreshCodeState()
         }
@@ -300,7 +298,7 @@ public struct SettingsView: View {
         }()
 
         return MorphSettingsRow(choice.title, detail: detail) {
-            MorphServiceIcon(choice.iconName)
+            MorphServiceIcon(brand: choice.brand)
         } trailing: {
             HStack(spacing: 8) {
                 if hasCLI || hasKey {
@@ -326,10 +324,7 @@ public struct SettingsView: View {
     // MARK: - Harness & MCP
 
     private var harnessSection: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            MorphProviderHarnessesSection(state: state)
-            CodeHarnessSettingsSection(state: state)
-        }
+        CodeHarnessSettingsSection(state: state)
     }
 }
 
@@ -403,11 +398,11 @@ private enum LocalProviderChoice: String, CaseIterable, Identifiable {
         }
     }
 
-    var iconName: String {
+    var brand: MorphBrand {
         switch self {
-        case .claude: return "sparkles"
-        case .codex: return "terminal"
-        case .deepseek: return "cpu"
+        case .claude: return .claude
+        case .codex: return .openai
+        case .deepseek: return .deepseek
         }
     }
 }
@@ -424,7 +419,8 @@ private struct ConfigureProviderKeySheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack {
+            HStack(spacing: 8) {
+                MorphBrandMark(provider.brand, size: 17)
                 Text("Configure \(provider.title)")
                     .anymorphText(.subhead, weight: .strong, color: AnymorphColor.fgPrimary)
                 Spacer()

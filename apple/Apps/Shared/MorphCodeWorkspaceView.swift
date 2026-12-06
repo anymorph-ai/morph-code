@@ -966,7 +966,7 @@ public struct MorphCodeWorkspaceView: View {
             Spacer(minLength: 24)
             VStack(spacing: 18) {
                 MorphAssistantMark(width: 52)
-                Text("무엇을 함께 만들까요?")
+                Text("What shall we build?")
                     .anymorphText(.title, weight: .emphasis, color: AnymorphColor.fgPrimary)
                     .multilineTextAlignment(.center)
                 if boundThreadId == nil,

@@ -59,18 +59,18 @@ extension MorphAppState {
     public func restartLocalDaemon() async {
         isStartingLocalDaemon = true
         defer { isStartingLocalDaemon = false }
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let uid = getuid()
-        await Task.detached(priority: .userInitiated) {
-            let kickstart = Process()
-            kickstart.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-            kickstart.arguments = ["kickstart", "-k", "gui/\(uid)/\(MacBridgeAgent.label)"]
-            try? kickstart.run()
-            kickstart.waitUntilExit()
-        }.value
+        if !MacBridgeAgent.hasCustomRuntimeOverride {
+            let uid = getuid()
+            await Task.detached(priority: .userInitiated) {
+                let kickstart = Process()
+                kickstart.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+                kickstart.arguments = ["kickstart", "-k", "gui/\(uid)/\(MacBridgeAgent.label)"]
+                try? kickstart.run()
+                kickstart.waitUntilExit()
+            }.value
+        }
         lastLocalBridgeVerifiedAt = nil
         localBridgeOnline = false
-        _ = home
         let ready = await ensureLocalBridgeReady() != nil
         if ready {
             await refreshCodeState()
