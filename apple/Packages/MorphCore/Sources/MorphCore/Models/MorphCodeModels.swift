@@ -975,8 +975,8 @@ public enum CodeFollowUpMode: String, Codable, CaseIterable, Identifiable, Senda
 
     public var label: String {
         switch self {
-        case .steer: return "바로 반영"
-        case .queue: return "대기열"
+        case .steer: return "Steer"
+        case .queue: return "Queue"
         }
     }
 

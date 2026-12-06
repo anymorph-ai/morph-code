@@ -126,13 +126,13 @@ go build -o bin/morphcode ./cmd/morphcode
 # Check installed CLIs and configured provider keys
 ./bin/morphcode doctor
 
-# Start the local daemon in the background (default: http://127.0.0.1:4411)
+# Start the local daemon in the background (default: http://127.0.0.1:4415)
 ./bin/morphcode start
 ./bin/morphcode status
 ./bin/morphcode stop
 ```
 
-Configuration and state live locally under `~/.morphcode` (override with `MORPHCODE_DATA_DIR`). Local API keys and custom providers are stored in `~/.morphcode/providers.json` with `0600` permissions, or read from standard environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`).
+Configuration and state live locally under `~/.morph-code` (override with `MORPHCODE_DATA_DIR`). Local API keys and custom providers are stored in `~/.morph-code/providers.json` with `0600` permissions, or read from standard environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`).
 
 ---
 

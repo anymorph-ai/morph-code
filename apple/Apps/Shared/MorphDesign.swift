@@ -1922,15 +1922,12 @@ public enum MorphToolCopy {
         case "gmail_search": return "메일 검색"
         case "gmail_read_thread": return "메일 읽기"
         case "list_calendar_events", "calendar_list_events": return "일정 확인"
-        case "list_slack_channels", "slack_list_conversations": return "Slack 확인"
-        case "slack_read_conversation": return "Slack 대화 읽기"
-        case "morph_request_login": return "로그인 요청"
-        case "onepassword_list_vaults", "onepassword_search_items", "onepassword_get_item_fields": return "1Password 조회"
-        case "onepassword_sync_browser_login": return "브라우저 자동 로그인"
-        case let name where name.hasPrefix("linear_"): return "Linear 작업"
-        case let name where name.hasPrefix("github_"): return "GitHub 작업"
-        case let name where name.hasPrefix("browser_"): return "웹 브라우저 작업"
-        default: return "작업"
+        case "list_slack_channels", "slack_list_conversations": return "Slack"
+        case "slack_read_conversation": return "Read Slack thread"
+        case let name where name.hasPrefix("linear_"): return "Linear"
+        case let name where name.hasPrefix("github_"): return "GitHub"
+        case let name where name.hasPrefix("browser_"): return "Browser"
+        default: return "Action"
         }
     }
 
@@ -1949,7 +1946,6 @@ public enum MorphToolCopy {
         case "search_gmail", "list_recent_gmail", "gmail_search", "gmail_read_thread": return "envelope"
         case "list_calendar_events", "calendar_list_events": return "calendar"
         case "list_slack_channels", "slack_list_conversations", "slack_read_conversation": return "number"
-        case "morph_request_login", "onepassword_list_vaults", "onepassword_search_items", "onepassword_get_item_fields", "onepassword_sync_browser_login": return "key"
         case let name where name.hasPrefix("browser_"): return "globe"
         default: return "circle"
         }

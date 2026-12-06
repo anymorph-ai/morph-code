@@ -8,6 +8,7 @@ public struct SettingsView: View {
     @Bindable var state: MorphAppState
     @Environment(\.openURL) private var openURL
     @State private var editingProviderKey: LocalProviderChoice?
+    @State private var escapeKeyMonitor: Any?
 
     public init(state: MorphAppState) {
         self.state = state
@@ -60,6 +61,26 @@ public struct SettingsView: View {
             .accessibilityLabel("Close Settings")
         }
         .focusEffectDisabled()
+        .onKeyPress(.escape) {
+            guard editingProviderKey == nil else { return .ignored }
+            state.isSettingsPresented = false
+            return .handled
+        }
+        .onAppear {
+            if escapeKeyMonitor == nil {
+                escapeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                    guard event.keyCode == 53, editingProviderKey == nil else { return event }
+                    state.isSettingsPresented = false
+                    return nil
+                }
+            }
+        }
+        .onDisappear {
+            if let monitor = escapeKeyMonitor {
+                NSEvent.removeMonitor(monitor)
+                escapeKeyMonitor = nil
+            }
+        }
         .sheet(item: $editingProviderKey) { choice in
             ConfigureProviderKeySheet(state: state, provider: choice)
         }
@@ -137,12 +158,12 @@ public struct SettingsView: View {
 
             MorphSettingsGroup(
                 "Local Daemon",
-                footnote: "Morph Code runs all sessions, Git operations, terminals, and provider calls through the local morphcode daemon on 127.0.0.1:4411."
+                footnote: "Morph Code runs all sessions, Git operations, terminals, and provider calls through the local morphcode daemon on \(MacBridgeAgent.activeListenAddress)."
             ) {
                 let version = state.localBridgeHealth?.version ?? state.localCodeDaemonVersion
                 MorphSettingsRow(
                     state.localBridgeOnline ? "Connected" : "Offline",
-                    detail: version.map { "http://127.0.0.1:4411 · v\($0)" } ?? "http://127.0.0.1:4411"
+                    detail: version.map { "http://\(MacBridgeAgent.activeListenAddress) · v\($0)" } ?? "http://\(MacBridgeAgent.activeListenAddress)"
                 ) {
                     MorphServiceIcon(state.localBridgeOnline ? "bolt.horizontal.circle" : "bolt.slash")
                 } trailing: {
@@ -239,7 +260,7 @@ public struct SettingsView: View {
         VStack(alignment: .leading, spacing: 20) {
             MorphSettingsGroup(
                 "Built-In Providers & Local CLIs",
-                footnote: "Morph Code automatically uses your locally installed Claude Code or Codex CLI authentication. You can also configure API keys stored locally in ~/.morphcode/providers.json (0600) or via standard environment variables."
+                footnote: "Morph Code automatically uses your locally installed Claude Code or Codex CLI authentication. You can also configure API keys stored locally in ~/.morph-code/providers.json (0600) or via standard environment variables."
             ) {
                 Button {
                     Task {
@@ -437,7 +458,7 @@ private struct ConfigureProviderKeySheet: View {
                 AnymorphTextField("Default official endpoint", text: $baseURL)
             }
 
-            Text("Stored locally in ~/.morphcode/providers.json with 0600 permissions. Leave empty to use your local CLI login or environment variable.")
+            Text("Stored locally in ~/.morph-code/providers.json with 0600 permissions. Leave empty to use your local CLI login or environment variable.")
                 .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 

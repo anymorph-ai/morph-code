@@ -1035,7 +1035,7 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 		lt.thread, _ = s.store.GetThread(th.ID)
 		s.finishTurn(lt, th.ID, model.StreamEvent{Type: "done", ThreadID: th.ID, MessageID: lt.reply.ID, Message: &lt.reply, Thread: &lt.thread, Timestamp: now})
 	case stopped:
-		reply.Content = "작업을 중지했습니다."
+		reply.Content = "Turn stopped."
 		reply.Blocks = steps
 		lt.reply, _ = s.store.AppendMessage(reply)
 		lt.thread, _ = s.store.UpdateThread(th.ID, func(t *model.Thread) {
@@ -1048,7 +1048,7 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 		if runes := []rune(errText); len(runes) > 600 {
 			errText = string(runes[:600]) + "…"
 		}
-		reply.Content = "작업이 실패했습니다.\n\n" + errText
+		reply.Content = "Turn failed.\n\n" + errText
 		reply.Blocks = steps
 		lt.err = errors.New(errText)
 		lt.reply, _ = s.store.AppendMessage(reply)

@@ -504,7 +504,7 @@ final class CodeTurnSummaryTests: XCTestCase {
             CodeTurnBlock(id: "c2", kind: "terminal", status: "ok", toolKind: "execute", command: "ps aux | grep -i claude | grep -v grep"),
             CodeTurnBlock(id: "r1", kind: "tool_call", status: "ok", toolKind: "read", filePath: "/repo/b.swift"),
             CodeTurnBlock(id: "r2", kind: "tool_call", status: "ok", toolKind: "read", filePath: "/repo/c.swift"),
-            CodeTurnBlock(id: "w1", kind: "tool_call", title: "anymorph", status: "ok", toolName: "mcp_morph-plugins_querying_web_search", toolKind: "web", toolProvider: "queryingai"),
+            CodeTurnBlock(id: "w1", kind: "tool_call", title: "morph-code", status: "ok", toolName: "mcp_web_search", toolKind: "web", toolProvider: "web"),
             CodeTurnBlock(id: "o1", kind: "tool_call", title: "mcp morph-plugins morph thread list", status: "ok", toolName: "mcp_morph-plugins_morph_thread_list", toolKind: "other"),
         ]
         XCTAssertEqual(

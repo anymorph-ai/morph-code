@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	defaultListenAddr = "127.0.0.1:4411"
+	defaultListenAddr = "127.0.0.1:4415"
 )
 
 type healthPayload struct {

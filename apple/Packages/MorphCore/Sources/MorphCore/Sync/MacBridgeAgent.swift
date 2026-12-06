@@ -5,7 +5,26 @@ import Foundation
 /// and the app reconnects automatically on relaunch.
 public enum MacBridgeAgent {
     public static let label = "ai.anymorph.morphcode.daemon"
-    public static let listenAddress = "127.0.0.1:4411"
+    public static let listenAddress = "127.0.0.1:4415"
+    public static let defaultDataDirName = ".morph-code"
+
+    public static var activeListenAddress: String {
+        let env = ProcessInfo.processInfo.environment["MORPHCODE_LISTEN_ADDR"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return env.isEmpty ? listenAddress : env
+    }
+
+    public static func activeDataDir(home: URL) -> URL {
+        if let env = ProcessInfo.processInfo.environment["MORPHCODE_DATA_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines), !env.isEmpty {
+            return URL(fileURLWithPath: env)
+        }
+        return home.appendingPathComponent(defaultDataDirName)
+    }
+
+    public static var hasCustomRuntimeOverride: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return !(env["MORPHCODE_DATA_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            || !(env["MORPHCODE_LISTEN_ADDR"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
 
     /// Fallback PATH used when the user's login shell provides none.
     static let fallbackPath = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
@@ -16,7 +35,7 @@ public enum MacBridgeAgent {
 
     /// Stamp file recording which bundled `morphcode` binary build last configured the launchd daemon.
     public static func bundledStampURL(home: URL) -> URL {
-        home.appendingPathComponent(".morphcode/bundled-daemon-stamp")
+        home.appendingPathComponent("\(defaultDataDirName)/bundled-daemon-stamp")
     }
 
     /// Path to the `morphcode` binary bundled inside `Morph Code.app`.
@@ -89,7 +108,7 @@ public enum MacBridgeAgent {
 
     /// The launchd property list for the local daemon at `binaryPath`.
     public static func propertyList(binaryPath: String, path: String, home: URL) -> [String: Any] {
-        let log = home.appendingPathComponent(".morphcode/daemon.log").path
+        let log = home.appendingPathComponent("\(defaultDataDirName)/daemon.log").path
         return [
             "Label": label,
             "ProgramArguments": [binaryPath, "bridge", "--listen", listenAddress],

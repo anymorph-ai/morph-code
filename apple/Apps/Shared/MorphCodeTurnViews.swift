@@ -1677,11 +1677,11 @@ struct CodePlanApprovalCard: View {
     }
 
     private var primaryButton: some View {
-        Button("구현 시작") {
+        Button("Start implementing") {
             decide(.implement(accessMode: .defaultPermissions, clearContext: false))
         }
         .anymorphButton(size: .md, appearance: .solid)
-        .help("계획을 승인하고 기본 권한으로 구현합니다. 위험한 작업은 매번 승인을 묻습니다")
+        .help("Approve the plan and implement with default permissions")
     }
 
     private var fullAccessButton: some View {
@@ -1692,23 +1692,23 @@ struct CodePlanApprovalCard: View {
                 Image(systemName: "bolt")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(AnymorphColor.accessFull)
-                Text("Full access로 구현")
+                Text("Full access")
             }
         }
         .anymorphButton(size: .md, appearance: .secondary)
-        .help("계획을 승인하고 워크스페이스 작업을 묻지 않고 실행합니다")
+        .help("Approve the plan and implement with full workspace access")
     }
 
     private var freshContextButton: some View {
-        Button("새 컨텍스트로 구현") {
+        Button("Fresh context") {
             decide(.implement(accessMode: .defaultPermissions, clearContext: true))
         }
         .anymorphButton(size: .md, appearance: .secondary)
-        .help("대화를 압축해 계획만 남긴 새 컨텍스트에서 구현합니다")
+        .help("Compact conversation and implement this plan in a fresh context")
     }
 
     private var reviseToggle: some View {
-        Button(isRevising ? "수정 닫기" : "계획 수정 요청") {
+        Button(isRevising ? "Cancel" : "Request changes") {
             isRevising.toggle()
         }
         .anymorphButton(size: .md, appearance: .ghost)
@@ -1716,7 +1716,7 @@ struct CodePlanApprovalCard: View {
 
     private var revisionField: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField("계획에서 바꿀 점을 알려 주세요", text: $revisionDraft, axis: .vertical)
+            TextField("Describe what to change in the plan", text: $revisionDraft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(AnymorphFonts.font(.callout, weight: .base))
                 .foregroundStyle(AnymorphColor.fgPrimary)
@@ -1730,7 +1730,7 @@ struct CodePlanApprovalCard: View {
                 )
                 .onSubmit(sendRevision)
                 .onAppear { isRevisionFocused = true }
-            Button("수정 요청 보내기", action: sendRevision)
+            Button("Send revision", action: sendRevision)
                 .anymorphButton(size: .md, appearance: .solid)
                 .disabled(trimmedRevision.isEmpty || isSubmitting)
         }
@@ -1756,10 +1756,10 @@ struct CodePlanApprovalCard: View {
     static func statusLabel(_ approval: CodeApproval) -> String {
         switch approval.status {
         case "denied":
-            return "수정 요청됨"
+            return "Changes requested"
         case "allow_once", "allow_thread", "approved":
-            if approval.clearContext == true { return "새 컨텍스트로 구현" }
-            return approval.targetAccessMode == .fullAccess ? "Full access로 구현" : "구현 승인됨"
+            if approval.clearContext == true { return "Implemented in fresh context" }
+            return approval.targetAccessMode == .fullAccess ? "Implemented (Full access)" : "Plan approved"
         default:
             return CodeApprovalStatus.label(approval.status)
         }

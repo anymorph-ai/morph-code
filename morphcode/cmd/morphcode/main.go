@@ -71,11 +71,11 @@ func printUsage() {
 	fmt.Print(`morphcode — local-first Go coding-agent daemon for Morph Code
 
 Usage:
-  morphcode start   [--listen 127.0.0.1:4411] [--data-dir ~/.morphcode]
-  morphcode stop    [--data-dir ~/.morphcode]
+  morphcode start   [--listen 127.0.0.1:4415] [--data-dir ~/.morph-code]
+  morphcode stop    [--data-dir ~/.morph-code]
   morphcode status  [--url <url>] [--json]
-  morphcode serve   [--listen 127.0.0.1:4411] [--data-dir ~/.morphcode]
-  morphcode bridge  [--listen 127.0.0.1:4411] [--data-dir ~/.morphcode]
+  morphcode serve   [--listen 127.0.0.1:4415] [--data-dir ~/.morph-code]
+  morphcode bridge  [--listen 127.0.0.1:4415] [--data-dir ~/.morph-code]
   morphcode doctor
   morphcode version
 `)
@@ -86,7 +86,7 @@ func defaultDataDir() string {
 		return env
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".morphcode")
+	return filepath.Join(home, ".morph-code")
 }
 
 func applyDefaultMemoryLimit(bytes int64) {

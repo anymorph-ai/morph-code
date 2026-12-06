@@ -580,7 +580,7 @@ extension MorphAppState {
         if let tabs = codeTerminalTabsByScope[scope], !tabs.isEmpty {
             return tabs
         }
-        return [CodeTerminalTab(id: "default", title: "터미널 1", sessionKey: scope)]
+        return [CodeTerminalTab(id: "default", title: "Terminal 1", sessionKey: scope)]
     }
 
     public func activeTerminalSessionKey(projectId: String, threadId: String?) -> String {

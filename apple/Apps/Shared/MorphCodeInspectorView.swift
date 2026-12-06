@@ -14,10 +14,10 @@ public enum CodeInspectorSection: String, CaseIterable, Identifiable, Hashable, 
 
     public var title: String {
         switch self {
-        case .changes: return "변경사항"
-        case .artifacts: return "파일"
-        case .terminal: return "터미널"
-        case .preview: return "프리뷰"
+        case .changes: return "Changes"
+        case .artifacts: return "Files"
+        case .terminal: return "Terminal"
+        case .preview: return "Preview"
         }
     }
 }
@@ -31,9 +31,9 @@ enum InspectorDiffScope: String, CaseIterable, Identifiable, Hashable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .workingTree: return "작업 트리"
-        case .branch: return "브랜치 비교"
-        case .commits: return "커밋 기록"
+        case .workingTree: return "Working Tree"
+        case .branch: return "Branch Diff"
+        case .commits: return "Commits"
         }
     }
 }
@@ -58,8 +58,8 @@ enum InspectorFilesMode: String, CaseIterable, Identifiable, Hashable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .tree: return "파일 탐색기"
-        case .artifacts: return "산출물"
+        case .tree: return "File Explorer"
+        case .artifacts: return "Artifacts"
         }
     }
 }
@@ -183,9 +183,9 @@ public struct MorphCodeInspectorView: View {
             return section.title
         }
         switch section {
-        case .preview: return "프리뷰"
-        case .artifacts: return "산출물"
-        case .changes: return "PR · 출시"
+        case .preview: return "Preview"
+        case .artifacts: return "Artifacts"
+        case .changes: return "Changes"
         case .terminal: return section.title
         }
     }
@@ -526,10 +526,10 @@ extension MorphCodeInspectorView {
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(AnymorphColor.fgQuaternary)
                         .frame(width: 10)
-                    Text("세부 변경 파일 보기")
+                    Text("Changed files")
                         .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                     if changedCount > 0 {
-                        AnymorphBadge("\(changedCount)개")
+                        AnymorphBadge("\(changedCount)")
                     }
                     Spacer(minLength: 4)
                 }
@@ -587,7 +587,7 @@ extension MorphCodeInspectorView {
                     }
 
                     if git?.isRepo == true {
-                        Button(showWorktreePanel ? "워크트리 닫기" : "워크트리") {
+                        Button(showWorktreePanel ? "Close Worktree" : "Worktree") {
                             withAnimation(AnymorphMotion.fast) { showWorktreePanel.toggle() }
                         }
                         .morphPill(.plain)
@@ -629,7 +629,7 @@ extension MorphCodeInspectorView {
             toolButton("IDE", icon: "chevron.left.forwardslash.chevron.right") {
                 openInPreferredIDE(dir: dir)
             }
-            toolButton("외부 터미널", icon: "terminal") {
+            toolButton("External Terminal", icon: "terminal") {
                 openInExternalTerminal(dir: dir)
             }
         }
@@ -2586,7 +2586,7 @@ extension MorphCodeInspectorView {
 
     private var artifactsPane: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("문서 · 이미지 · 산출물")
+            Text("Documents & Artifacts")
                 .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
 
             let items = state.codeArtifacts.filter { art in
@@ -2595,7 +2595,7 @@ extension MorphCodeInspectorView {
             }
 
             if items.isEmpty {
-                Text("이 프로젝트에 생성된 산출물이 아직 없습니다.")
+                Text("No artifacts created in this project yet.")
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
             } else {
                 ForEach(items) { art in
@@ -2816,7 +2816,7 @@ extension MorphCodeInspectorView {
                 HStack(spacing: 4) {
                     Image(systemName: isWide ? "rectangle.split.2x1" : "rectangle.split.1x2")
                         .font(.system(size: 10.5, weight: .medium))
-                    Text("분할")
+                    Text("Split")
                 }
             }
             .anymorphButton(size: .inline, appearance: isSplit ? .secondary : .ghost)
@@ -2920,7 +2920,7 @@ extension MorphCodeInspectorView {
                 Button {
                     state.sendTerminalOutputToAgent(sessionKey: sessionKey)
                 } label: {
-                    toolLabel("에이전트에게 보내기", icon: "paperplane")
+                    toolLabel("Send to agent", icon: "paperplane")
                 }
                 .buttonStyle(.morphPlain)
                 .fixedSize()
@@ -2984,7 +2984,7 @@ extension MorphCodeInspectorView {
                         Image(systemName: showAgentLog ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(AnymorphColor.fgQuaternary)
-                        Text("에이전트 실행 기록 (\(termBlocks.count))")
+                        Text("Agent command history (\(termBlocks.count))")
                             .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
                         Spacer()
                     }

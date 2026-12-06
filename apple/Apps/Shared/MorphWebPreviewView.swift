@@ -674,7 +674,7 @@ struct MorphWebPreviewView: View {
     private func toolsBar(projectId: String) -> some View {
         let devRunning = isDevServerRunning(projectId: projectId)
         return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 // The segment control's frame and sliding plate, with an icon for each width.
                 HStack(spacing: 2) {
                     ForEach(MorphPreviewViewport.allCases) { preset in
@@ -686,7 +686,7 @@ struct MorphWebPreviewView: View {
                             Image(systemName: viewportIcon(preset))
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(active ? AnymorphColor.fgPrimary : AnymorphColor.fgQuaternary)
-                                .frame(width: 28, height: 24)
+                                .frame(width: 25, height: 24)
                                 .background {
                                     if active {
                                         RoundedRectangle(cornerRadius: AnymorphRadius.sm, style: .continuous)
@@ -716,8 +716,8 @@ struct MorphWebPreviewView: View {
                         .foregroundStyle(appearance == .system ? AnymorphColor.fgSecondary : AnymorphColor.fgPrimary)
                 }
                 .anymorphButton(size: .inline, appearance: appearance == .system ? .ghost : .light, iconOnly: true)
-                .help("화면 모드: \(appearance.title) (눌러서 전환)")
-                .accessibilityLabel("화면 모드 \(appearance.title)")
+                .help("Appearance: \(appearance.title) (click to switch)")
+                .accessibilityLabel("Appearance \(appearance.title)")
 
                 Button {
                     if devRunning {
@@ -729,12 +729,12 @@ struct MorphWebPreviewView: View {
                     HStack(spacing: 4) {
                         Image(systemName: devRunning ? "stop.fill" : "play.fill")
                             .font(.system(size: 8, weight: .semibold))
-                        Text(devRunning ? "Dev 서버 중지" : "Dev 서버")
+                        Text(devRunning ? "Stop Dev" : "Dev")
                     }
                 }
                 .anymorphButton(size: .inline, appearance: .light)
                 .fixedSize()
-                .help(devScript(projectId: projectId).map { "\($0.name): \($0.command)" } ?? "dev 스크립트가 없으면 터미널을 엽니다")
+                .help(devScript(projectId: projectId).map { "\($0.name): \($0.command)" } ?? "Open terminal if no dev script is configured")
 
                 Button {
                     model.setPicker(!model.isPickerActive)
@@ -742,12 +742,12 @@ struct MorphWebPreviewView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "cursorarrow.rays")
                             .font(.system(size: 10.5, weight: .medium))
-                        Text("요소 선택")
+                        Text("Inspect")
                     }
                 }
                 .anymorphButton(size: .inline, appearance: model.isPickerActive ? .solid : .light)
                 .fixedSize()
-                .help("페이지에서 요소를 골라 입력창에 넣기 (Esc로 취소)")
+                .help("Pick a page element to reference in the composer (Esc to cancel)")
                 .accessibilityAddTraits(model.isPickerActive ? .isSelected : [])
 
                 Button {
@@ -763,7 +763,7 @@ struct MorphWebPreviewView: View {
                 }
                 .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
                 .disabled(isCapturing)
-                .help("스크린샷을 클립보드에 복사하고 입력창에 첨부")
+                .help("Copy screenshot to clipboard and attach to composer")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
@@ -798,14 +798,14 @@ struct MorphWebPreviewView: View {
 
             if let error = model.loadError {
                 VStack(spacing: 8) {
-                    Text("페이지를 열지 못했습니다")
+                    Text("Unable to load page")
                         .anymorphText(.footnote, weight: .strong, color: AnymorphColor.fgPrimary)
                     Text(error)
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                         .multilineTextAlignment(.center)
-                    Text("Dev 서버가 실행 중인지 확인하세요.")
+                    Text("Make sure your dev server is running.")
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
-                    Button("다시 시도") { model.reload() }
+                    Button("Retry") { model.reload() }
                         .anymorphButton(size: .md, appearance: .light)
                 }
                 .padding(16)
@@ -833,7 +833,7 @@ struct MorphWebPreviewView: View {
                         Image(systemName: isConsoleOpen ? "chevron.down" : "chevron.up")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(AnymorphColor.fgQuaternary)
-                        Text("콘솔 · 네트워크")
+                        Text("Console & Network")
                             .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                             .lineLimit(1)
                             .fixedSize()
@@ -851,7 +851,7 @@ struct MorphWebPreviewView: View {
                         .anymorphButton(size: .inline, appearance: .ghost)
                         .disabled(entries.isEmpty)
                 }
-                Button("에러 에이전트에게 보내기") { sendErrorsToAgent(entries: entries) }
+                Button("Send errors to agent") { sendErrorsToAgent(entries: entries) }
                     .anymorphButton(size: .inline, appearance: .light)
                     .fixedSize()
                     .disabled(errors + network + warnings == 0)
@@ -863,7 +863,7 @@ struct MorphWebPreviewView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if entries.isEmpty {
-                            Text("기록된 콘솔 에러나 실패한 요청이 없습니다.")
+                            Text("No console errors or failed requests recorded.")
                                 .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                                 .padding(.vertical, 8)
                         }
@@ -964,7 +964,7 @@ struct MorphWebPreviewView: View {
         let sessionKey = devSessionKey(projectId: projectId)
         var tabs = state.terminalTabs(projectId: projectId, threadId: threadId)
         if !tabs.contains(where: { $0.id == Self.devServerTabId }) {
-            tabs.append(CodeTerminalTab(id: Self.devServerTabId, title: "Dev 서버", sessionKey: sessionKey))
+            tabs.append(CodeTerminalTab(id: Self.devServerTabId, title: "Dev Server", sessionKey: sessionKey))
             state.codeTerminalTabsByScope[scope] = tabs
         }
         Task {

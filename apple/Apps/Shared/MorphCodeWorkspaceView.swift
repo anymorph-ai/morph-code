@@ -1795,12 +1795,12 @@ public struct MorphCodeWorkspaceView: View {
     }
 
     /// Plan mode's answer, reviewed: one click implements it under default permissions, Full access or a fresh
-    /// context, as Claude Code offers after a plan. 수정 요청 keeps Plan mode and returns to the composer.
+    /// context, as Claude Code offers after a plan. Request changes keeps Plan mode and returns to the composer.
     private func planReviewBar(_ msg: CodeMessage, thread: CodeThread) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 CodeApprovalIcon(actionKind: "plan_approval", size: 13, weight: .semibold, color: AnymorphColor.fgPrimary)
-                Text("계획 검토 · 구현 시작")
+                Text("Review plan · Ready to implement")
                     .anymorphText(.footnote, weight: .strong, color: AnymorphColor.fgPrimary)
             }
             ViewThatFits(in: .horizontal) {
@@ -1821,11 +1821,11 @@ public struct MorphCodeWorkspaceView: View {
 
     @ViewBuilder
     private func planImplementButtons(_ msg: CodeMessage, thread: CodeThread) -> some View {
-        Button("승인 후 실행으로 구현") {
+        Button("Implement (Ask first)") {
             implementPlan(msg, thread: thread, accessMode: .defaultPermissions, clearContext: false)
         }
         .anymorphButton(size: .md, appearance: .solid)
-        .help("기본 권한으로 구현합니다. 위험한 작업은 매번 승인을 묻습니다")
+        .help("Implement with default permissions, asking before risky actions")
         Button {
             implementPlan(msg, thread: thread, accessMode: .fullAccess, clearContext: false)
         } label: {
@@ -1833,25 +1833,25 @@ public struct MorphCodeWorkspaceView: View {
                 Image(systemName: "bolt")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(AnymorphColor.accessFull)
-                Text("Full access로 구현")
+                Text("Full access")
             }
         }
         .anymorphButton(size: .md, appearance: .secondary)
-        .help("워크스페이스 작업을 묻지 않고 실행하며 구현합니다")
-        Button("새 컨텍스트로 구현") {
+        .help("Implement with full workspace access without prompting")
+        Button("Fresh context") {
             implementPlan(msg, thread: thread, accessMode: .defaultPermissions, clearContext: true)
         }
         .anymorphButton(size: .md, appearance: .secondary)
-        .help("대화를 압축해 계획만 남긴 새 컨텍스트에서 구현합니다")
+        .help("Compact conversation and implement this plan in a fresh context")
     }
 
     private var planRevisionButton: some View {
-        Button("수정 요청") {
+        Button("Request changes") {
             accessModeBinding.wrappedValue = .plan
             composerFocused = true
         }
         .anymorphButton(size: .md, appearance: .ghost)
-        .help("Plan 모드를 유지한 채 입력창에서 계획 수정을 요청합니다")
+        .help("Stay in Plan mode and focus the composer to request plan changes")
     }
 
     private func implementPlan(_ msg: CodeMessage, thread: CodeThread, accessMode: CodeAccessMode, clearContext: Bool) {
@@ -2288,7 +2288,7 @@ public struct MorphCodeWorkspaceView: View {
                     guard let threadId = activeRun?.threadId else { return }
                     Task { await state.cancelCodeTurn(threadId: threadId) }
                 },
-                alternateSend: MorphComposerAlternateSend(title: alternate == .queue ? "대기열에 추가" : "바로 반영") {
+                alternateSend: MorphComposerAlternateSend(title: alternate == .queue ? "Add to Queue" : "Steer Now") {
                     submitPrompt(mode: alternate)
                 },
                 onCycleMode: {
@@ -2810,7 +2810,7 @@ public struct MorphCodeWorkspaceView: View {
         if activeRun != nil {
             return state.codeFollowUpMode == .steer ? "진행 중인 작업에 지시하세요" : "다음에 할 작업을 추가하세요"
         }
-        return accessModeBinding.wrappedValue == .plan ? "분석과 계획을 요청하세요" : "작업을 지시하세요"
+        return accessModeBinding.wrappedValue == .plan ? "Ask Morph Code to analyze and plan…" : "Ask Morph Code to build, fix, or explain…"
     }
 
     private func copyText(_ text: String) {

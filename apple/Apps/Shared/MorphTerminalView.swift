@@ -408,7 +408,7 @@ struct MorphTerminalSurface: View {
             )
             #endif
             if display.isEmpty {
-                Text(isRunning ? "셸 출력을 기다리는 중…" : "인터랙티브 터미널 준비 중…")
+                Text(isRunning ? "Waiting for shell output…" : "Starting interactive terminal…")
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary, monospaced: true)
                     .padding(12)
                     .allowsHitTesting(false)
@@ -775,7 +775,7 @@ struct MorphInteractiveTerminalRepresentable: NSViewRepresentable {
         textView.textContainer?.lineFragmentPadding = 0
         textView.selectedTextAttributes = [.backgroundColor: MorphTerminalPalette.dynamic(lightHex: 0xA4A4A4, lightAlpha: 0.32, darkHex: 0xA4A4A4, darkAlpha: 0.32)]
         textView.insertionPointColor = .clear
-        textView.setAccessibilityLabel("터미널")
+        textView.setAccessibilityLabel("Terminal")
 
         scrollView.documentView = textView
         coordinator.scrollView = scrollView

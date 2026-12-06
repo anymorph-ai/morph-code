@@ -134,7 +134,7 @@ public struct MorphCodeSidebarView: View {
                     .morphListTextSize()
             } else {
                 HStack(spacing: 6) {
-                    AnymorphTextField("Search threads & messages", text: $query, leadingSystemImage: "magnifyingglass", appearance: .filled)
+                    AnymorphTextField("Search threads…", text: $query, leadingSystemImage: "magnifyingglass", appearance: .filled)
                     newThreadMenu
                 }
                 .padding(.horizontal, 12)
@@ -262,7 +262,7 @@ public struct MorphCodeSidebarView: View {
                         Image(systemName: "archivebox")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(AnymorphColor.fgTertiary)
-                        Text("보관함에 일치하는 스레드 \(archivedSearchMatches)개 보기")
+                        Text("Show \(archivedSearchMatches) archived match\(archivedSearchMatches == 1 ? "" : "es")")
                             .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                         Spacer(minLength: 4)
                         Image(systemName: "chevron.right")
@@ -312,7 +312,7 @@ public struct MorphCodeSidebarView: View {
         )
         let status = summary.headerStatus(isExpanded: false)
         return MorphSidebarRow(
-            "예약됨",
+            "Scheduled",
             isSelected: state.isCodeScheduledOpen,
             action: { state.openCodeScheduled() },
             leading: {
@@ -344,7 +344,7 @@ public struct MorphCodeSidebarView: View {
             .morphRound(diameter: 28)
             .help("프로젝트로 돌아가기")
             .accessibilityLabel("프로젝트로 돌아가기")
-            Text("예약됨")
+            Text("Scheduled")
                 .anymorphText(.headline, weight: .strong, color: AnymorphColor.fgPrimary)
             Spacer(minLength: 0)
         }
@@ -861,7 +861,7 @@ public struct MorphCodeSidebarView: View {
                         Text("Settings & Daemon")
                             .anymorphText(.callout, weight: .emphasis, color: AnymorphColor.fgPrimary)
                             .lineLimit(1)
-                        Text(state.localBridgeOnline ? "127.0.0.1:4411 · Online" : "Local daemon offline")
+                        Text(state.localBridgeOnline ? "\(MacBridgeAgent.activeListenAddress) · Online" : "Local daemon offline")
                             .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                             .lineLimit(1)
                     }

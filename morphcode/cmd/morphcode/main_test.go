@@ -35,7 +35,7 @@ func TestDefaultDataDirRespectsEnv(t *testing.T) {
 		t.Fatalf("expected env override, got %q", got)
 	}
 	t.Setenv("MORPHCODE_DATA_DIR", "")
-	if got := defaultDataDir(); !strings.HasSuffix(got, ".morphcode") {
-		t.Fatalf("expected default .morphcode suffix, got %q", got)
+	if got := defaultDataDir(); !strings.HasSuffix(got, ".morph-code") {
+		t.Fatalf("expected default .morph-code suffix, got %q", got)
 	}
 }

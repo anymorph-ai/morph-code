@@ -342,26 +342,7 @@ func friendlyMCPToolTitle(serverName, toolName string, str func(string) string) 
 		if q := str("query"); q != "" {
 			return "Space 검색 · " + truncateText(q, 36)
 		}
-		return "Space 문서 검색"
-	case "morph_request_login":
-		if svc := str("service"); svc != "" {
-			return "로그인 요청 · " + svc
-		}
-		return "로그인 요청"
-	case "onepassword_list_vaults":
-		return "1Password 볼트 조회"
-	case "onepassword_search_items":
-		if q := str("query"); q != "" {
-			return "1Password 검색 · " + truncateText(q, 32)
-		}
-		return "1Password 항목 검색"
-	case "onepassword_get_item_fields":
-		return "1Password 필드 확인"
-	case "onepassword_sync_browser_login":
-		if u := str("url"); u != "" {
-			return "브라우저 자동 로그인 · " + truncateText(u, 36)
-		}
-		return "브라우저 자동 로그인"
+		return "Search workspace docs"
 	}
 	if serverName == "morph-browser" {
 		switch toolName {

@@ -980,12 +980,11 @@ extension MorphAppState {
     }
 
     #if os(macOS)
-    /// Ensures the local `morphcode bridge` daemon on `127.0.0.1:4411` is running.
-    /// On the first check after launching an installed `Morph.app` that bundles a newer `morphcode` helper,
-    /// seamlessly upgrades and restarts the launchd bridge agent so app auto-updates keep the bridge in sync.
+    /// Ensures the local `morphcode bridge` daemon is running.
     func ensureLocalBridgeReady(startIfNeeded: Bool = true) async -> URL? {
-        let baseURL = URL(string: "http://127.0.0.1:4411")!
-        if startIfNeeded, !hasSyncedBundledBridgeThisLaunch {
+        let listen = MacBridgeAgent.activeListenAddress
+        let baseURL = URL(string: "http://\(listen)")!
+        if startIfNeeded, !hasSyncedBundledBridgeThisLaunch, !MacBridgeAgent.hasCustomRuntimeOverride {
             hasSyncedBundledBridgeThisLaunch = true
             let upgraded = await Self.syncBundledBridgeIfNeeded(baseURL: baseURL)
             if upgraded {
@@ -1026,15 +1025,22 @@ extension MorphAppState {
     static func startLocalBridge(health: URLRequest) async -> Bool {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let process = Process()
-        if await installBridgeAgent(home: home) {
+        let useDirectProcess = MacBridgeAgent.hasCustomRuntimeOverride
+            || !MacBridgeAgent.isStableBundleLocation(Bundle.main.bundleURL, home: home)
+        if !useDirectProcess, await installBridgeAgent(home: home) {
             process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
             process.arguments = ["kickstart", "gui/\(getuid())/\(MacBridgeAgent.label)"]
         } else {
-            guard let binPath = bridgeBinary(home: home) else {
+            let bundled = MacBridgeAgent.bundledBinaryPath(bundleURL: Bundle.main.bundleURL)
+            let binPath = FileManager.default.isExecutableFile(atPath: bundled)
+                ? bundled
+                : bridgeBinary(home: home)
+            guard let binPath else {
                 return false
             }
+            let dataDir = MacBridgeAgent.activeDataDir(home: home).path
             process.executableURL = URL(fileURLWithPath: binPath)
-            process.arguments = ["bridge", "--listen", MacBridgeAgent.listenAddress]
+            process.arguments = ["bridge", "--listen", MacBridgeAgent.activeListenAddress, "--data-dir", dataDir]
         }
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -1095,7 +1101,7 @@ extension MorphAppState {
         do {
             let data = try MacBridgeAgent.plistData(binaryPath: bundled, path: path, home: home)
             try FileManager.default.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: home.appendingPathComponent(".morphcode"), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: MacBridgeAgent.activeDataDir(home: home), withIntermediateDirectories: true)
             try data.write(to: plist, options: .atomic)
         } catch {
             return false
@@ -1152,7 +1158,7 @@ extension MorphAppState {
         do {
             let data = try MacBridgeAgent.plistData(binaryPath: binPath, path: path, home: home)
             try FileManager.default.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: home.appendingPathComponent(".morphcode"), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: MacBridgeAgent.activeDataDir(home: home), withIntermediateDirectories: true)
             try data.write(to: plist, options: .atomic)
         } catch {
             return false
@@ -1231,8 +1237,7 @@ extension MorphAppState {
     /// The token the bridge keeps in its data folder, readable by this Mac user only. A bridge from before
     /// tokens keeps none and takes requests without one.
     static func localBridgeToken() -> String? {
-        let dataDir = ProcessInfo.processInfo.environment["MORPHCODE_DATA_DIR"].map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".morphcode")
+        let dataDir = MacBridgeAgent.activeDataDir(home: FileManager.default.homeDirectoryForCurrentUser)
         let saved = try? String(contentsOf: dataDir.appendingPathComponent("bridge-token"), encoding: .utf8)
         let token = saved?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return token.isEmpty ? nil : token
