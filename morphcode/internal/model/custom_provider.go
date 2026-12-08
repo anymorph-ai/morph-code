@@ -18,7 +18,7 @@ type CustomModelSpec struct {
 }
 
 // CustomProvider defines any user-configured OpenAI- or Anthropic-compatible LLM endpoint
-// (OpenRouter, Venice, Groq, xAI, Together, Ollama, vLLM, Z.AI, Kimi, Mistral, corporate gateways).
+// (OpenRouter, AI/ML API, Venice, Groq, xAI, Together, Ollama, vLLM, Z.AI, Kimi, Mistral, corporate gateways).
 type CustomProvider struct {
 	ID        string                 `json:"id"`
 	Name      string                 `json:"name"`
@@ -53,6 +53,16 @@ func BuiltinCustomProviderPresets() []ProviderPreset {
 				{ID: "anthropic/claude-sonnet-4", Name: "OpenRouter · Claude Sonnet 4", ContextWindow: 200_000},
 				{ID: "google/gemini-2.5-pro", Name: "OpenRouter · Gemini 2.5 Pro", ContextWindow: 1_000_000},
 				{ID: "deepseek/deepseek-chat-v3-0324", Name: "OpenRouter · DeepSeek V3", ContextWindow: 128_000},
+			},
+		},
+		{
+			ID: "aimlapi", Name: "AI/ML API", Protocol: ProtocolOpenAIChat,
+			BaseURL: "https://api.aimlapi.com/v1", RequiresKey: true,
+			DefaultModels: []CustomModelSpec{
+				{ID: "anthropic/claude-sonnet-5-5", Name: "AI/ML API · Claude Sonnet 5.5", ContextWindow: 1_000_000},
+				{ID: "openai/gpt-5.6-sol", Name: "AI/ML API · GPT-5.6 Sol", ContextWindow: 1_050_000, Reasoning: true},
+				{ID: "google/gemini-3.8-flash", Name: "AI/ML API · Gemini 3.8 Flash", ContextWindow: 1_048_576},
+				{ID: "moonshot/kimi-k2-7-code", Name: "AI/ML API · Kimi K2.7 Code", ContextWindow: 262_144},
 			},
 		},
 		{
