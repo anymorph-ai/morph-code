@@ -5,8 +5,10 @@ import WebKit
 import MorphCore
 #if os(macOS)
 import AppKit
+import QuartzCore
 #else
 import UIKit
+import QuartzCore
 #endif
 
 // MARK: - 1. Semantic Colors (anymorph-monorepo apps/dashboard src/styles/tokens.gen.css, :root and .dark)
@@ -69,7 +71,7 @@ public enum AnymorphColor {
     // Inks (foreground.*)
     public static let fgPrimary = dynamic(lightHex: 0x161616, darkHex: 0xFAFAFA)
     /// Softened reading ink for multi-line answers and documents so bold spans (`fgPrimary`) stand out without halation on black.
-    public static let fgReading = dynamic(lightHex: 0x161616, lightAlpha: 0.88, darkHex: 0xFAFAFA, darkAlpha: 0.82)
+    public static let fgReading = dynamic(lightHex: 0x161616, lightAlpha: 0.90, darkHex: 0xFAFAFA, darkAlpha: 0.90)
     public static let fgSecondary = dynamic(lightHex: 0x161616, lightAlpha: 0.72, darkHex: 0xFAFAFA, darkAlpha: 0.72)
     public static let fgTertiary = dynamic(lightHex: 0x161616, lightAlpha: 0.56, darkHex: 0xFAFAFA, darkAlpha: 0.56)
     public static let fgQuaternary = dynamic(lightHex: 0x161616, lightAlpha: 0.36, darkHex: 0xFAFAFA, darkAlpha: 0.36)
@@ -79,8 +81,8 @@ public enum AnymorphColor {
     public static let fgLink = dynamic(lightHex: 0x0369A1, darkHex: 0x5CC8E6)
 
     // Inline code chips inside Markdown answers.
-    public static let bgInlineCode = dynamic(lightHex: 0x161616, lightAlpha: 0.055, darkHex: 0xFAFAFA, darkAlpha: 0.095)
-    public static let strokeInlineCode = dynamic(lightHex: 0x161616, lightAlpha: 0.10, darkHex: 0xFAFAFA, darkAlpha: 0.13)
+    public static let bgInlineCode = dynamic(lightHex: 0x161616, lightAlpha: 0.06, darkHex: 0xFAFAFA, darkAlpha: 0.10)
+    public static let strokeInlineCode = dynamic(lightHex: 0x161616, lightAlpha: 0.04, darkHex: 0xFAFAFA, darkAlpha: 0.06)
 
     // Strokes (stroke.*)
     public static let strokeLight = dynamic(lightHex: 0xA4A4A4, lightAlpha: 0.10, darkHex: 0xA4A4A4, darkAlpha: 0.10)
@@ -185,7 +187,7 @@ public enum AnymorphFontWeight {
     }
 }
 
-public enum AnymorphTypeScale {
+public enum AnymorphTypeScale: Hashable, Sendable {
     case display   // 36 / 44
     case title     // 24 / 32
     case headline  // 20 / 28
@@ -210,12 +212,12 @@ public enum AnymorphTypeScale {
 
     public var lineSpacing: CGFloat {
         switch self {
-        case .display: return 6
-        case .title: return 5
-        case .headline: return 5
-        case .subhead: return 5
-        case .body: return 7
-        case .callout: return 5
+        case .display: return 5
+        case .title: return 4
+        case .headline: return 3
+        case .subhead: return 3
+        case .body: return 4.5
+        case .callout: return 4
         case .footnote: return 3
         case .caption: return 2
         }
@@ -1194,12 +1196,14 @@ public struct AnymorphDivider: View {
 }
 
 /// Subtle shimmering status text ("Working", "Thinking · ...", live tool step):
-/// a calm horizontal light sweep across muted monochrome ink, without a spinning wheel.
+/// a calm horizontal light sweep across muted monochrome ink, driven by Core Animation with zero per-frame
+/// SwiftUI layout ticks.
 public struct MorphShimmerText: View {
     public let text: String
     public let scale: AnymorphTypeScale
     public let weight: AnymorphFontWeight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isSweeping = false
 
     public init(_ text: String, scale: AnymorphTypeScale = .body, weight: AnymorphFontWeight = .base) {
         self.text = text
@@ -1208,43 +1212,48 @@ public struct MorphShimmerText: View {
     }
 
     public var body: some View {
+        let baseText = Text(text)
+            .anymorphText(scale, weight: weight, color: AnymorphColor.fgTertiary)
+            .lineLimit(1)
         if reduceMotion {
-            Text(text)
-                .anymorphText(scale, weight: weight, color: AnymorphColor.fgTertiary)
-                .lineLimit(1)
+            baseText
         } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
-                let cycle: Double = 1.8
-                let t = context.date.timeIntervalSinceReferenceDate
-                    .truncatingRemainder(dividingBy: cycle) / cycle
-                // Sweep highlight band smoothly from left (-0.35) to right (1.35)
-                let center = -0.35 + (t * 1.7)
-                let low = max(0, min(1, center - 0.24))
-                let mid = max(0, min(1, center))
-                let high = max(0, min(1, center + 0.24))
-
-                Text(text)
-                    .anymorphText(scale, weight: weight, color: AnymorphColor.fgTertiary)
-                    .lineLimit(1)
-                    .overlay {
+            baseText
+                .overlay {
+                    GeometryReader { proxy in
+                        let width = max(proxy.size.width, 40)
+                        let bandWidth = max(width * 0.56, 36)
                         LinearGradient(
                             stops: [
-                                .init(color: AnymorphColor.fgTertiary, location: 0),
-                                .init(color: AnymorphColor.fgTertiary, location: low),
-                                .init(color: AnymorphColor.fgPrimary, location: mid),
-                                .init(color: AnymorphColor.fgTertiary, location: high),
-                                .init(color: AnymorphColor.fgTertiary, location: 1),
+                                .init(color: .clear, location: 0),
+                                .init(color: AnymorphColor.fgPrimary, location: 0.5),
+                                .init(color: .clear, location: 1),
                             ],
                             startPoint: .leading,
                             endPoint: .trailing
                         )
-                        .mask(
-                            Text(text)
-                                .anymorphText(scale, weight: weight, color: .white)
-                                .lineLimit(1)
+                        .frame(width: bandWidth, height: max(proxy.size.height, 1))
+                        .offset(x: isSweeping ? width + bandWidth * 0.25 : -bandWidth * 1.25)
+                        .animation(
+                            .linear(duration: 1.8).repeatForever(autoreverses: false),
+                            value: isSweeping
                         )
                     }
-            }
+                    .mask(
+                        Text(text)
+                            .anymorphText(scale, weight: weight, color: .white)
+                            .lineLimit(1)
+                    )
+                    .allowsHitTesting(false)
+                }
+                .onAppear {
+                    if !isSweeping {
+                        isSweeping = true
+                    }
+                }
+                .onDisappear {
+                    isSweeping = false
+                }
         }
     }
 }
@@ -1270,7 +1279,9 @@ public struct MorphSyncIcon: View {
 }
 
 /// 2×2 animated dot matrix shown on running sidebar threads and active tool groups.
-public struct MorphRunningDots: View {
+/// Uses native Core Animation `CALayer` keyframe animations on the GPU render server so active spinners incur
+/// 0% main-thread SwiftUI layout/constraint churn.
+public struct MorphRunningDots: View, Equatable {
     public let dotSize: CGFloat
     public let spacing: CGFloat
     public let color: Color
@@ -1282,44 +1293,181 @@ public struct MorphRunningDots: View {
         self.color = color
     }
 
-    public var body: some View {
-        if reduceMotion {
-            grid(phases: [0.95, 0.55, 0.55, 0.95])
-        } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { context in
-                let t = context.date.timeIntervalSinceReferenceDate * 4.2
-                // Clockwise ripple: top-left (0), top-right (1), bottom-right (3), bottom-left (2)
-                let order: [Double] = [0.0, 1.0, 3.0, 2.0]
-                let phases = order.map { idx -> Double in
-                    let wave = (sin(t - idx * (.pi / 2.0)) + 1.0) * 0.5
-                    return 0.28 + (0.72 * wave)
-                }
-                grid(phases: phases)
-            }
-        }
+    public nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.dotSize == rhs.dotSize && lhs.spacing == rhs.spacing && lhs.color == rhs.color
     }
 
-    private func grid(phases: [Double]) -> some View {
+    public var body: some View {
         let side = dotSize * 2 + spacing
-        return Canvas { context, _ in
-            let points: [(CGFloat, CGFloat)] = [
-                (0, 0),
-                (dotSize + spacing, 0),
-                (0, dotSize + spacing),
-                (dotSize + spacing, dotSize + spacing),
-            ]
-            for (index, origin) in points.enumerated() {
-                let rect = CGRect(x: origin.0, y: origin.1, width: dotSize, height: dotSize)
-                context.fill(
-                    Path(ellipseIn: rect),
-                    with: .color(color.opacity(phases[index]))
-                )
-            }
-        }
+        MorphRunningDotsLayerRepresentable(
+            dotSize: dotSize,
+            spacing: spacing,
+            color: color,
+            reduceMotion: reduceMotion
+        )
         .frame(width: side, height: side)
         .accessibilityHidden(true)
     }
 }
+
+#if os(macOS)
+private struct MorphRunningDotsLayerRepresentable: NSViewRepresentable {
+    let dotSize: CGFloat
+    let spacing: CGFloat
+    let color: Color
+    let reduceMotion: Bool
+
+    func makeNSView(context: Context) -> MorphRunningDotsNSView {
+        MorphRunningDotsNSView(dotSize: dotSize, spacing: spacing, nsColor: NSColor(color), reduceMotion: reduceMotion)
+    }
+
+    func updateNSView(_ nsView: MorphRunningDotsNSView, context: Context) {
+        nsView.configure(dotSize: dotSize, spacing: spacing, nsColor: NSColor(color), reduceMotion: reduceMotion)
+    }
+}
+
+private final class MorphRunningDotsNSView: NSView {
+    private let dotLayers: [CALayer] = (0..<4).map { _ in CALayer() }
+    private var dotSize: CGFloat
+    private var spacing: CGFloat
+    private var nsColor: NSColor
+    private var reduceMotion: Bool
+    private var isAnimating = false
+
+    private static let opacityValues: [NSNumber] = (0...12).map { step in
+        let angle = (Double(step) / 12.0) * 2.0 * .pi
+        let wave = (sin(angle) + 1.0) * 0.5
+        return NSNumber(value: 0.28 + 0.72 * wave)
+    }
+    private static let keyTimes: [NSNumber] = (0...12).map { NSNumber(value: Double($0) / 12.0) }
+    /// Clockwise ripple order across [top-left, top-right, bottom-left, bottom-right].
+    private static let phaseOffsets: [CFTimeInterval] = [0.0, 0.375, 1.125, 0.75]
+    private static let staticOpacities: [Float] = [0.95, 0.55, 0.55, 0.95]
+
+    override var isFlipped: Bool { true }
+
+    init(dotSize: CGFloat, spacing: CGFloat, nsColor: NSColor, reduceMotion: Bool) {
+        self.dotSize = dotSize
+        self.spacing = spacing
+        self.nsColor = nsColor
+        self.reduceMotion = reduceMotion
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        for dot in dotLayers {
+            layer?.addSublayer(dot)
+        }
+        updateGeometryAndColors()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(dotSize: CGFloat, spacing: CGFloat, nsColor: NSColor, reduceMotion: Bool) {
+        let geometryChanged = self.dotSize != dotSize || self.spacing != spacing
+        let colorChanged = self.nsColor != nsColor
+        let motionChanged = self.reduceMotion != reduceMotion
+        self.dotSize = dotSize
+        self.spacing = spacing
+        self.nsColor = nsColor
+        self.reduceMotion = reduceMotion
+        if geometryChanged || colorChanged {
+            updateGeometryAndColors()
+        }
+        if motionChanged {
+            syncAnimationState()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncAnimationState()
+    }
+
+    override func layout() {
+        super.layout()
+        updateGeometry()
+    }
+
+    private func updateGeometryAndColors() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        updateGeometry()
+        updateColorsLocked()
+        CATransaction.commit()
+    }
+
+    private func updateGeometry() {
+        let step = dotSize + spacing
+        let origins: [(CGFloat, CGFloat)] = [
+            (0, 0),
+            (step, 0),
+            (0, step),
+            (step, step),
+        ]
+        let radius = dotSize * 0.5
+        for (idx, dot) in dotLayers.enumerated() {
+            let o = origins[idx]
+            dot.frame = CGRect(x: o.0, y: o.1, width: dotSize, height: dotSize)
+            dot.cornerRadius = radius
+        }
+    }
+
+    private func updateColors() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        updateColorsLocked()
+        CATransaction.commit()
+    }
+
+    private func updateColorsLocked() {
+        var resolved: CGColor = nsColor.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            resolved = nsColor.cgColor
+        }
+        for dot in dotLayers {
+            dot.backgroundColor = resolved
+        }
+    }
+
+    private func syncAnimationState() {
+        let shouldAnimate = window != nil && !reduceMotion
+        if shouldAnimate {
+            guard !isAnimating else { return }
+            isAnimating = true
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (idx, dot) in dotLayers.enumerated() {
+                dot.opacity = 1.0
+                let anim = CAKeyframeAnimation(keyPath: "opacity")
+                anim.values = Self.opacityValues
+                anim.keyTimes = Self.keyTimes
+                anim.duration = 1.5
+                anim.repeatCount = .infinity
+                anim.timeOffset = Self.phaseOffsets[idx]
+                anim.isRemovedOnCompletion = false
+                dot.add(anim, forKey: "morph.ripple")
+            }
+            CATransaction.commit()
+        } else {
+            isAnimating = false
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (idx, dot) in dotLayers.enumerated() {
+                dot.removeAnimation(forKey: "morph.ripple")
+                dot.opacity = Self.staticOpacities[idx]
+            }
+            CATransaction.commit()
+        }
+    }
+}
+#endif
 
 /// Semantic status dot for Morph Code sidebar rows, folder headers, and mode switcher indicators.
 public struct MorphCodeStatusDot: View {
@@ -1738,6 +1886,8 @@ public struct MorphAssistantMark: View {
 public struct MorphThinkingMark: View {
     public var width: CGFloat
     public var color: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isPulsing = false
 
     public init(width: CGFloat = 16, color: Color = AnymorphColor.fgTertiary) {
         self.width = width
@@ -1745,18 +1895,41 @@ public struct MorphThinkingMark: View {
     }
 
     public var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            Canvas { ctx, size in
-                for (index, path) in MorphAssistantFigure.paths(in: size).enumerated() {
-                    let phase = (t / 1.1 - Double(index) * 0.22).truncatingRemainder(dividingBy: 1)
-                    let wave = 0.5 + 0.5 * cos(2 * .pi * phase)
-                    ctx.fill(path, with: .color(color.opacity(0.25 + 0.75 * wave)), style: FillStyle(eoFill: true))
-                }
+        ZStack {
+            ForEach(0..<3, id: \.self) { index in
+                MorphAssistantFigurePiece(index: index)
+                    .fill(color, style: FillStyle(eoFill: true))
+                    .opacity(reduceMotion ? (index == 1 ? 0.95 : 0.55) : (isPulsing ? 1.0 : 0.25))
+                    .animation(
+                        reduceMotion
+                            ? nil
+                            : .easeInOut(duration: 0.55)
+                                .repeatForever(autoreverses: true)
+                                .delay(Double(index) * 0.22),
+                        value: isPulsing
+                    )
             }
         }
         .frame(width: width, height: width * MorphAssistantFigure.aspectRatio)
+        .onAppear {
+            if !reduceMotion && !isPulsing {
+                isPulsing = true
+            }
+        }
+        .onDisappear {
+            isPulsing = false
+        }
         .accessibilityLabel("Working..")
+    }
+}
+
+private struct MorphAssistantFigurePiece: Shape {
+    let index: Int
+
+    func path(in rect: CGRect) -> Path {
+        let paths = MorphAssistantFigure.paths(in: rect.size)
+        guard paths.indices.contains(index) else { return Path() }
+        return paths[index]
     }
 }
 
@@ -2022,6 +2195,8 @@ private struct MorphMarkdownPillBackgroundRenderer: TextRenderer {
         let hPad: CGFloat = 3.5
         let vPad: CGFloat = 1.5
         let radius: CGFloat = 4.5
+        let fillShading = ctx.resolve(.color(fillColor))
+        let strokeShading = ctx.resolve(.color(strokeColor))
 
         for line in layout {
             var activeChipId: Int? = nil
@@ -2039,8 +2214,8 @@ private struct MorphMarkdownPillBackgroundRenderer: TextRenderer {
                     height: activeRect.height + vPad * 2
                 )
                 let path = Path(roundedRect: pillRect, cornerRadius: radius, style: .continuous)
-                ctx.fill(path, with: .color(fillColor))
-                ctx.stroke(path, with: .color(strokeColor), lineWidth: 0.75)
+                ctx.fill(path, with: fillShading)
+                ctx.stroke(path, with: strokeShading, lineWidth: 0.75)
                 activeChipId = nil
                 activeRect = .null
                 activeHasTrailingKern = false
@@ -2072,17 +2247,30 @@ private struct MorphMarkdownPillBackgroundRenderer: TextRenderer {
 
 /// Lightweight Markdown renderer for assistant replies and Space documents.
 /// Handles headings, bullet and numbered lists, quotes, fenced code, rules, tables, inline images and inline styles.
-public struct MorphMarkdownText: View {
+public struct MorphMarkdownText: View, Equatable {
     public let markdown: String
     public var scale: AnymorphTypeScale
     public var skipDuplicateTitle: String?
     public var preserveLineBreaks: Bool
     public var cacheParse: Bool
+    public var defaultColor: Color
     public var imageLoader: ((String) async -> Data?)?
     public var onTapImage: ((String, Data) -> Void)?
+    private let hasImageLoader: Bool
+    private let hasOnTapImage: Bool
     /// Opens `path:line` references in Morph's reader when the conversation provides it.
     @Environment(\.morphOpenFileLocation) private var openFileLocation
-    @Environment(\.openURL) private var parentOpenURL
+
+    public nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.markdown == rhs.markdown
+            && lhs.scale == rhs.scale
+            && lhs.skipDuplicateTitle == rhs.skipDuplicateTitle
+            && lhs.preserveLineBreaks == rhs.preserveLineBreaks
+            && lhs.cacheParse == rhs.cacheParse
+            && lhs.defaultColor == rhs.defaultColor
+            && lhs.hasImageLoader == rhs.hasImageLoader
+            && lhs.hasOnTapImage == rhs.hasOnTapImage
+    }
 
     public init(
         _ markdown: String,
@@ -2090,6 +2278,7 @@ public struct MorphMarkdownText: View {
         skipDuplicateTitle: String? = nil,
         preserveLineBreaks: Bool = false,
         cacheParse: Bool = true,
+        defaultColor: Color = AnymorphColor.fgReading,
         imageLoader: ((String) async -> Data?)? = nil,
         onTapImage: ((String, Data) -> Void)? = nil
     ) {
@@ -2098,11 +2287,14 @@ public struct MorphMarkdownText: View {
         self.skipDuplicateTitle = skipDuplicateTitle
         self.preserveLineBreaks = preserveLineBreaks
         self.cacheParse = cacheParse
+        self.defaultColor = defaultColor
         self.imageLoader = imageLoader
         self.onTapImage = onTapImage
+        self.hasImageLoader = imageLoader != nil
+        self.hasOnTapImage = onTapImage != nil
     }
 
-    struct InlineImage: Equatable {
+    struct InlineImage: Equatable, Sendable {
         let alt: String
         let source: String
     }
@@ -2111,11 +2303,11 @@ public struct MorphMarkdownText: View {
     private static let singleImageMaxHeight: CGFloat = 360
     private static let groupedImageMaxHeight: CGFloat = 280
 
-    enum Block: Identifiable {
+    enum Block: Identifiable, Sendable {
         case heading(id: Int, level: Int, text: String)
-        case bullet(id: Int, text: String)
-        case task(id: Int, checked: Bool, text: String)
-        case numbered(id: Int, marker: String, text: String)
+        case bullet(id: Int, depth: Int, text: String)
+        case task(id: Int, depth: Int, checked: Bool, text: String)
+        case numbered(id: Int, depth: Int, marker: String, text: String)
         case quote(id: Int, text: String)
         case code(id: Int, language: String?, text: String)
         /// Images that follow one another. They share a line while they fit.
@@ -2126,7 +2318,7 @@ public struct MorphMarkdownText: View {
 
         var id: Int {
             switch self {
-            case .heading(let id, _, _), .bullet(let id, _), .task(let id, _, _), .numbered(let id, _, _), .quote(let id, _),
+            case .heading(let id, _, _), .bullet(let id, _, _), .task(let id, _, _, _), .numbered(let id, _, _, _), .quote(let id, _),
                  .code(let id, _, _), .images(let id, _), .rule(let id), .table(let id, _, _), .paragraph(let id, _):
                 return id
             }
@@ -2138,12 +2330,12 @@ public struct MorphMarkdownText: View {
                 return .heading(level)
             case .paragraph(_, let text):
                 return .paragraph(isStandaloneEmphasis: MorphMarkdownLayout.isStandaloneEmphasisParagraph(text))
-            case .bullet:
-                return .bullet
-            case .task:
-                return .task
-            case .numbered:
-                return .numbered
+            case .bullet(_, let depth, _):
+                return .bullet(depth: depth)
+            case .task(_, let depth, _, _):
+                return .task(depth: depth)
+            case .numbered(_, let depth, _, _):
+                return .numbered(depth: depth)
             case .quote:
                 return .quote
             case .code:
@@ -2158,64 +2350,55 @@ public struct MorphMarkdownText: View {
         }
     }
 
-    static func numberedMarker(_ line: String) -> (marker: String, rest: String)? {
-        var digits = ""
-        var index = line.startIndex
-        while index < line.endIndex, line[index].isNumber, digits.count < 3 {
-            digits.append(line[index])
-            index = line.index(after: index)
-        }
-        guard !digits.isEmpty, index < line.endIndex, line[index] == "." || line[index] == ")" else { return nil }
-        let afterMarker = line.index(after: index)
-        guard afterMarker < line.endIndex, line[afterMarker] == " " else { return nil }
-        return ("\(digits).", String(line[line.index(after: afterMarker)...]))
+    nonisolated static func numberedMarker(_ line: String) -> (marker: String, rest: String)? {
+        MorphMarkdownLayout.parseNumberedMarker(line)
     }
 
-    private static let imgSrcRegex = try? NSRegularExpression(pattern: #"src\s*=\s*["']([^"']+)["']"#, options: [.caseInsensitive])
-    private static let imgAltRegex = try? NSRegularExpression(pattern: #"alt\s*=\s*["']([^"']*)["']"#, options: [.caseInsensitive])
-    private static let embeddedImageRegex = try? NSRegularExpression(pattern: #"!\[([^\]]*)\]\(([^)\s]+(?:\s+"[^"]*")?)\)"#)
+    private nonisolated static let imgSrcRegex = try? NSRegularExpression(pattern: #"src\s*=\s*["']([^"']+)["']"#, options: [.caseInsensitive])
+    private nonisolated static let imgAltRegex = try? NSRegularExpression(pattern: #"alt\s*=\s*["']([^"']*)["']"#, options: [.caseInsensitive])
+    private nonisolated static let embeddedImageRegex = try? NSRegularExpression(pattern: #"!\[([^\]]*)\]\(([^)\s]+(?:\s+"[^"]*")?)\)"#)
 
-    private struct ParseCacheKey: Hashable {
+    private struct ParseCacheKey: Hashable, Sendable {
         let markdown: String
         let skipDuplicateTitle: String?
         let preserveLineBreaks: Bool
     }
 
-    private struct InlineCacheKey: Hashable {
+    private struct InlineCacheKey: Hashable, Sendable {
         let raw: String
         let linkFiles: Bool
         let scale: AnymorphTypeScale
     }
 
-    private struct InlineSegment {
+    private struct InlineSegment: Sendable {
         let slice: AttributedString
         let pill: MorphInlineCodePillAttribute?
     }
 
-    private struct RenderedInline {
+    private struct RenderedInline: Sendable {
         let segments: [InlineSegment]
         let hasPills: Bool
     }
 
-    @MainActor
-    private final class RenderCache {
+    private final class RenderCache: @unchecked Sendable {
         static let shared = RenderCache()
         private struct Entry<Value> {
             let value: Value
             var lastUsed: UInt64
         }
+        private let lock = NSLock()
         private var blocksByKey: [ParseCacheKey: Entry<[Block]>] = [:]
         private var inlineByKey: [InlineCacheKey: Entry<RenderedInline>] = [:]
         private var tick: UInt64 = 0
-        private let maxBlockEntries = 256
-        private let maxInlineEntries = 512
+        private let maxBlockEntries = 1024
+        private let maxInlineEntries = 4096
 
-        private func nextTick() -> UInt64 {
+        private func nextTickLocked() -> UInt64 {
             tick &+= 1
             return tick
         }
 
-        private func evictOldestQuarter<K: Hashable, V>(from dict: inout [K: Entry<V>], limit: Int) {
+        private func evictOldestQuarterLocked<K: Hashable, V>(from dict: inout [K: Entry<V>], limit: Int) {
             guard dict.count >= limit else { return }
             let removeCount = max(1, limit / 4)
             let oldest = dict.sorted { $0.value.lastUsed < $1.value.lastUsed }.prefix(removeCount)
@@ -2229,33 +2412,44 @@ public struct MorphMarkdownText: View {
                 return MorphMarkdownText.parse(markdown, skipDuplicateTitle: skipDuplicateTitle, preserveLineBreaks: preserveLineBreaks)
             }
             let key = ParseCacheKey(markdown: markdown, skipDuplicateTitle: skipDuplicateTitle, preserveLineBreaks: preserveLineBreaks)
+            lock.lock()
             if var hit = blocksByKey[key] {
-                hit.lastUsed = nextTick()
+                hit.lastUsed = nextTickLocked()
                 blocksByKey[key] = hit
+                lock.unlock()
                 return hit.value
             }
+            lock.unlock()
+
             let parsed = MorphMarkdownText.parse(markdown, skipDuplicateTitle: skipDuplicateTitle, preserveLineBreaks: preserveLineBreaks)
-            evictOldestQuarter(from: &blocksByKey, limit: maxBlockEntries)
-            blocksByKey[key] = Entry(value: parsed, lastUsed: nextTick())
+            lock.lock()
+            if let existing = blocksByKey[key] {
+                lock.unlock()
+                return existing.value
+            }
+            evictOldestQuarterLocked(from: &blocksByKey, limit: maxBlockEntries)
+            blocksByKey[key] = Entry(value: parsed, lastUsed: nextTickLocked())
+            lock.unlock()
             return parsed
         }
 
         func inlineRendered(_ raw: String, linkFiles: Bool, scale: AnymorphTypeScale, cache: Bool = true) -> RenderedInline? {
             let key = InlineCacheKey(raw: raw, linkFiles: linkFiles, scale: scale)
-            if cache, var hit = inlineByKey[key] {
-                hit.lastUsed = nextTick()
-                inlineByKey[key] = hit
-                return hit.value
+            if cache {
+                lock.lock()
+                if var hit = inlineByKey[key] {
+                    hit.lastUsed = nextTickLocked()
+                    inlineByKey[key] = hit
+                    lock.unlock()
+                    return hit.value
+                }
+                lock.unlock()
             }
-            let prepared = MorphMarkdownLayout.escapeSingleTildeStrikethrough(raw)
-            guard var attributed = try? AttributedString(
-                markdown: prepared,
-                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-            ) else {
+            guard var attributed = MorphMarkdownLayout.parseInlineAttributedString(raw) else {
                 return nil
             }
 
-            let codeSize = max(scale.size - 1.5, 11.5)
+            let codeSize = max((scale.size * 0.86).rounded(), 11.5)
             struct PillMeta {
                 let range: Range<AttributedString.Index>
                 let chipId: Int
@@ -2271,6 +2465,7 @@ public struct MorphMarkdownText: View {
             for run in runSnapshots {
                 let isCode = run.intent?.contains(.code) == true
                 let isBold = run.intent?.contains(.stronglyEmphasized) == true
+                let isItalic = run.intent?.contains(.emphasized) == true
 
                 if isCode {
                     let text = String(attributed[run.range].characters)
@@ -2306,11 +2501,11 @@ public struct MorphMarkdownText: View {
                             let prevChar = chars[prevIndex]
                             let leadingKern: CGFloat
                             if prevChar.isWhitespace {
-                                leadingKern = 2.0
+                                leadingKern = 1.5
                             } else if openingBrackets.contains(prevChar) {
-                                leadingKern = 3.5
+                                leadingKern = 2.5
                             } else {
-                                leadingKern = 5.0
+                                leadingKern = 3.5
                             }
                             attributed[prevIndex..<run.range.lowerBound].kern = leadingKern
                         }
@@ -2320,17 +2515,17 @@ public struct MorphMarkdownText: View {
                             if run.range.upperBound < attributed.endIndex {
                                 let nextChar = chars[run.range.upperBound]
                                 if nextChar.isWhitespace {
-                                    attributed[lastIndex..<run.range.upperBound].kern = 3.5
+                                    attributed[lastIndex..<run.range.upperBound].kern = 2.5
                                     trailingTrim = 0
                                 } else if closingPunctuation.contains(nextChar) {
-                                    attributed[lastIndex..<run.range.upperBound].kern = 4.0
+                                    attributed[lastIndex..<run.range.upperBound].kern = 3.0
                                     trailingTrim = 0.5
                                 } else {
-                                    attributed[lastIndex..<run.range.upperBound].kern = 5.0
-                                    trailingTrim = 1.5
+                                    attributed[lastIndex..<run.range.upperBound].kern = 3.5
+                                    trailingTrim = 1.0
                                 }
                             } else {
-                                attributed[lastIndex..<run.range.upperBound].kern = 3.5
+                                attributed[lastIndex..<run.range.upperBound].kern = 2.5
                                 trailingTrim = 0
                             }
                         }
@@ -2339,8 +2534,11 @@ public struct MorphMarkdownText: View {
                     }
                 } else {
                     if isBold {
-                        attributed[run.range].font = AnymorphFonts.font(scale, weight: .strong)
+                        let boldFont = Font.system(size: scale.size, weight: .bold)
+                        attributed[run.range].font = isItalic ? boldFont.italic() : boldFont
                         attributed[run.range].foregroundColor = AnymorphColor.fgPrimary
+                    } else if isItalic {
+                        attributed[run.range].font = AnymorphFonts.font(scale, weight: .base).italic()
                     }
                     if let link = run.link {
                         attributed[run.range].foregroundColor = AnymorphColor.fgLink
@@ -2399,14 +2597,18 @@ public struct MorphMarkdownText: View {
             }
 
             if cache {
-                evictOldestQuarter(from: &inlineByKey, limit: maxInlineEntries)
-                inlineByKey[key] = Entry(value: rendered, lastUsed: nextTick())
+                lock.lock()
+                if inlineByKey[key] == nil {
+                    evictOldestQuarterLocked(from: &inlineByKey, limit: maxInlineEntries)
+                    inlineByKey[key] = Entry(value: rendered, lastUsed: nextTickLocked())
+                }
+                lock.unlock()
             }
             return rendered
         }
     }
 
-    static func standaloneImage(_ trimmed: String) -> (alt: String, source: String)? {
+    nonisolated static func standaloneImage(_ trimmed: String) -> (alt: String, source: String)? {
         if trimmed.hasPrefix("!["), trimmed.hasSuffix(")"),
            let mid = trimmed.range(of: "](") {
             let alt = String(trimmed[trimmed.index(trimmed.startIndex, offsetBy: 2)..<mid.lowerBound])
@@ -2435,7 +2637,7 @@ public struct MorphMarkdownText: View {
         return nil
     }
 
-    private static func stripImageTitle(_ raw: String) -> String {
+    private nonisolated static func stripImageTitle(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.hasPrefix("<"), s.hasSuffix(">"), s.count >= 2 {
             s = String(s.dropFirst().dropLast())
@@ -2447,7 +2649,7 @@ public struct MorphMarkdownText: View {
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func splitEmbeddedImages(_ text: String) -> [(isImage: Bool, alt: String, value: String)] {
+    private nonisolated static func splitEmbeddedImages(_ text: String) -> [(isImage: Bool, alt: String, value: String)] {
         guard text.contains("![") else { return [(false, "", text)] }
         guard let regex = embeddedImageRegex else {
             return [(false, "", text)]
@@ -2481,18 +2683,32 @@ public struct MorphMarkdownText: View {
         return segments
     }
 
-    static func startsBlock(_ trimmed: String) -> Bool {
-        trimmed.hasPrefix("#") || trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ")
-            || trimmed.hasPrefix("> ") || trimmed.hasPrefix("|") || trimmed.hasPrefix("```")
-            || standaloneImage(trimmed) != nil
-            || numberedMarker(trimmed) != nil
+    private nonisolated static func normalizeListItemText(_ text: String) -> String {
+        if let heading = MorphMarkdownLayout.parseHeading(text) {
+            return "**\(heading.text)**"
+        }
+        return text
     }
 
-    static func parse(_ markdown: String, skipDuplicateTitle: String?, preserveLineBreaks: Bool) -> [Block] {
+    nonisolated static func startsBlock(_ trimmed: String) -> Bool {
+        MorphMarkdownLayout.parseHeading(trimmed) != nil
+            || MorphMarkdownLayout.isHorizontalRule(trimmed)
+            || MorphMarkdownLayout.parseTaskMarker(trimmed) != nil
+            || MorphMarkdownLayout.parseBulletMarker(trimmed) != nil
+            || trimmed.hasPrefix(">") || trimmed.hasPrefix("|")
+            || trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~")
+            || standaloneImage(trimmed) != nil
+            || MorphMarkdownLayout.parseNumberedMarker(trimmed) != nil
+    }
+
+    nonisolated static func parse(_ markdown: String, skipDuplicateTitle: String?, preserveLineBreaks: Bool) -> [Block] {
         let lines = markdown.components(separatedBy: .newlines)
         var result: [Block] = []
         var i = 0
         var nextId = 0
+        var listIndentStack: [Int] = []
+        var previousWasBlank = false
+
         func push(_ make: (Int) -> Block) {
             result.append(make(nextId))
             nextId += 1
@@ -2507,17 +2723,25 @@ public struct MorphMarkdownText: View {
         }
 
         while i < lines.count {
-            let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+            let rawLine = lines[i]
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty {
+                previousWasBlank = true
                 i += 1
                 continue
             }
-            if trimmed.hasPrefix("```") {
-                let rawLang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            let indentCols = MorphMarkdownLayout.leadingIndentColumns(rawLine)
+
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                listIndentStack.removeAll()
+                let fenceChar: Character = trimmed.hasPrefix("~~~") ? "~" : "`"
+                let fenceLen = max(3, trimmed.prefix(while: { $0 == fenceChar }).count)
+                let closingFence = String(repeating: fenceChar, count: fenceLen)
+                let rawLang = String(trimmed.dropFirst(fenceLen)).trimmingCharacters(in: .whitespaces)
                 let language = rawLang.isEmpty ? nil : rawLang
                 var code: [String] = []
                 i += 1
-                while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(closingFence) {
                     code.append(lines[i])
                     i += 1
                 }
@@ -2525,52 +2749,81 @@ public struct MorphMarkdownText: View {
                 let text = code.joined(separator: "\n")
                 push { .code(id: $0, language: language, text: text) }
             } else if let img = standaloneImage(trimmed) {
+                listIndentStack.removeAll()
                 pushImage(alt: img.alt, source: img.source)
                 i += 1
-            } else if trimmed == "---" || trimmed == "***" {
+            } else if MorphMarkdownLayout.isHorizontalRule(trimmed) {
+                listIndentStack.removeAll()
                 push { .rule(id: $0) }
                 i += 1
-            } else if trimmed.hasPrefix("### ") || trimmed.hasPrefix("## ") || trimmed.hasPrefix("# ") {
-                let level = trimmed.prefix(while: { $0 == "#" }).count
-                let text = String(trimmed.dropFirst(level)).trimmingCharacters(in: .whitespaces)
+            } else if let heading = MorphMarkdownLayout.parseHeading(trimmed) {
+                listIndentStack.removeAll()
                 i += 1
-                if level == 1, result.isEmpty,
+                if heading.level == 1, result.isEmpty,
                    let dup = skipDuplicateTitle?.trimmingCharacters(in: .whitespaces),
-                   text.caseInsensitiveCompare(dup) == .orderedSame {
+                   heading.text.caseInsensitiveCompare(dup) == .orderedSame {
+                    previousWasBlank = false
                     continue
                 }
-                push { .heading(id: $0, level: level, text: text) }
-            } else if trimmed.hasPrefix("|"), i + 1 < lines.count, lines[i + 1].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
-                let headers = splitTableRow(trimmed)
+                push { .heading(id: $0, level: heading.level, text: heading.text) }
+            } else if trimmed.hasPrefix("|"), i + 1 < lines.count,
+                      MorphMarkdownLayout.isTableSeparatorRow(lines[i + 1].trimmingCharacters(in: .whitespaces)) {
+                listIndentStack.removeAll()
+                let headers = MorphMarkdownLayout.splitTableRow(trimmed)
                 i += 2
                 var rows: [[String]] = []
                 while i < lines.count {
                     let row = lines[i].trimmingCharacters(in: .whitespaces)
                     guard row.hasPrefix("|") else { break }
-                    rows.append(splitTableRow(row))
+                    rows.append(MorphMarkdownLayout.splitTableRow(row))
                     i += 1
                 }
                 push { .table(id: $0, headers: headers, rows: rows) }
-            } else if trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") {
-                let text = String(trimmed.dropFirst(6))
-                push { .task(id: $0, checked: true, text: text) }
+            } else if let task = MorphMarkdownLayout.parseTaskMarker(trimmed) {
+                let depth = MorphMarkdownLayout.resolveListDepth(columns: indentCols, indentStack: &listIndentStack)
+                push { .task(id: $0, depth: depth, checked: task.checked, text: normalizeListItemText(task.rest)) }
                 i += 1
-            } else if trimmed.hasPrefix("- [ ] ") {
-                let text = String(trimmed.dropFirst(6))
-                push { .task(id: $0, checked: false, text: text) }
+            } else if let bulletText = MorphMarkdownLayout.parseBulletMarker(trimmed) {
+                let depth = MorphMarkdownLayout.resolveListDepth(columns: indentCols, indentStack: &listIndentStack)
+                push { .bullet(id: $0, depth: depth, text: normalizeListItemText(bulletText)) }
                 i += 1
-            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
-                let text = String(trimmed.dropFirst(2))
-                push { .bullet(id: $0, text: text) }
+            } else if let numbered = MorphMarkdownLayout.parseNumberedMarker(trimmed) {
+                let depth = MorphMarkdownLayout.resolveListDepth(columns: indentCols, indentStack: &listIndentStack)
+                push { .numbered(id: $0, depth: depth, marker: numbered.marker, text: normalizeListItemText(numbered.rest)) }
                 i += 1
-            } else if let numbered = numberedMarker(trimmed) {
-                push { .numbered(id: $0, marker: numbered.marker, text: numbered.rest) }
-                i += 1
-            } else if trimmed.hasPrefix("> ") {
-                let text = String(trimmed.dropFirst(2))
+            } else if trimmed.hasPrefix(">") {
+                listIndentStack.removeAll()
+                var quoteLines: [String] = []
+                while i < lines.count {
+                    let qTrimmed = lines[i].trimmingCharacters(in: .whitespaces)
+                    if qTrimmed.hasPrefix(">") {
+                        var inner = String(qTrimmed.dropFirst())
+                        if inner.hasPrefix(" ") || inner.hasPrefix("\t") {
+                            inner.removeFirst()
+                        }
+                        quoteLines.append(inner)
+                        i += 1
+                    } else {
+                        break
+                    }
+                }
+                let text = quoteLines.joined(separator: "\n")
                 push { .quote(id: $0, text: text) }
+            } else if !previousWasBlank, indentCols >= 2, let last = result.last, last.layoutKind.isList {
+                let joiner = preserveLineBreaks ? "\n" : " "
+                switch last {
+                case .bullet(let id, let depth, let existing):
+                    result[result.count - 1] = .bullet(id: id, depth: depth, text: existing + joiner + trimmed)
+                case .task(let id, let depth, let checked, let existing):
+                    result[result.count - 1] = .task(id: id, depth: depth, checked: checked, text: existing + joiner + trimmed)
+                case .numbered(let id, let depth, let marker, let existing):
+                    result[result.count - 1] = .numbered(id: id, depth: depth, marker: marker, text: existing + joiner + trimmed)
+                default:
+                    break
+                }
                 i += 1
             } else {
+                listIndentStack.removeAll()
                 var paragraph = [trimmed]
                 i += 1
                 while i < lines.count {
@@ -2588,18 +2841,12 @@ public struct MorphMarkdownText: View {
                     }
                 }
             }
+            previousWasBlank = false
         }
         return result
     }
 
-    private static func splitTableRow(_ line: String) -> [String] {
-        var s = line.trimmingCharacters(in: .whitespaces)
-        if s.hasPrefix("|") { s.removeFirst() }
-        if s.hasSuffix("|") { s.removeLast() }
-        return s.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
-    }
-
-    private static func containsInlineMarkdownSyntax(_ raw: String) -> Bool {
+    private nonisolated static func containsInlineMarkdownSyntax(_ raw: String) -> Bool {
         for byte in raw.utf8 {
             switch byte {
             case 96, 42, 95, 126, 91, 60, 92: // ` * _ ~ [ < \
@@ -2609,6 +2856,63 @@ public struct MorphMarkdownText: View {
             }
         }
         return false
+    }
+
+    /// Prewarms block parsing, inline `AttributedString`s, and syntax-highlighted code blocks off `@MainActor`
+    /// so switching to a cached or freshly loaded thread hits warm caches with zero synchronous parsing stalls.
+    public nonisolated static func prewarm(
+        markdown: String,
+        scale: AnymorphTypeScale = .reading,
+        skipDuplicateTitle: String? = nil,
+        preserveLineBreaks: Bool = false,
+        linkFiles: Bool = true
+    ) {
+        guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let blocks = RenderCache.shared.blocks(
+            for: markdown,
+            skipDuplicateTitle: skipDuplicateTitle,
+            preserveLineBreaks: preserveLineBreaks,
+            cache: true
+        )
+        for block in blocks {
+            switch block {
+            case .heading(_, let level, let text):
+                let hScale = headingScale(for: level, baseScale: scale)
+                if containsInlineMarkdownSyntax(text) {
+                    _ = RenderCache.shared.inlineRendered(text, linkFiles: linkFiles, scale: hScale, cache: true)
+                }
+            case .bullet(_, _, let text), .task(_, _, _, let text), .numbered(_, _, _, let text), .paragraph(_, let text):
+                if containsInlineMarkdownSyntax(text) {
+                    _ = RenderCache.shared.inlineRendered(text, linkFiles: linkFiles, scale: scale, cache: true)
+                }
+            case .quote(_, let text):
+                prewarm(markdown: text, scale: scale, preserveLineBreaks: preserveLineBreaks, linkFiles: linkFiles)
+            case .code(_, let language, let text):
+                let detected = MorphSyntaxHighlighter.detectLanguage(hint: language, filePath: nil)
+                _ = SyntaxHighlightCache.shared.renderedBlock(text, language: detected)
+            case .table(_, let headers, let rows):
+                for cell in headers where containsInlineMarkdownSyntax(cell) {
+                    _ = RenderCache.shared.inlineRendered(cell, linkFiles: linkFiles, scale: .footnote, cache: true)
+                }
+                for row in rows {
+                    for cell in row where containsInlineMarkdownSyntax(cell) {
+                        _ = RenderCache.shared.inlineRendered(cell, linkFiles: linkFiles, scale: .footnote, cache: true)
+                    }
+                }
+            case .images, .rule:
+                break
+            }
+        }
+    }
+
+    /// Prewarms the visible tail of a thread's assistant messages (Markdown + syntax highlighting) off `@MainActor`.
+    public nonisolated static func prewarm(messages: [CodeMessage], tailLimit: Int = 24, linkFiles: Bool = true) {
+        let tail = messages.suffix(tailLimit)
+        for message in tail {
+            guard message.role == "assistant" else { continue }
+            guard !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            prewarm(markdown: message.content, scale: .reading, preserveLineBreaks: false, linkFiles: linkFiles)
+        }
     }
 
     @ViewBuilder
@@ -2688,24 +2992,31 @@ public struct MorphMarkdownText: View {
         }
     }
 
-    /// Sends file links to Morph's reader and every other link where it went before.
-    private var fileAwareOpenURL: OpenURLAction {
-        let openFile = openFileLocation
-        let parent = parentOpenURL
-        return OpenURLAction { url in
+    /// Sends file links to Morph's reader and falls back to the system handler for web links without
+    /// subscribing every Markdown block to `@Environment(\.openURL)`.
+    fileprivate static func makeFileAwareOpenURL(_ openFile: MorphOpenFileLocationAction) -> OpenURLAction {
+        OpenURLAction { url in
             MainActor.assumeIsolated {
-                if let openFile, let location = MorphFileLink.location(from: url) {
+                if let location = MorphFileLink.location(from: url) {
                     openFile(path: location.path, line: location.line)
-                } else {
-                    parent(url)
+                    return .handled
                 }
+                return .systemAction
             }
-            return .handled
         }
     }
 
-    private var headingScales: (AnymorphTypeScale, AnymorphTypeScale, AnymorphTypeScale) {
-        (.headline, .subhead, .subhead)
+    private nonisolated static func headingScale(for level: Int, baseScale: AnymorphTypeScale) -> AnymorphTypeScale {
+        switch level {
+        case 1: return .headline
+        case 2: return .subhead
+        case 3: return .body
+        default: return baseScale
+        }
+    }
+
+    private func headingScale(for level: Int) -> AnymorphTypeScale {
+        Self.headingScale(for: level, baseScale: scale)
     }
 
     public var body: some View {
@@ -2722,42 +3033,53 @@ public struct MorphMarkdownText: View {
                 Group {
                     switch block {
                     case .heading(_, let level, let text):
-                        let scales = headingScales
-                        let headingScale = level == 1 ? scales.0 : (level == 2 ? scales.1 : scales.2)
-                        inlineText(text, scale: headingScale, weight: .strong, color: AnymorphColor.fgPrimary)
+                        let color = level >= 6 ? AnymorphColor.fgSecondary : AnymorphColor.fgPrimary
+                        inlineText(text, scale: headingScale(for: level), weight: .strong, color: color)
                             .fixedSize(horizontal: false, vertical: true)
-                    case .bullet(_, let text):
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text("•")
-                                .anymorphText(scale, color: AnymorphColor.fgSecondary)
-                            inlineText(text, color: AnymorphColor.fgReading)
+                    case .bullet(_, let depth, let text):
+                        let marker = depth == 0 ? "•" : (depth == 1 ? "◦" : "–")
+                        let markerColor = depth == 0 ? AnymorphColor.fgSecondary : AnymorphColor.fgTertiary
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(marker)
+                                .anymorphText(scale, color: markerColor)
+                                .frame(minWidth: 10, alignment: .center)
+                            inlineText(text, color: defaultColor)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        .padding(.leading, 4)
-                    case .task(_, let checked, let text):
-                        HStack(alignment: .firstTextBaseline, spacing: 9) {
+                        .padding(.leading, CGFloat(4 + min(depth, 4) * 18))
+                    case .task(_, let depth, let checked, let text):
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Image(systemName: checked ? "checkmark.square.fill" : "square")
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(checked ? AnymorphColor.fgPrimary : AnymorphColor.fgSecondary)
-                            inlineText(text, color: checked ? AnymorphColor.fgSecondary : AnymorphColor.fgReading)
+                            inlineText(text, color: checked ? AnymorphColor.fgSecondary : defaultColor)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        .padding(.leading, 4)
-                    case .numbered(_, let marker, let text):
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        .padding(.leading, CGFloat(4 + min(depth, 4) * 18))
+                    case .numbered(_, let depth, let marker, let text):
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
                             Text(marker)
                                 .anymorphText(scale, color: AnymorphColor.fgSecondary, tabular: true)
-                            inlineText(text, color: AnymorphColor.fgReading)
+                                .frame(minWidth: 18, alignment: .trailing)
+                            inlineText(text, color: defaultColor)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        .padding(.leading, 4)
+                        .padding(.leading, CGFloat(2 + min(depth, 4) * 18))
                     case .quote(_, let text):
-                        inlineText(text, color: AnymorphColor.fgSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.leading, 12)
-                            .overlay(alignment: .leading) {
-                                Rectangle().fill(AnymorphColor.strokeBase).frame(width: 2)
-                            }
+                        MorphMarkdownText(
+                            text,
+                            scale: scale,
+                            preserveLineBreaks: preserveLineBreaks,
+                            cacheParse: cacheParse,
+                            defaultColor: AnymorphColor.fgSecondary,
+                            imageLoader: imageLoader,
+                            onTapImage: onTapImage
+                        )
+                        .equatable()
+                        .padding(.leading, 12)
+                        .overlay(alignment: .leading) {
+                            Rectangle().fill(AnymorphColor.strokeBase).frame(width: 2)
+                        }
                     case .code(_, let language, let text):
                         MorphMarkdownCodeBlock(language: language, text: text, cacheHighlight: cacheParse)
                     case .images(_, let items):
@@ -2776,7 +3098,7 @@ public struct MorphMarkdownText: View {
                         AnymorphDivider().padding(.vertical, 2)
                     case .paragraph(_, let text):
                         let isLead = MorphMarkdownLayout.isStandaloneEmphasisParagraph(text)
-                        inlineText(text, color: isLead ? AnymorphColor.fgPrimary : AnymorphColor.fgReading)
+                        inlineText(text, color: isLead ? AnymorphColor.fgPrimary : defaultColor)
                             .fixedSize(horizontal: false, vertical: true)
                     case .table(_, let headers, let rows):
                         MorphMarkdownTableView(
@@ -2794,20 +3116,62 @@ public struct MorphMarkdownText: View {
         }
         .tint(AnymorphColor.fgLink)
         .textSelection(.enabled)
-        .environment(\.openURL, fileAwareOpenURL)
+        .modifier(MorphFileAwareOpenURLModifier(openFileLocation: openFileLocation))
     }
+}
+
+private struct MorphFileAwareOpenURLModifier: ViewModifier {
+    let openFileLocation: MorphOpenFileLocationAction?
+
+    func body(content: Content) -> some View {
+        if let openFileLocation {
+            content.environment(\.openURL, MorphMarkdownText.makeFileAwareOpenURL(openFileLocation))
+        } else {
+            content
+        }
+    }
+}
+
+private enum MorphMarkdownTableLayoutMode: Equatable {
+    case stacked
+    case horizontalScroll
+    case fit
 }
 
 /// Full-width Markdown table backed by `Grid`. Fills the conversation width directly when columns fit (avoiding
 /// horizontal `ScrollView` height clipping and dead trailing space), and switches to horizontal scrolling only when
-/// the column count exceeds the available width.
+/// the column count exceeds the available width. Tracks only the discrete layout mode seeded from the default
+/// conversation width so cold-opening a thread renders tables in a single layout pass without width-0 height jumps.
 private struct MorphMarkdownTableView<Cell: View>: View {
     let headers: [String]
     let rows: [[String]]
     /// Whether a cell holds a picture, which turns the rows into cards where columns would squeeze it.
     let hasImages: Bool
     @ViewBuilder let cell: (_ text: String, _ isHeader: Bool) -> Cell
-    @State private var availableWidth: CGFloat = 0
+    @State private var layoutMode: MorphMarkdownTableLayoutMode
+
+    init(
+        headers: [String],
+        rows: [[String]],
+        hasImages: Bool,
+        @ViewBuilder cell: @escaping (_ text: String, _ isHeader: Bool) -> Cell
+    ) {
+        self.headers = headers
+        self.rows = rows
+        self.hasImages = hasImages
+        self.cell = cell
+        let colCount = max(headers.count, rows.map(\.count).max() ?? 1)
+        #if os(macOS)
+        let defaultWidth: Double = 704
+        #else
+        let defaultWidth: Double = 360
+        #endif
+        self._layoutMode = State(initialValue: Self.resolveLayoutMode(
+            columnCount: colCount,
+            hasImages: hasImages,
+            availableWidth: defaultWidth
+        ))
+    }
 
     private var columnCount: Int {
         max(headers.count, rows.map(\.count).max() ?? 1)
@@ -2817,29 +3181,35 @@ private struct MorphMarkdownTableView<Cell: View>: View {
         CGFloat(MorphMarkdownLayout.tableMinimumWidth(columnCount: columnCount))
     }
 
-    private var needsHorizontalScroll: Bool {
-        MorphMarkdownLayout.tableNeedsHorizontalScroll(
-            columnCount: columnCount,
-            availableWidth: Double(availableWidth)
-        )
+    private nonisolated static func resolveLayoutMode(
+        columnCount: Int,
+        hasImages: Bool,
+        availableWidth: Double
+    ) -> MorphMarkdownTableLayoutMode {
+        guard availableWidth > 0 else { return .fit }
+        if MorphMarkdownLayout.tableStacksRows(columnCount: columnCount, hasImages: hasImages, availableWidth: availableWidth) {
+            return .stacked
+        }
+        if MorphMarkdownLayout.tableNeedsHorizontalScroll(columnCount: columnCount, availableWidth: availableWidth) {
+            return .horizontalScroll
+        }
+        return .fit
     }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: AnymorphRadius.md, style: .continuous)
+        let cols = columnCount
         Group {
-            if MorphMarkdownLayout.tableStacksRows(
-                columnCount: columnCount,
-                hasImages: hasImages,
-                availableWidth: Double(availableWidth)
-            ) {
+            switch layoutMode {
+            case .stacked:
                 stackedRows
-            } else if needsHorizontalScroll {
+            case .horizontalScroll:
                 ScrollView(.horizontal, showsIndicators: true) {
                     tableGrid
                         .frame(width: minTotalWidth)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            } else {
+            case .fit:
                 tableGrid
                     .frame(maxWidth: .infinity)
             }
@@ -2847,9 +3217,11 @@ private struct MorphMarkdownTableView<Cell: View>: View {
         .background(AnymorphColor.bgBase)
         .clipShape(shape)
         .overlay(shape.strokeBorder(AnymorphColor.strokeBase, lineWidth: 1))
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            if abs(width - availableWidth) > 0.5 {
-                availableWidth = width
+        .onGeometryChange(for: MorphMarkdownTableLayoutMode.self) { proxy in
+            Self.resolveLayoutMode(columnCount: cols, hasImages: hasImages, availableWidth: Double(proxy.size.width))
+        } action: { nextMode in
+            if nextMode != layoutMode {
+                layoutMode = nextMode
             }
         }
     }
@@ -3002,9 +3374,31 @@ struct MorphCodeLines: View {
     /// The narrowest a row is drawn, so a marked line spans the reader when lines scroll sideways.
     var minRowWidth: CGFloat? = nil
     var fontSize: CGFloat = 12
+    /// Prebuilt multi-line syntax-highlighted string for non-wrapping, non-diff code blocks (collapses N line
+    /// `HStack`s into a single 2-`Text` layout).
+    var precomputedAttributed: AttributedString? = nil
 
     var body: some View {
-        if lazy {
+        if !lazy && !wraps && highlightedLine == nil && !tintsDiffLines,
+           let precomputedAttributed, !lines.isEmpty {
+            HStack(alignment: .top, spacing: 12) {
+                if showsLineNumbers {
+                    Text((1...lines.count).map(String.init).joined(separator: "\n"))
+                        .font(.system(size: fontSize, design: .monospaced))
+                        .foregroundStyle(AnymorphColor.fgQuaternary)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: gutterWidth, alignment: .trailing)
+                        .fixedSize(horizontal: true, vertical: true)
+                        .accessibilityHidden(true)
+                }
+                Text(precomputedAttributed)
+                    .fixedSize(horizontal: true, vertical: true)
+                    .frame(alignment: .leading)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 1)
+            .frame(minWidth: minRowWidth, alignment: .leading)
+        } else if lazy {
             LazyVStack(alignment: .leading, spacing: 0) { rows }
         } else {
             VStack(alignment: .leading, spacing: 0) { rows }
@@ -3058,9 +3452,9 @@ struct MorphCodeLines: View {
     }
 }
 
-/// Bounded MainActor cache for syntax-highlighted code blocks so SwiftUI body passes never re-tokenize unchanged code.
-@MainActor
-final class SyntaxHighlightCache {
+/// Bounded thread-safe cache for syntax-highlighted code blocks so SwiftUI body passes never re-tokenize unchanged
+/// code and background thread prewarming can populate both tokens and styled `AttributedString`s off `@MainActor`.
+final class SyntaxHighlightCache: @unchecked Sendable {
     static let shared = SyntaxHighlightCache()
 
     private struct Key: Hashable {
@@ -3080,31 +3474,99 @@ final class SyntaxHighlightCache {
 
     private struct Entry {
         let lines: [[SyntaxToken]]
+        var attributedBySize: [Int: AttributedString] = [:]
         var lastUsed: UInt64
     }
 
+    private let lock = NSLock()
     private var entries: [Key: Entry] = [:]
     private var tick: UInt64 = 0
-    private let maxEntries = 256
+    private let maxEntries = 512
+
+    private static func buildAttributed(_ lines: [[SyntaxToken]], fontSize: CGFloat) -> AttributedString {
+        var out = AttributedString()
+        for (idx, lineTokens) in lines.enumerated() {
+            if idx > 0 {
+                out.append(AttributedString("\n"))
+            }
+            if lineTokens.isEmpty {
+                var blank = AttributedString(" ")
+                blank.font = .system(size: fontSize, design: .monospaced)
+                out.append(blank)
+            } else {
+                out.append(MorphSyntaxPalette.attributedLine(lineTokens, fontSize: fontSize))
+            }
+        }
+        return out
+    }
 
     func tokenize(_ code: String, language: String) -> [[SyntaxToken]] {
         let key = Key(language: language, code: code)
+        lock.lock()
         tick &+= 1
         if var hit = entries[key] {
             hit.lastUsed = tick
             entries[key] = hit
+            lock.unlock()
             return hit.lines
         }
+        lock.unlock()
+
         let lines = MorphSyntaxHighlighter.tokenize(code, language: language)
-        if entries.count >= maxEntries {
-            let removeCount = max(1, maxEntries / 4)
-            let oldest = entries.sorted { $0.value.lastUsed < $1.value.lastUsed }.prefix(removeCount)
-            for (k, _) in oldest {
-                entries.removeValue(forKey: k)
-            }
+        lock.lock()
+        if let existing = entries[key] {
+            lock.unlock()
+            return existing.lines
         }
+        evictIfNeededLocked()
+        tick &+= 1
         entries[key] = Entry(lines: lines, lastUsed: tick)
+        lock.unlock()
         return lines
+    }
+
+    func renderedBlock(_ code: String, language: String, fontSize: CGFloat = 12) -> (lines: [[SyntaxToken]], attributed: AttributedString) {
+        let key = Key(language: language, code: code)
+        let sizeKey = Int((fontSize * 10).rounded())
+        var cachedLines: [[SyntaxToken]]?
+        lock.lock()
+        tick &+= 1
+        if var hit = entries[key] {
+            hit.lastUsed = tick
+            if let attr = hit.attributedBySize[sizeKey] {
+                entries[key] = hit
+                lock.unlock()
+                return (hit.lines, attr)
+            }
+            entries[key] = hit
+            cachedLines = hit.lines
+        }
+        lock.unlock()
+
+        let lines = cachedLines ?? MorphSyntaxHighlighter.tokenize(code, language: language)
+        let attr = Self.buildAttributed(lines, fontSize: fontSize)
+        lock.lock()
+        tick &+= 1
+        if var hit = entries[key] {
+            hit.lastUsed = tick
+            hit.attributedBySize[sizeKey] = attr
+            entries[key] = hit
+            lock.unlock()
+            return (hit.lines, attr)
+        }
+        evictIfNeededLocked()
+        entries[key] = Entry(lines: lines, attributedBySize: [sizeKey: attr], lastUsed: tick)
+        lock.unlock()
+        return (lines, attr)
+    }
+
+    private func evictIfNeededLocked() {
+        guard entries.count >= maxEntries else { return }
+        let removeCount = max(1, maxEntries / 4)
+        let oldest = entries.sorted { $0.value.lastUsed < $1.value.lastUsed }.prefix(removeCount)
+        for (k, _) in oldest {
+            entries.removeValue(forKey: k)
+        }
     }
 }
 
@@ -3119,9 +3581,13 @@ private struct MorphMarkdownCodeBlock: View {
 
     var body: some View {
         let detectedLanguage = MorphSyntaxHighlighter.detectLanguage(hint: language, filePath: nil)
-        let lines = cacheHighlight
-            ? SyntaxHighlightCache.shared.tokenize(text, language: detectedLanguage)
-            : MorphSyntaxHighlighter.tokenize(text, language: detectedLanguage)
+        let cachedBlock: (lines: [[SyntaxToken]], attributed: AttributedString)? = (cacheHighlight && !wraps)
+            ? SyntaxHighlightCache.shared.renderedBlock(text, language: detectedLanguage)
+            : nil
+        let lines: [[SyntaxToken]] = cachedBlock?.lines
+            ?? (cacheHighlight
+                ? SyntaxHighlightCache.shared.tokenize(text, language: detectedLanguage)
+                : MorphSyntaxHighlighter.tokenize(text, language: detectedLanguage))
         let numbered = lines.count >= 3
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
@@ -3134,7 +3600,7 @@ private struct MorphMarkdownCodeBlock: View {
                     HStack(spacing: 4) {
                         Image(systemName: "text.word.spacing")
                             .font(.system(size: 10, weight: .medium))
-                        Text("줄바꿈")
+                        Text("Wrap")
                             .anymorphText(.caption, weight: wraps ? .emphasis : .base, color: wraps ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary)
                     }
                     .foregroundStyle(wraps ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary)
@@ -3144,7 +3610,7 @@ private struct MorphMarkdownCodeBlock: View {
                 }
                 .buttonStyle(.morphPlain)
                 .accessibilityAddTraits(wraps ? .isSelected : [])
-                .help(wraps ? "줄바꿈 끄기" : "긴 줄 줄바꿈")
+                .help(wraps ? "Disable word wrap" : "Wrap long lines")
                 Button {
                     MorphClipboard.copy(text)
                     copied = true
@@ -3155,7 +3621,7 @@ private struct MorphMarkdownCodeBlock: View {
                 } label: {
                     HStack(spacing: 4) {
                         MorphLucideIcon(copied ? .check : .copy, size: 12)
-                        Text(copied ? "복사됨" : "복사")
+                        Text(copied ? "Copied" : "Copy")
                             .anymorphText(.caption, weight: .base, color: copied ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary)
                     }
                     .foregroundStyle(copied ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary)
@@ -3176,7 +3642,11 @@ private struct MorphMarkdownCodeBlock: View {
                     MorphCodeLines(lines: lines, showsLineNumbers: numbered, wraps: true)
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        MorphCodeLines(lines: lines, showsLineNumbers: numbered)
+                        MorphCodeLines(
+                            lines: lines,
+                            showsLineNumbers: numbered,
+                            precomputedAttributed: cachedBlock?.attributed
+                        )
                     }
                 }
             }
@@ -4755,6 +5225,8 @@ public struct MorphSidebarRow<Leading: View, Trailing: View>: View {
     public let subtitle: String?
     public let meta: String?
     public let isSelected: Bool
+    /// When provided, the parent view owns hover tracking and `MorphSidebarRow` skips registering a duplicate `.onHover`.
+    public let externalHover: Bool?
     public let action: () -> Void
     private let leading: Leading
     private let trailing: Trailing
@@ -4765,6 +5237,7 @@ public struct MorphSidebarRow<Leading: View, Trailing: View>: View {
         subtitle: String? = nil,
         meta: String? = nil,
         isSelected: Bool = false,
+        externalHover: Bool? = nil,
         action: @escaping () -> Void,
         @ViewBuilder leading: () -> Leading,
         @ViewBuilder trailing: () -> Trailing
@@ -4773,9 +5246,14 @@ public struct MorphSidebarRow<Leading: View, Trailing: View>: View {
         self.subtitle = subtitle
         self.meta = meta
         self.isSelected = isSelected
+        self.externalHover = externalHover
         self.action = action
         self.leading = leading()
         self.trailing = trailing()
+    }
+
+    private var effectiveHovered: Bool {
+        externalHover ?? hovered
     }
 
     public var body: some View {
@@ -4807,12 +5285,17 @@ public struct MorphSidebarRow<Leading: View, Trailing: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous)
-                    .fill(isSelected ? AnymorphColor.bgSelected : (hovered ? AnymorphColor.bgHover : Color.clear))
+                    .fill(isSelected ? AnymorphColor.bgSelected : (effectiveHovered ? AnymorphColor.bgHover : Color.clear))
             )
             .contentShape(RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous))
         }
         .buttonStyle(.morphPlain)
-        .onHover { hovered = $0 }
+        .onHover { isInside in
+            guard externalHover == nil else { return }
+            if hovered != isInside {
+                hovered = isInside
+            }
+        }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
@@ -4824,6 +5307,7 @@ extension MorphSidebarRow where Trailing == EmptyView {
         subtitle: String? = nil,
         meta: String? = nil,
         isSelected: Bool = false,
+        externalHover: Bool? = nil,
         action: @escaping () -> Void,
         @ViewBuilder leading: () -> Leading
     ) {
@@ -4832,6 +5316,7 @@ extension MorphSidebarRow where Trailing == EmptyView {
             subtitle: subtitle,
             meta: meta,
             isSelected: isSelected,
+            externalHover: externalHover,
             action: action,
             leading: leading,
             trailing: { EmptyView() }

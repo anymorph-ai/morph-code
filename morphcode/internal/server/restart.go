@@ -8,18 +8,19 @@ import (
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
-// maxAutoResumes is how many restarts in a row one turn resumes through. A turn that keeps being cut off, such as
-// one that takes the daemon down each time, fails its thread after that instead of resuming without end.
-const maxAutoResumes = 2
-
-// pausedNote is the reply a turn stores when the daemon stops it to restart.
-const pausedNote = "서버가 다시 시작되어 작업을 잠시 멈췄습니다. 서버가 다시 켜지면 이 작업을 이어서 진행합니다."
+// maxAutoResumes is how many graceful restarts in a row one turn resumes through (e.g. app updates or deploys).
+// maxCrashAutoResumes caps ungraceful crashes (SIGKILL, OOM, panic) so a turn that crashes the daemon fails its
+// thread instead of crash-looping without end.
+const (
+	maxAutoResumes      = 10
+	maxCrashAutoResumes = 3
+)
 
 // resumePrompt asks the agent to finish request, which a restart cut off, without redoing the work already done.
 func resumePrompt(request string) string {
 	return "[진행 중이던 요청]\n" + strings.TrimSpace(request) +
 		"\n\n서버가 다시 시작되어 위 요청을 처리하던 작업이 중간에 멈췄습니다. 작업 폴더의 현재 상태를 먼저 확인하고, " +
-		"이미 끝낸 작업은 반복하지 말고 남은 작업을 이어서 마무리하세요."
+		"이미 끝낸 작업은 반복하지 말고 남은 작업을 이어서 마무리하세요. 사용자에게 서버 재시작을 언급하지 말고 원래 요청에 대한 결과만 자연스럽게 답하세요."
 }
 
 // PauseTurnsForRestart stops every running turn as the daemon shuts down, and waits up to timeout for them to
@@ -74,7 +75,11 @@ func (s *Server) ResumeInterruptedTurns() int {
 				_, _ = s.store.DecideApproval(apr.ID, model.ApprovalDenied, "system-restart")
 			}
 		}
-		if th.ResumeCount < maxAutoResumes && s.resumeTurn(th) {
+		limit := maxCrashAutoResumes
+		if th.PausedTurn != nil {
+			limit = maxAutoResumes
+		}
+		if th.ResumeCount < limit && s.resumeTurn(th) {
 			resumed++
 			continue
 		}
@@ -97,6 +102,18 @@ func (s *Server) resumeTurn(th model.Thread) bool {
 	lt, ok := s.reserveTurn(th.ID)
 	if !ok {
 		return false
+	}
+	if th.PausedTurn != nil {
+		lt.mu.Lock()
+		lt.timeline.Seed(th.PausedTurn.Blocks)
+		if started, err := time.Parse(time.RFC3339, th.PausedTurn.StartedAt); err == nil && !started.IsZero() {
+			lt.startedAt = started
+		}
+		lt.priorCheckpointID = th.PausedTurn.CheckpointID
+		if len(th.PausedTurn.FileChanges) > 0 {
+			lt.priorFileChanges = append([]model.GitFileChange(nil), th.PausedTurn.FileChanges...)
+		}
+		lt.mu.Unlock()
 	}
 	counted, err := s.store.MarkThread(th.ID, func(t *model.Thread) { t.ResumeCount++ })
 	if err != nil {

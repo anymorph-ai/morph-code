@@ -30,7 +30,8 @@ func (c *ProviderClient) streamAnthropic(ctx context.Context, req LLMRequest, cb
 	if strings.HasSuffix(baseURL, "/v1") {
 		endpoint = baseURL + "/messages"
 	}
-	if strings.TrimSpace(req.CustomProviderID) == "" && strings.TrimSpace(req.APIKey) == "" {
+	isCustom := strings.TrimSpace(req.CustomProviderID) != ""
+	if !isCustom && strings.TrimSpace(req.APIKey) == "" {
 		return nil, fmt.Errorf("anthropic API key is required (set ANTHROPIC_API_KEY or configure in providers.json)")
 	}
 
@@ -39,12 +40,23 @@ func (c *ProviderClient) streamAnthropic(ctx context.Context, req LLMRequest, cb
 		maxTokens = 16384
 	}
 
+	// Build system blocks. DynamicContext is appended AFTER the cached static block so
+	// volatile state (todos, git branch, date) never busts the static prefix cache.
 	var systemBlocks []map[string]any
 	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" {
+		blk := map[string]any{
+			"type": "text",
+			"text": sp,
+		}
+		if !isCustom {
+			blk["cache_control"] = map[string]any{"type": "ephemeral"}
+		}
+		systemBlocks = append(systemBlocks, blk)
+	}
+	if dc := strings.TrimSpace(req.DynamicContext); dc != "" {
 		systemBlocks = append(systemBlocks, map[string]any{
-			"type":          "text",
-			"text":          sp,
-			"cache_control": map[string]any{"type": "ephemeral"},
+			"type": "text",
+			"text": dc,
 		})
 	}
 
@@ -91,18 +103,25 @@ func (c *ProviderClient) streamAnthropic(ctx context.Context, req LLMRequest, cb
 		}
 	}
 
-	// Extended thinking / reasoning effort.
+	// Adaptive thinking / reasoning effort.
+	// Modern Claude models (4.6+, 5.x) support type="adaptive" with output_config.effort so
+	// changing reasoning effort mid-session does not change thinking.budget_tokens or bust
+	// Anthropic's prompt cache on the conversation history.
 	if req.ReasoningEffort.Valid() {
 		effort := mapAnthropicEffort(req.ReasoningEffort)
 		payload["output_config"] = map[string]any{"effort": effort}
-		budget := anthropicThinkingBudget(req.ReasoningEffort, maxTokens)
-		if budget > 0 {
-			payload["thinking"] = map[string]any{
-				"type":          "enabled",
-				"budget_tokens": budget,
-			}
-			if maxTokens <= budget {
-				payload["max_tokens"] = budget + 8192
+		if supportsAnthropicAdaptiveThinking(wireModel, isCustom) {
+			payload["thinking"] = map[string]any{"type": "adaptive"}
+		} else {
+			budget := anthropicThinkingBudget(req.ReasoningEffort, maxTokens)
+			if budget > 0 {
+				payload["thinking"] = map[string]any{
+					"type":          "enabled",
+					"budget_tokens": budget,
+				}
+				if maxTokens <= budget {
+					payload["max_tokens"] = budget + 8192
+				}
 			}
 		}
 	}
@@ -130,12 +149,32 @@ func (c *ProviderClient) streamAnthropic(ctx context.Context, req LLMRequest, cb
 	}
 	defer resp.Body.Close()
 
+	prov := req.Provider
+	if prov == "" {
+		prov = model.ProviderClaude
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		pErr := classifyHTTPError(model.ProviderClaude, resp)
+		pErr := classifyHTTPError(prov, resp)
 		return &LLMResponse{RateLimited: pErr.RateLimited, ActualModel: wireModel}, pErr
 	}
 
-	return parseAnthropicSSE(resp.Body, wireModel, cb)
+	return parseAnthropicSSE(resp.Body, prov, wireModel, cb)
+}
+
+func supportsAnthropicAdaptiveThinking(wireModel string, isCustom bool) bool {
+	if isCustom {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(wireModel))
+	if !strings.HasPrefix(lower, "claude-") || strings.Contains(lower, "haiku") {
+		return false
+	}
+	for _, marker := range []string{"-4-6", "-4.6", "-4-7", "-4.7", "-4-8", "-4.8", "-4-9", "-4.9", "-5-", "-5.", "-6-", "-6."} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func mapAnthropicEffort(e model.ReasoningEffort) string {
@@ -340,7 +379,7 @@ type anthropicSSEEvent struct {
 	} `json:"usage"`
 }
 
-func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, defaultModel string, cb StreamCallbacks) (*LLMResponse, error) {
+func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, provider model.Provider, defaultModel string, cb StreamCallbacks) (*LLMResponse, error) {
 	sc := bufio.NewScanner(body)
 	bufPtr := getSSEBuf()
 	defer putSSEBuf(bufPtr)
@@ -359,7 +398,7 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, defaultModel
 	var blockOrder []int
 
 	res := &LLMResponse{
-		Message:     Message{Role: RoleAssistant, Provider: model.ProviderClaude, ModelID: defaultModel},
+		Message:     Message{Role: RoleAssistant, Provider: provider, ModelID: defaultModel},
 		ActualModel: defaultModel,
 		StopReason:  StopEndTurn,
 	}
@@ -394,7 +433,7 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, defaultModel
 				msg = string(dataBytes)
 			}
 			return nil, &ProviderError{
-				Provider:        model.ProviderClaude,
+				Provider:        provider,
 				StatusCode:      500,
 				Message:         msg,
 				ContextOverflow: IsContextOverflowMessage(msg),

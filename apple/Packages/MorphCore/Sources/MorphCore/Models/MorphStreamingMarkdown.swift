@@ -7,6 +7,62 @@ import Foundation
 /// as is, those show their markers until the closing characters land. `stabilize` rewrites only that last line so it
 /// renders the way it will once it is complete. Fenced code is left to the renderer, which already draws an open fence.
 public enum MorphStreamingMarkdown {
+    /// Splits streaming Markdown into a completed top-level block prefix (`stable`) that will not change as more
+    /// characters stream in, and an active trailing section (`liveTail`). Splitting at the last blank-line boundary
+    /// outside fenced code blocks lets the UI render completed paragraphs/code blocks from `RenderCache` while
+    /// re-parsing only the active tail paragraph per tick.
+    public static func splitStablePrefix(_ text: String) -> (stable: String, liveTail: String) {
+        guard !text.isEmpty else { return ("", "") }
+        let lines = text.components(separatedBy: "\n")
+        var openFenceChar: Character? = nil
+        var openFenceLen = 0
+        var lastBoundary: Int? = nil
+        var sawNonEmptyBefore = false
+
+        for (index, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let fenceChar = openFenceChar {
+                let run = trimmed.prefix(while: { $0 == fenceChar }).count
+                if run >= openFenceLen && trimmed.dropFirst(run).trimmingCharacters(in: .whitespaces).isEmpty {
+                    openFenceChar = nil
+                    openFenceLen = 0
+                }
+                continue
+            }
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                let ch: Character = trimmed.hasPrefix("~~~") ? "~" : "`"
+                let run = trimmed.prefix(while: { $0 == ch }).count
+                if run >= 3 {
+                    openFenceChar = ch
+                    openFenceLen = run
+                    sawNonEmptyBefore = true
+                    continue
+                }
+            }
+            if trimmed.isEmpty {
+                if sawNonEmptyBefore {
+                    lastBoundary = index
+                }
+            } else {
+                sawNonEmptyBefore = true
+            }
+        }
+
+        guard let boundary = lastBoundary else { return ("", text) }
+        var stableEnd = boundary
+        while stableEnd > 0 && lines[stableEnd - 1].trimmingCharacters(in: .whitespaces).isEmpty {
+            stableEnd -= 1
+        }
+        var tailStart = boundary + 1
+        while tailStart < lines.count && lines[tailStart].trimmingCharacters(in: .whitespaces).isEmpty {
+            tailStart += 1
+        }
+        guard stableEnd > 0, tailStart < lines.count else { return ("", text) }
+        let stable = lines[..<stableEnd].joined(separator: "\n")
+        let tail = lines[tailStart...].joined(separator: "\n")
+        return (stable, tail)
+    }
+
     public static func stabilize(_ text: String) -> String {
         guard !text.isEmpty else { return text }
         var lines = text.components(separatedBy: "\n")

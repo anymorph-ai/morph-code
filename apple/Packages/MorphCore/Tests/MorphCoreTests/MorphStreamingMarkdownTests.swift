@@ -63,4 +63,28 @@ final class MorphStreamingMarkdownTests: XCTestCase {
         let open = "설명\n```swift\nlet a = \"**\""
         XCTAssertEqual(stable(open), open)
     }
+
+    func testSplitStablePrefixKeepsCompletedBlocksAndIsolatesActiveTail() {
+        let single = "아직 한 문단만 스트리밍 중"
+        let singleSplit = MorphStreamingMarkdown.splitStablePrefix(single)
+        XCTAssertEqual(singleSplit.stable, "")
+        XCTAssertEqual(singleSplit.liveTail, single)
+
+        let multi = "# 제목\n\n첫 번째 문단 완료.\n\n두 번째 문단 **진행"
+        let multiSplit = MorphStreamingMarkdown.splitStablePrefix(multi)
+        XCTAssertEqual(multiSplit.stable, "# 제목\n\n첫 번째 문단 완료.")
+        XCTAssertEqual(multiSplit.liveTail, "두 번째 문단 **진행")
+    }
+
+    func testSplitStablePrefixNeverSplitsInsideOpenCodeFence() {
+        let openFence = "개요 문단.\n\n```swift\nlet a = 1\n\nlet b = 2"
+        let split = MorphStreamingMarkdown.splitStablePrefix(openFence)
+        XCTAssertEqual(split.stable, "개요 문단.")
+        XCTAssertEqual(split.liveTail, "```swift\nlet a = 1\n\nlet b = 2")
+
+        let closedThenNext = "개요 문단.\n\n```swift\nlet a = 1\n\nlet b = 2\n```\n\n마무리 문단"
+        let closedSplit = MorphStreamingMarkdown.splitStablePrefix(closedThenNext)
+        XCTAssertEqual(closedSplit.stable, "개요 문단.\n\n```swift\nlet a = 1\n\nlet b = 2\n```")
+        XCTAssertEqual(closedSplit.liveTail, "마무리 문단")
+    }
 }

@@ -35,6 +35,101 @@ func EstimateMessagesTokens(msgs []Message) int64 {
 	return chars/3 + 1
 }
 
+const (
+	defaultMicroCompactKeepRecent = 8
+	defaultMicroCompactMinBytes   = 2048
+	microCompactErrorMinBytes     = 4096
+)
+
+// MicroCompactMessages performs zero-LLM-cost stage-1 compaction by folding bulky, older tool
+// outputs (outside the most recent keepRecent messages) into concise stubs while preserving
+// tool_call / tool_result pairing and recent working context verbatim.
+func MicroCompactMessages(msgs []Message, keepRecent, minBytesToPrune int) ([]Message, int, int64) {
+	if keepRecent <= 0 {
+		keepRecent = defaultMicroCompactKeepRecent
+	}
+	if minBytesToPrune <= 0 {
+		minBytesToPrune = defaultMicroCompactMinBytes
+	}
+	if len(msgs) <= keepRecent {
+		return msgs, 0, 0
+	}
+
+	cutoff := len(msgs) - keepRecent
+	var (
+		prunedCount int
+		savedBytes  int64
+		out         []Message
+	)
+
+	for i := 0; i < cutoff; i++ {
+		m := msgs[i]
+		if m.Role != RoleToolResult {
+			if out != nil {
+				out[i] = m
+			}
+			continue
+		}
+		threshold := minBytesToPrune
+		if m.IsError && threshold < microCompactErrorMinBytes {
+			threshold = microCompactErrorMinBytes
+		}
+		txt := m.TextContent()
+		if len(txt) < threshold || strings.HasPrefix(txt, "[pruned earlier ") {
+			if out != nil {
+				out[i] = m
+			}
+			continue
+		}
+		if out == nil {
+			out = make([]Message, len(msgs))
+			copy(out, msgs)
+		}
+		firstLine := firstNonEmptyLine(txt, 140)
+		toolLabel := m.ToolName
+		if toolLabel == "" {
+			toolLabel = "tool"
+		}
+		stub := fmt.Sprintf("[pruned earlier %s output (%d bytes): %s — re-run %s if full content is needed]", toolLabel, len(txt), firstLine, toolLabel)
+		newBlocks := make([]ContentBlock, 0, len(m.Content))
+		replacedText := false
+		for _, blk := range m.Content {
+			if blk.Type == BlockText {
+				if !replacedText {
+					newBlocks = append(newBlocks, ContentBlock{Type: BlockText, Text: stub})
+					replacedText = true
+				}
+				continue
+			}
+			newBlocks = append(newBlocks, blk)
+		}
+		if !replacedText {
+			newBlocks = append(newBlocks, ContentBlock{Type: BlockText, Text: stub})
+		}
+		m.Content = newBlocks
+		out[i] = m
+		prunedCount++
+		if delta := int64(len(txt) - len(stub)); delta > 0 {
+			savedBytes += delta
+		}
+	}
+
+	if out == nil {
+		return msgs, 0, 0
+	}
+	return out, prunedCount, savedBytes
+}
+
+func firstNonEmptyLine(s string, maxChars int) string {
+	for _, line := range strings.Split(s, "\n") {
+		t := strings.TrimSpace(line)
+		if t != "" {
+			return truncateText(t, maxChars)
+		}
+	}
+	return "(output)"
+}
+
 // CompactMessages summarizes older conversation turns while preserving the most recent tail verbatim.
 // If the LLM summarization call fails or streamFn is nil, falls back to a deterministic trimmed transcript
 // so compaction never crashes or stalls a thread.
@@ -64,6 +159,7 @@ func CompactMessages(ctx context.Context, streamFn StreamFunc, baseReq LLMReques
 	if streamFn != nil {
 		compReq := baseReq
 		compReq.SystemPrompt = compactionSystemPrompt
+		compReq.DynamicContext = ""
 		compReq.Tools = nil
 		compReq.ToolChoice = ""
 		compReq.MaxTokens = 2048

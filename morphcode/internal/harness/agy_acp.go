@@ -56,7 +56,12 @@ type agySessionMeta struct {
 const (
 	agyCancelGrace   = 2 * time.Second
 	agyResumeTimeout = 15 * time.Second
+	// agyMaxInSessionTransientRetries bounds automatic in-session retries on transient upstream 404/5xx errors.
+	agyMaxInSessionTransientRetries = 1
 )
+
+// agyTransientRetryDelay is the brief backoff before an in-session agy retry (overridden in tests).
+var agyTransientRetryDelay = 1500 * time.Millisecond
 
 type warmAgyWorker struct {
 	client          *JSONRPCClient
@@ -73,6 +78,8 @@ type agySessionState struct {
 	emit          EmitFunc
 	threadID      string
 	text          strings.Builder
+	lastSegment   strings.Builder
+	warningErr    string
 	title         string
 	toolBlocks    map[string]*model.TurnBlock
 	meta          *agySessionMeta
@@ -196,13 +203,9 @@ func (a *AgyACPAdapter) startWorker(req TurnRequest) (*warmAgyWorker, error) {
 		lastUsed:        time.Now(),
 	}
 
-	bin := a.BinaryPath
-	if bin == "" || bin == "agy" {
-		if found := findOfficialCLI("agy"); found != "" {
-			bin = found
-		} else {
-			bin = "agy"
-		}
+	bin := resolveOfficialCLI(a.BinaryPath)
+	if bin == "" {
+		bin = resolveOfficialCLI("agy")
 	}
 
 	var client *JSONRPCClient
@@ -413,7 +416,15 @@ func (a *AgyACPAdapter) handleAgyNotification(w *warmAgyWorker, method string, p
 			Text string `json:"text"`
 		}
 		if json.Unmarshal(update.Content, &c) == nil && c.Text != "" {
+			// agy acp emits upstream API errors (e.g. "⚠ NOT_FOUND (code 404): Requested entity was not found.")
+			// as an agent_message_chunk and then resolves session/prompt with no JSON-RPC error. Capture it
+			// instead of streaming it as normal assistant prose so RunTurn can retry cleanly.
+			if warnMsg, ok := extractAgyWarningError(c.Text); ok {
+				state.warningErr = warnMsg
+				break
+			}
 			state.text.WriteString(c.Text)
+			state.lastSegment.WriteString(c.Text)
 			emitEvs = append(emitEvs, model.StreamEvent{
 				Type:      "delta",
 				ThreadID:  tid,
@@ -445,6 +456,7 @@ func (a *AgyACPAdapter) handleAgyNotification(w *warmAgyWorker, method string, p
 			})
 		}
 	case "tool_call", "tool_call_update":
+		state.lastSegment.Reset()
 		callID := strings.TrimSpace(update.ToolCallID)
 		if callID == "" {
 			callID = fmt.Sprintf("agy-tool-%d", len(state.toolBlocks)+1)
@@ -1147,58 +1159,140 @@ func (a *AgyACPAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 		w.mu.Unlock()
 	}()
 
-	promptText := req.Prompt
-	if !reused {
-		promptText = PromptWithHistory(req.HistorySummary, req.Prompt)
-	}
-	if feedback != "" {
-		promptText = "[Previous denial feedback] " + feedback + "\n\n" + promptText
-	}
-	promptParts := []map[string]any{{"type": "text", "text": promptText}}
-	for _, img := range req.Images {
-		if b64, mimeType, ok := encodeImageBase64(img); ok {
-			promptParts = append(promptParts, map[string]any{
-				"type":     "image",
-				"data":     b64,
-				"mimeType": mimeType,
-			})
+	buildPromptText := func(includeHistory bool) string {
+		text := req.Prompt
+		if includeHistory {
+			text = PromptWithHistory(req.HistorySummary, req.Prompt)
 		}
+		if feedback != "" {
+			text = "[Previous denial feedback] " + feedback + "\n\n" + text
+		}
+		return text
 	}
 
-	promptParams := map[string]any{
-		"sessionId": meta.sessionID,
-		"prompt":    promptParts,
-	}
+	promptText := buildPromptText(!reused)
+	promptParts := buildAgyPromptParts(promptText, req.Images)
 
-	promptCtx, abandonPrompt := context.WithCancel(context.Background())
-	defer abandonPrompt()
-	promptDone := make(chan struct{})
-	go func(sessID string) {
-		select {
-		case <-ctx.Done():
-			_ = w.client.Notify("session/cancel", map[string]any{"sessionId": sessID})
+	// Stopping sends the official `session/cancel` and waits for agy to answer the prompt, so the session is
+	// free when the thread's next prompt arrives, such as the continuation of a steered turn.
+	runPromptCall := func(parts []map[string]any) (json.RawMessage, error) {
+		promptParams := map[string]any{
+			"sessionId": meta.sessionID,
+			"prompt":    parts,
+		}
+		promptCtx, abandonPrompt := context.WithCancel(context.Background())
+		defer abandonPrompt()
+		promptDone := make(chan struct{})
+		go func(sessID string) {
 			select {
-			case <-promptDone:
-			case <-time.After(agyCancelGrace):
-				if req.ThreadID != "" {
-					w.mu.Lock()
-					if cur := w.sessionMap[req.ThreadID]; cur != nil && cur.sessionID == sessID {
-						delete(w.sessionMap, req.ThreadID)
+			case <-ctx.Done():
+				_ = w.client.Notify("session/cancel", map[string]any{"sessionId": sessID})
+				select {
+				case <-promptDone:
+				case <-time.After(agyCancelGrace):
+					// Drop the unresponsive session from sessionMap so the next turn starts cleanly.
+					if req.ThreadID != "" {
+						w.mu.Lock()
+						if cur := w.sessionMap[req.ThreadID]; cur != nil && cur.sessionID == sessID {
+							delete(w.sessionMap, req.ThreadID)
+						}
+						w.mu.Unlock()
 					}
-					w.mu.Unlock()
+					abandonPrompt()
 				}
-				abandonPrompt()
+			case <-promptDone:
 			}
-		case <-promptDone:
-		}
-	}(meta.sessionID)
-	promptRaw, err := w.client.Call(promptCtx, "session/prompt", promptParams)
-	close(promptDone)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		}(meta.sessionID)
+		raw, callErr := w.client.Call(promptCtx, "session/prompt", promptParams)
+		close(promptDone)
+		return raw, callErr
 	}
+
+	var promptRaw json.RawMessage
+	err = nil
+	curParts := promptParts
+	for retry := 0; retry <= agyMaxInSessionTransientRetries; retry++ {
+		promptRaw, err = runPromptCall(curParts)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		w.mu.Lock()
+		warnErr := state.warningErr
+		if warnErr == "" && err == nil {
+			seg := state.lastSegment.String()
+			if parsed, ok := extractAgyWarningError(seg); ok {
+				warnErr = parsed
+				if cur := state.text.String(); strings.HasSuffix(cur, seg) {
+					state.text.Reset()
+					state.text.WriteString(strings.TrimSuffix(cur, seg))
+				}
+			}
+		}
+		toolSteps := len(state.toolBlocks)
+		hasRealText := strings.TrimSpace(state.text.String()) != ""
+		w.mu.Unlock()
+
+		if err == nil && warnErr != "" {
+			err = fmt.Errorf("agy acp upstream error: %s", warnErr)
+		}
+		if err == nil {
+			break
+		}
+
+		if retry < agyMaxInSessionTransientRetries && isTransientAgyRetryableError(err) {
+			log.Printf("agy: thread %s transient upstream error (toolSteps=%d, retry=%d): %v",
+				req.ThreadID, toolSteps, retry+1, err)
+			w.mu.Lock()
+			state.warningErr = ""
+			state.lastSegment.Reset()
+			w.mu.Unlock()
+
+			if agyTransientRetryDelay > 0 {
+				timer := time.NewTimer(agyTransientRetryDelay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, ctx.Err()
+				case <-timer.C:
+				}
+			}
+
+			if toolSteps > 0 || hasRealText {
+				curParts = []map[string]any{{
+					"type": "text",
+					"text": "The previous model call failed with a transient upstream error (" + err.Error() + "). Do not repeat already-completed tool calls or side effects; continue from where you left off and finish the response.",
+				}}
+			} else if reused && isAgyNotFoundError(err) {
+				// Pre-work 404 on a reused session may be a stale backend session/entity; start a fresh session with history.
+				w.mu.Lock()
+				delete(w.sessionMap, req.ThreadID)
+				delete(w.sessions, meta.sessionID)
+				w.mu.Unlock()
+				fresh, fErr := createNewSession()
+				if fErr != nil {
+					err = fErr
+					break
+				}
+				if mErr := applyModelAndMode(fresh); mErr != nil {
+					err = mErr
+					break
+				}
+				meta = fresh
+				reused = false
+				state.meta = meta
+				w.mu.Lock()
+				w.sessions[meta.sessionID] = state
+				w.mu.Unlock()
+				promptText = buildPromptText(true)
+				curParts = buildAgyPromptParts(promptText, req.Images)
+			}
+			continue
+		}
+		break
+	}
+
 	if err != nil {
-		if reused && strings.Contains(strings.ToLower(err.Error()), "session") {
+		if reused && (strings.Contains(strings.ToLower(err.Error()), "session") || isAgyNotFoundError(err)) {
 			w.mu.Lock()
 			delete(w.sessionMap, req.ThreadID)
 			w.mu.Unlock()
@@ -1480,4 +1574,127 @@ func (a *AgyACPAdapter) ResetThread(threadID string) {
 		delete(a.warm.sessionMap, threadID)
 		a.warm.mu.Unlock()
 	}
+}
+
+func isAgyNotFoundError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "not_found") ||
+		strings.Contains(lower, "requested entity was not found") ||
+		strings.Contains(lower, "code 404") ||
+		strings.Contains(lower, "http 404")
+}
+
+func isAgyAuthOrPermissionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "not logged into antigravity") ||
+		strings.Contains(lower, "unauthenticated") ||
+		strings.Contains(lower, "permission_denied") ||
+		strings.Contains(lower, "code 401") ||
+		strings.Contains(lower, "http 401") ||
+		strings.Contains(lower, "code 403") ||
+		strings.Contains(lower, "http 403")
+}
+
+func isAgyTransient5xxError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "code 500") ||
+		strings.Contains(lower, "http 500") ||
+		strings.Contains(lower, "code 502") ||
+		strings.Contains(lower, "http 502") ||
+		strings.Contains(lower, "code 503") ||
+		strings.Contains(lower, "http 503") ||
+		strings.Contains(lower, "code 504") ||
+		strings.Contains(lower, "http 504") ||
+		strings.Contains(lower, "code 529") ||
+		strings.Contains(lower, "unavailable") ||
+		strings.Contains(lower, "deadline_exceeded") ||
+		strings.Contains(lower, "transport error") ||
+		(strings.Contains(lower, "internal") && (strings.Contains(lower, "code 5") || strings.Contains(lower, "internal (") || strings.Contains(lower, "internal:")))
+}
+
+// isTransientAgyRetryableError reports whether an agy acp error is worth retrying once inside the same
+// ACP session (transient 404/5xx), excluding quota/rate-limit and auth/permission errors.
+func isTransientAgyRetryableError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if isRateLimitError(err) || isAgyAuthOrPermissionError(err) {
+		return false
+	}
+	return isAgyNotFoundError(err) || isAgyTransient5xxError(err)
+}
+
+// extractAgyWarningError detects official `agy acp` warning banners emitted as agent_message_chunk text
+// (e.g. "⚠ NOT_FOUND (code 404): Requested entity was not found.") when the agent executor aborts on an
+// upstream API/transport error without returning a JSON-RPC error.
+func extractAgyWarningError(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "⚠") {
+		return "", false
+	}
+	body := strings.TrimPrefix(trimmed, "⚠")
+	body = strings.TrimPrefix(body, "\uFE0F")
+	body = strings.TrimSpace(body)
+	if body == "" || len(body) > 600 || strings.Contains(body, "\n") {
+		return "", false
+	}
+	lower := strings.ToLower(body)
+	for _, marker := range []string{
+		"not_found",
+		"requested entity was not found",
+		"resource_exhausted",
+		"unavailable",
+		"deadline_exceeded",
+		"unauthenticated",
+		"permission_denied",
+		"transport error",
+		"not logged into antigravity",
+		"(code 401)",
+		"(code 403)",
+		"(code 404)",
+		"(code 429)",
+		"(code 500)",
+		"(code 502)",
+		"(code 503)",
+		"(code 504)",
+		"(code 529)",
+		"http 401",
+		"http 403",
+		"http 404",
+		"http 429",
+		"http 500",
+		"http 502",
+		"http 503",
+		"http 504",
+		"internal (code 5",
+		"internal:",
+	} {
+		if strings.Contains(lower, marker) {
+			return body, true
+		}
+	}
+	return "", false
+}
+
+func buildAgyPromptParts(promptText string, images []model.ImageInput) []map[string]any {
+	parts := []map[string]any{{"type": "text", "text": promptText}}
+	for _, img := range images {
+		if b64, mimeType, ok := encodeImageBase64(img); ok {
+			parts = append(parts, map[string]any{
+				"type":     "image",
+				"data":     b64,
+				"mimeType": mimeType,
+			})
+		}
+	}
+	return parts
 }

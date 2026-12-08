@@ -232,6 +232,11 @@ extension MorphAppState {
         cachedLocalCodeModels
     }
 
+    /// Thread-scoped model catalog that avoids observing selection state so warm background panes stay isolated.
+    public func availableCodeModels(forThreadId threadId: String?) -> [CodeModelOption] {
+        cachedLocalCodeModels
+    }
+
     /// Schedules a single lightweight wakeup at the earliest upcoming snooze expiry so expired threads reappear automatically.
     private func scheduleNextSnoozeWakeup(now: Date) {
         snoozeWakeupTask?.cancel()
@@ -370,6 +375,8 @@ extension MorphAppState {
             } else {
                 reloadSelectedCodeThreadIfChanged(previousShown: previousShown, in: localSnap)
             }
+            scheduleLocalSQLiteMessagePrewarm()
+            scheduleLocalBridgePrefetch(from: localSnap)
         }
     }
 
@@ -452,6 +459,139 @@ extension MorphAppState {
         reconcileStaleCodeLiveRuns()
         attachRunningCodeThreads()
         reloadSelectedCodeThreadIfChanged(previousShown: previousShown, in: snapshot)
+        scheduleLocalSQLiteMessagePrewarm()
+        scheduleLocalBridgePrefetch(from: snapshot)
+    }
+
+    /// Background-warms up to 6 active local sidebar threads sequentially from the loopback daemon off `@MainActor`
+    /// (decoding, merging, diffing, and prewarming Markdown/syntax caches) so even the first click on any recent
+    /// session opens straight from warm RAM with zero HTTP fetch or main-thread JSON/Markdown work.
+    func scheduleLocalBridgePrefetch(from snapshot: MorphCodeStateSnapshot) {
+        localBridgePrefetchTask?.cancel()
+        guard localBridgeOnline else {
+            localBridgePrefetchTask = nil
+            return
+        }
+        let hiddenProjectIds = Set(snapshot.projects.lazy.filter(\.isConversations).map(\.id))
+        let candidates = snapshot.threads
+            .filter { !$0.isEffectivelyArchived && !$0.isSnoozed && !hiddenProjectIds.contains($0.projectId) }
+            .sorted { a, b in
+                let aPriority = (a.unreadCount > 0 || a.status == "running" || a.status == "awaiting_approval") ? 0 : 1
+                let bPriority = (b.unreadCount > 0 || b.status == "running" || b.status == "awaiting_approval") ? 0 : 1
+                if aPriority != bPriority { return aPriority < bPriority }
+                return CodeThread.newestFirst(a, b)
+            }
+            .prefix(6)
+            .filter { thread in
+                let hasWarm = !(codeMessagesByThread[thread.id]?.isEmpty ?? true)
+                let syncedAt = codeSyncedThreadUpdatedAt[thread.id]
+                return (!hasWarm || syncedAt != thread.updatedAt) && codeLiveRuns[thread.id] == nil
+            }
+        guard !candidates.isEmpty else {
+            localBridgePrefetchTask = nil
+            return
+        }
+        let candidateList = Array(candidates)
+        localBridgePrefetchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            for thread in candidateList {
+                guard !Task.isCancelled, let self, self.localBridgeOnline else { return }
+                if self.codeMessageLoadTasks[thread.id] != nil { continue }
+                if !(self.codeMessagesByThread[thread.id]?.isEmpty ?? true),
+                   self.codeSyncedThreadUpdatedAt[thread.id] == thread.updatedAt {
+                    continue
+                }
+                guard let res = try? await self.codeTransport(local: true).fetchCodeMessagesPage(
+                    threadId: thread.id,
+                    before: nil,
+                    limit: 80
+                ) else {
+                    continue
+                }
+                guard !Task.isCancelled else { return }
+                let existing = self.codeMessagesByThread[thread.id] ?? self.prewarmedCodeMessagesByThread[thread.id] ?? []
+                let existingHasMore = self.codeThreadHasMoreByThread[thread.id]
+                let latest = res.messages
+                let latestHasMore = res.hasMore ?? false
+                let latestTotalCount = res.totalCount
+                let (merged, messagesChanged) = await Task.detached(priority: .utility) {
+                    let merged = CodeMessagePagination.mergeLatestPage(
+                        existing: existing,
+                        existingHasMore: existingHasMore,
+                        latest: latest,
+                        latestHasMore: latestHasMore,
+                        latestTotalCount: latestTotalCount
+                    )
+                    let changed = existing != merged.messages
+                    MorphMarkdownText.prewarm(messages: merged.messages, tailLimit: 12, linkFiles: true)
+                    return (merged, changed)
+                }.value
+                guard !Task.isCancelled else { return }
+                self.codeSyncedThreadUpdatedAt[thread.id] = res.thread.updatedAt
+                self.codeSyncedMessageThreadIds.insert(thread.id)
+                if self.codeThreadHasMoreByThread[thread.id] != merged.hasMore {
+                    self.codeThreadHasMoreByThread[thread.id] = merged.hasMore
+                }
+                if self.codeThreadTotalCountByThread[thread.id] != merged.totalCount {
+                    self.codeThreadTotalCountByThread[thread.id] = merged.totalCount
+                }
+                if self.selectedCodeThreadId == thread.id {
+                    if messagesChanged {
+                        self.codeMessagesByThread[thread.id] = merged.messages
+                    }
+                    self.prewarmedCodeMessagesByThread.removeValue(forKey: thread.id)
+                } else {
+                    self.prewarmedCodeMessagesByThread[thread.id] = merged.messages
+                }
+                if messagesChanged {
+                    self.store.cacheCodeMessagesAsync(merged.messages, threadId: thread.id)
+                    self.store.indexCodeMessagesAsync(
+                        threadId: thread.id,
+                        projectId: res.thread.projectId,
+                        threadTitle: res.thread.title,
+                        messages: merged.messages
+                    )
+                }
+            }
+        }
+    }
+
+    /// Decodes cached SQLite conversations and prewarms Markdown/syntax caches off the main thread for active
+    /// sidebar threads so first-time switches hydrate from RAM and warm render caches with zero synchronous stalls.
+    func scheduleLocalSQLiteMessagePrewarm() {
+        let prioritized = listedCodeThreads.filter { !$0.isSnoozed } + listedCodeThreads.filter(\.isSnoozed)
+        let candidateIds = prioritized
+            .prefix(30)
+            .map(\.id)
+            .filter { id in
+                (codeMessagesByThread[id]?.isEmpty ?? true)
+                    && (prewarmedCodeMessagesByThread[id]?.isEmpty ?? true)
+            }
+        guard !candidateIds.isEmpty else { return }
+        sqliteMessagePrewarmTask?.cancel()
+        let store = self.store
+        sqliteMessagePrewarmTask = Task { [weak self] in
+            let decoded: [String: [CodeMessage]] = await Task.detached(priority: .utility) {
+                var result: [String: [CodeMessage]] = [:]
+                result.reserveCapacity(candidateIds.count)
+                var prewarmedMarkdownCount = 0
+                for id in candidateIds {
+                    if Task.isCancelled { break }
+                    if let cached = try? store.cachedCodeMessages(threadId: id), !cached.isEmpty {
+                        result[id] = cached
+                        if prewarmedMarkdownCount < 10 {
+                            MorphMarkdownText.prewarm(messages: cached, tailLimit: 12, linkFiles: true)
+                            prewarmedMarkdownCount += 1
+                        }
+                    }
+                }
+                return result
+            }.value
+            guard !Task.isCancelled, let self, !decoded.isEmpty else { return }
+            for (id, msgs) in decoded where (self.codeMessagesByThread[id]?.isEmpty ?? true) {
+                self.prewarmedCodeMessagesByThread[id] = msgs
+            }
+        }
     }
 
     /// Synchronously prepares selection state and local-cache hydration before pushing/opening a thread view so
@@ -469,9 +609,13 @@ extension MorphAppState {
         hydrateCachedCodeMessagesIfNeeded(threadId: thread.id)
     }
 
-    public func selectCodeThread(_ thread: CodeThread) async {
-        prepareSelectCodeThread(thread)
+    public func selectCodeThread(_ thread: CodeThread, alreadyPrepared: Bool = false) async {
+        if !alreadyPrepared {
+            prepareSelectCodeThread(thread)
+        }
         let latest = codeThreads.first(where: { $0.id == thread.id }) ?? thread
+        let hasFreshCache = !(codeMessagesByThread[thread.id]?.isEmpty ?? true)
+            && codeSyncedThreadUpdatedAt[thread.id] == latest.updatedAt
         let priorStatus = codeVisualStatus(of: latest)
         if priorStatus == .completedUnread || priorStatus == .failed {
             stickyTriageThreadId = latest.id
@@ -486,10 +630,12 @@ extension MorphAppState {
         selectedCodeAccessMode = thread.accessMode ?? .defaultPermissions
         selectedCodeEffort = thread.reasoningEffort ?? .medium
         markCodeThreadReadIfViewing(thread.id)
-        await loadCodeMessages(threadId: thread.id)
+        if !hasFreshCache || codeMessageLoadErrorByThread[thread.id] != nil {
+            await loadCodeMessages(threadId: thread.id)
+        }
     }
 
-    private static let maxInMemoryCodeMessageThreads = 12
+    private static let maxInMemoryCodeMessageThreads = 20
 
     /// Records a thread as recently viewed and evicts cold inactive threads from RAM (they remain in SQLite WAL).
     func touchCodeMessageCache(threadId: String) {
@@ -511,13 +657,16 @@ extension MorphAppState {
         }
     }
 
-    /// Populates `codeMessagesByThread[threadId]` from the local SQLite cache if memory does not hold messages yet.
+    /// Populates `codeMessagesByThread[threadId]` from prewarmed RAM or local SQLite cache if memory does not hold messages yet.
     public func hydrateCachedCodeMessagesIfNeeded(threadId: String) {
-        if (codeMessagesByThread[threadId]?.isEmpty ?? true),
-           let cached = try? store.cachedCodeMessages(threadId: threadId),
-           !cached.isEmpty {
-            codeMessagesByThread[threadId] = cached
-            codeMessageLoadErrorByThread[threadId] = nil
+        if codeMessagesByThread[threadId]?.isEmpty ?? true {
+            if let prewarmed = prewarmedCodeMessagesByThread.removeValue(forKey: threadId), !prewarmed.isEmpty {
+                codeMessagesByThread[threadId] = prewarmed
+                codeMessageLoadErrorByThread[threadId] = nil
+            } else if let cached = try? store.cachedCodeMessages(threadId: threadId), !cached.isEmpty {
+                codeMessagesByThread[threadId] = cached
+                codeMessageLoadErrorByThread[threadId] = nil
+            }
         }
         if codeMessagesByThread[threadId] != nil {
             touchCodeMessageCache(threadId: threadId)
@@ -549,22 +698,45 @@ extension MorphAppState {
                 let res = try await self.codeTransport(local: true)
                     .fetchCodeMessagesPage(threadId: threadId, before: nil, limit: 80)
                 guard !Task.isCancelled, seq >= (self.codeMessageAppliedSeq[threadId] ?? 0) else { return }
-                let merged = CodeMessagePagination.mergeLatestPage(
-                    existing: self.codeMessagesByThread[threadId] ?? [],
-                    existingHasMore: self.codeThreadHasMoreByThread[threadId],
-                    latest: res.messages,
-                    latestHasMore: res.hasMore ?? false,
-                    latestTotalCount: res.totalCount
-                )
+                let existing = self.codeMessagesByThread[threadId] ?? []
+                let existingHasMore = self.codeThreadHasMoreByThread[threadId]
+                let latest = res.messages
+                let latestHasMore = res.hasMore ?? false
+                let latestTotalCount = res.totalCount
+                let (merged, messagesChanged) = await Task.detached(priority: .utility) {
+                    let merged = CodeMessagePagination.mergeLatestPage(
+                        existing: existing,
+                        existingHasMore: existingHasMore,
+                        latest: latest,
+                        latestHasMore: latestHasMore,
+                        latestTotalCount: latestTotalCount
+                    )
+                    let changed = existing != merged.messages
+                    if changed {
+                        MorphMarkdownText.prewarm(messages: merged.messages, tailLimit: 12, linkFiles: true)
+                    }
+                    return (merged, changed)
+                }.value
+                guard !Task.isCancelled, seq >= (self.codeMessageAppliedSeq[threadId] ?? 0) else { return }
                 self.codeMessageAppliedSeq[threadId] = seq
-                self.codeMessagesByThread[threadId] = merged.messages
+                if messagesChanged {
+                    self.codeMessagesByThread[threadId] = merged.messages
+                }
+                self.prewarmedCodeMessagesByThread.removeValue(forKey: threadId)
                 self.codeSyncedMessageThreadIds.insert(threadId)
+                self.codeSyncedThreadUpdatedAt[threadId] = res.thread.updatedAt
                 self.touchCodeMessageCache(threadId: threadId)
                 self.codeMessageLoadErrorByThread[threadId] = nil
-                self.codeThreadHasMoreByThread[threadId] = merged.hasMore
-                self.codeThreadTotalCountByThread[threadId] = merged.totalCount
-                self.store.cacheCodeMessagesAsync(merged.messages, threadId: threadId)
-                self.store.indexCodeMessagesAsync(threadId: threadId, projectId: res.thread.projectId, threadTitle: res.thread.title, messages: merged.messages)
+                if self.codeThreadHasMoreByThread[threadId] != merged.hasMore {
+                    self.codeThreadHasMoreByThread[threadId] = merged.hasMore
+                }
+                if self.codeThreadTotalCountByThread[threadId] != merged.totalCount {
+                    self.codeThreadTotalCountByThread[threadId] = merged.totalCount
+                }
+                if messagesChanged {
+                    self.store.cacheCodeMessagesAsync(merged.messages, threadId: threadId)
+                    self.store.indexCodeMessagesAsync(threadId: threadId, projectId: res.thread.projectId, threadTitle: res.thread.title, messages: merged.messages)
+                }
             } catch is CancellationError {
                 // Superseded by a newer load for the same thread.
             } catch let urlError as URLError where urlError.code == .cancelled {

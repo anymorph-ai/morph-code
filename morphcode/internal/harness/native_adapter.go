@@ -224,6 +224,7 @@ func (a *NativeAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 		AccessMode:        req.AccessMode,
 		RestrictedNetwork: req.NetworkSandbox == NetworkSandboxRestricted,
 		BgJobs:            bgJobs,
+		FileTracker:       sess.EnsureFileTracker(),
 		ScheduleOps:       req.ScheduleOps,
 		BuildCommandEnv: func(base []string) []string {
 			env := ApplyNetworkSandbox(SanitizeChildEnv(base), req.NetworkSandbox)
@@ -307,7 +308,7 @@ func (a *NativeAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 		userBlocks = append(userBlocks, agent.ContentBlock{Type: agent.BlockText, Text: "Continue."})
 	}
 
-	sysPrompt := agent.BuildSystemPrompt(agent.SystemPromptOptions{
+	promptOpts := agent.SystemPromptOptions{
 		WorkspacePath:      req.WorkspacePath,
 		DataRoot:           req.DataRoot,
 		MemberID:           req.MemberID,
@@ -318,7 +319,8 @@ func (a *NativeAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 		WorkerDefaultModel: req.WorkerDefaultModel,
 		WorkerEffort:       string(req.WorkerEffort),
 		WorkerHarnesses:    req.WorkerHarnesses,
-	})
+	}
+	staticPrompt, dynamicCtx := agent.BuildSystemPromptParts(promptOpts)
 
 	window := req.CustomContextWindow
 	if window <= 0 {
@@ -362,7 +364,8 @@ func (a *NativeAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 			MemberID:         req.MemberID,
 			ThreadID:         req.ThreadID,
 			SessionID:        sess.ID,
-			SystemPrompt:     sysPrompt,
+			SystemPrompt:     staticPrompt,
+			DynamicContext:   dynamicCtx,
 			ReasoningEffort:  req.ReasoningEffort,
 			ServiceTier:      req.ServiceTier,
 		},
@@ -373,6 +376,12 @@ func (a *NativeAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 		AutoCompactEnabled:      autoCompact,
 		AutoCompactThresholdPct: compactPct,
 		SessionStore:            store,
+		DynamicContextFunc: func(mode model.AccessMode) string {
+			stepOpts := promptOpts
+			stepOpts.AccessMode = mode
+			stepOpts.Todos = sess.Todos
+			return agent.BuildDynamicContext(stepOpts)
+		},
 	}
 
 	loopRes, err := agent.RunLoop(ctx, loopCfg, sess, agent.Message{Role: agent.RoleUser, Content: userBlocks}, steer, agent.LoopCallbacks{
@@ -552,6 +561,11 @@ func (a *NativeAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 				ContextTokens:    contextTokens,
 				ContextWindow:    window,
 			}
+			if req.Provider == model.ProviderClaude || req.CustomProtocol == model.ProtocolAnthropic {
+				// Anthropic's InputTokens is already uncached; pre-compute exact cost so fillUsageEstimates
+				// doesn't subtract CacheReadTokens a second time.
+				u.TotalCostUSD = EstimateTurnCostUSD(turnModelID(req), stepUsage.InputTokens, stepUsage.OutputTokens, stepUsage.CacheReadTokens, stepUsage.CacheWriteTokens)
+			}
 			fillUsageEstimates(u, turnModelID(req), stepUsage.CacheReadTokens+stepUsage.CacheWriteTokens, totalSteps)
 			latestUsage = u
 			if emit != nil {
@@ -585,6 +599,9 @@ func (a *NativeAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 	}
 	if latestUsage != nil && totalUsage.ContextTokens == 0 {
 		totalUsage.ContextTokens = latestUsage.ContextTokens
+	}
+	if req.Provider == model.ProviderClaude || req.CustomProtocol == model.ProtocolAnthropic {
+		totalUsage.TotalCostUSD = EstimateTurnCostUSD(turnModelID(req), loopRes.TotalUsage.InputTokens, loopRes.TotalUsage.OutputTokens, loopRes.TotalUsage.CacheReadTokens, loopRes.TotalUsage.CacheWriteTokens)
 	}
 	fillUsageEstimates(totalUsage, turnModelID(req), totalUsage.CacheReadTokens+totalUsage.CacheWriteTokens, loopRes.ToolSteps)
 

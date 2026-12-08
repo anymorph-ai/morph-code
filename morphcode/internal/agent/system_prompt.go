@@ -85,9 +85,28 @@ type SystemPromptOptions struct {
 	StaffSystemPrompt  string
 }
 
-// BuildSystemPrompt builds a concise, high-leverage system prompt.
-// In Staff mode (opts.IsStaff), it uses the member's Morph Staff prompt directly without coding-agent boilerplate.
+// BuildSystemPrompt builds a concise, high-leverage system prompt combining both the static
+// cacheable prefix and the dynamic per-step runtime context.
+// Prefer BuildSystemPromptParts in multi-step loops so the static prefix stays prompt-cached
+// even when checklists, git branch, or access mode change mid-thread.
 func BuildSystemPrompt(opts SystemPromptOptions) string {
+	staticPrompt, dynamicCtx := BuildSystemPromptParts(opts)
+	if dynamicCtx == "" {
+		return staticPrompt
+	}
+	if staticPrompt == "" {
+		return dynamicCtx
+	}
+	return staticPrompt + "\n" + dynamicCtx
+}
+
+// BuildSystemPromptParts splits the system prompt into:
+//   - staticPrompt: stable, cacheable prefix (role, principles, workspace path, AGENTS.md, memory, skills)
+//   - dynamicContext: volatile runtime state (date, git branch, access mode, worker config, active checklist)
+//
+// Keeping dynamic state out of staticPrompt prevents todo_write, branch switches, effort switches,
+// or plan-mode transitions from invalidating Anthropic/Codex/DeepSeek prompt caches.
+func BuildSystemPromptParts(opts SystemPromptOptions) (staticPrompt string, dynamicContext string) {
 	var b strings.Builder
 	b.Grow(2048)
 
@@ -100,43 +119,19 @@ func BuildSystemPrompt(opts SystemPromptOptions) string {
 		} else {
 			b.WriteString("You are Morph Staff, a dedicated personal work assistant.\n")
 		}
-		fmt.Fprintf(&b, "\nEnvironment:\n- Date: %s\n", time.Now().Format("2006-01-02"))
-		if len(opts.Todos) > 0 {
-			b.WriteString("\nActive checklist:\n")
-			for i, t := range opts.Todos {
-				fmt.Fprintf(&b, "%d. [%s] %s\n", i+1, t.Status, t.Title)
-			}
-		}
 		if opts.DataRoot != "" && opts.MemberID != "" {
 			memberDir := filepath.Join(opts.DataRoot, "members", sanitizePathSegment(opts.MemberID))
 			if skillsIndex := buildMergedSkillsIndex([]string{filepath.Join(memberDir, "skills")}); skillsIndex != "" {
 				fmt.Fprintf(&b, "\n## Available Skills (read SKILL.md when relevant)\n%s\n", skillsIndex)
 			}
 		}
-		return b.String()
+		return b.String(), BuildDynamicContext(opts)
 	}
 
 	if opts.RoleOverride != "" {
 		fmt.Fprintf(&b, "You are a focused %s worker inside Morph Code.\n", opts.RoleOverride)
 	} else if opts.IsOrchestrator {
 		b.WriteString("You are the Morph Code Orchestrator running on morphcode (Morph Harness). Break complex tasks into clear steps, fan out parallel read-only research or targeted implementation subtasks via the 'subagent' worker tool, synthesize findings, and verify final results directly.\n")
-		if strings.TrimSpace(opts.WorkerDefaultModel) != "" {
-			fmt.Fprintf(&b, "Default worker model (when 'model' is omitted in subagent calls): %s.\n", strings.TrimSpace(opts.WorkerDefaultModel))
-		}
-		if strings.TrimSpace(opts.WorkerEffort) != "" {
-			fmt.Fprintf(&b, "Default worker reasoning effort: %s.\n", strings.TrimSpace(opts.WorkerEffort))
-		}
-		if len(opts.WorkerHarnesses) > 0 {
-			var parts []string
-			for _, p := range []string{"claude", "codex"} {
-				mode := opts.WorkerHarnesses[p]
-				if mode == "" {
-					mode = model.HarnessEngineMorphcode
-				}
-				parts = append(parts, p+"="+mode)
-			}
-			fmt.Fprintf(&b, "Configured worker harnesses (override per call with subagent 'harness'): %s.\n", strings.Join(parts, ", "))
-		}
 	} else {
 		b.WriteString("You are Morph Code, an expert software engineering and workspace agent.\n")
 	}
@@ -152,31 +147,10 @@ Core working principles:
 - Keep responses concise and direct. Never fabricate file paths, command outputs, or test results.
 `)
 
-	// Runtime environment context.
-	fmt.Fprintf(&b, "\nEnvironment:\n- OS/Arch: %s/%s\n- Date: %s\n", runtime.GOOS, runtime.GOARCH, time.Now().Format("2006-01-02"))
+	// Stable runtime environment context (does not change mid-session).
+	fmt.Fprintf(&b, "\nEnvironment:\n- OS/Arch: %s/%s\n", runtime.GOOS, runtime.GOARCH)
 	if opts.WorkspacePath != "" {
 		fmt.Fprintf(&b, "- Workspace: %s\n", opts.WorkspacePath)
-		if branch := quickGitBranch(opts.WorkspacePath); branch != "" {
-			fmt.Fprintf(&b, "- Git branch: %s\n", branch)
-		}
-	}
-	if len(opts.Todos) > 0 {
-		b.WriteString("\nActive checklist:\n")
-		for i, t := range opts.Todos {
-			fmt.Fprintf(&b, "%d. [%s] %s\n", i+1, t.Status, t.Title)
-		}
-	}
-
-	// Mode guidance.
-	switch {
-	case opts.ReadOnlyOnly:
-		b.WriteString("- Mode: Read-only research subagent. Do not attempt to modify files or run mutating commands. Return a concise, factual summary with exact file paths and line numbers.\n")
-	case opts.AccessMode == model.AccessPlan:
-		b.WriteString("- Mode: Plan mode (read-only). Explore the codebase thoroughly using read/grep/find/ls, then present a concrete step-by-step Markdown plan via 'submit_plan' for user approval before making edits.\n")
-	case opts.AccessMode == model.AccessFullAccess:
-		b.WriteString("- Mode: Full access. Execute edits and commands directly, while still respecting safety and external-send boundaries.\n")
-	default:
-		b.WriteString("- Mode: Standard permissions. Read/search freely; mutating edits and shell commands may prompt the user for approval.\n")
 	}
 
 	// Workspace instructions (AGENTS.md / CLAUDE.md) via mtime cache.
@@ -219,7 +193,59 @@ Core working principles:
 		fmt.Fprintf(&b, "\n## Available Skills (read SKILL.md when relevant)\n%s\n", skillsIndex)
 	}
 
-	return b.String()
+	return b.String(), BuildDynamicContext(opts)
+}
+
+// BuildDynamicContext renders volatile per-turn/per-step state that must live outside the cached
+// static system prompt prefix.
+func BuildDynamicContext(opts SystemPromptOptions) string {
+	var d strings.Builder
+	fmt.Fprintf(&d, "Runtime state:\n- Date: %s\n", time.Now().Format("2006-01-02"))
+	if !opts.IsStaff {
+		if opts.WorkspacePath != "" {
+			if branch := quickGitBranch(opts.WorkspacePath); branch != "" {
+				fmt.Fprintf(&d, "- Git branch: %s\n", branch)
+			}
+		}
+		switch {
+		case opts.ReadOnlyOnly:
+			d.WriteString("- Mode: Read-only research subagent. Do not attempt to modify files or run mutating commands. Return a concise, factual summary with exact file paths and line numbers.\n")
+		case opts.AccessMode == model.AccessPlan:
+			d.WriteString("- Mode: Plan mode (read-only). Explore the codebase thoroughly using read/grep/find/ls, then present a concrete step-by-step Markdown plan via 'submit_plan' for user approval before making edits.\n")
+		case opts.AccessMode == model.AccessFullAccess:
+			d.WriteString("- Mode: Full access. Execute edits and commands directly, while still respecting safety and external-send boundaries.\n")
+		default:
+			d.WriteString("- Mode: Standard permissions. Read/search freely; mutating edits and shell commands may prompt the user for approval.\n")
+		}
+	}
+	if opts.IsOrchestrator && opts.RoleOverride == "" {
+		if strings.TrimSpace(opts.WorkerDefaultModel) != "" {
+			fmt.Fprintf(&d, "- Default worker model (when 'model' is omitted in subagent calls): %s\n", strings.TrimSpace(opts.WorkerDefaultModel))
+		}
+		if strings.TrimSpace(opts.WorkerEffort) != "" {
+			fmt.Fprintf(&d, "- Default worker reasoning effort: %s\n", strings.TrimSpace(opts.WorkerEffort))
+		}
+		if len(opts.WorkerHarnesses) > 0 {
+			var parts []string
+			for _, p := range []string{"claude", "codex", "agy"} {
+				mode := opts.WorkerHarnesses[p]
+				if p == "agy" {
+					mode = model.HarnessEngineNative
+				} else if mode == "" {
+					mode = model.HarnessEngineMorphcode
+				}
+				parts = append(parts, p+"="+mode)
+			}
+			fmt.Fprintf(&d, "- Configured worker harnesses (override per call with subagent 'harness'; agy always runs on official native CLI): %s\n", strings.Join(parts, ", "))
+		}
+	}
+	if len(opts.Todos) > 0 {
+		d.WriteString("\nActive checklist:\n")
+		for i, t := range opts.Todos {
+			fmt.Fprintf(&d, "%d. [%s] %s\n", i+1, t.Status, t.Title)
+		}
+	}
+	return d.String()
 }
 
 func buildMergedSkillsIndex(dirs []string) string {

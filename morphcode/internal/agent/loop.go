@@ -17,6 +17,10 @@ const (
 	maxParallelReadOnlyTools  = 6
 	defaultAutoCompactPct     = 80
 	maxTransientStepRetries   = 2
+	maxTokenContinueLimit     = 2
+	compactionCooldownSteps   = 6
+	doomLoopWarnThreshold     = 3
+	doomLoopAbortThreshold    = 6
 )
 
 // SteerInput holds user steering text + images injected into a running turn.
@@ -96,6 +100,9 @@ type LoopConfig struct {
 	AutoCompactThresholdPct int
 	MaxSteps                int
 	SessionStore            *SessionStore
+	// DynamicContextFunc, when set, refreshes req.DynamicContext before each LLM step so volatile
+	// state (todos, git branch, access mode) stays up-to-date without mutating the cached SystemPrompt.
+	DynamicContextFunc      func(accessMode model.AccessMode) string
 }
 
 // LoopResult summarizes the completed turn for TurnResult construction.
@@ -141,6 +148,24 @@ func RunLoop(
 		contextWindow = 200_000
 	}
 
+	// Track reasoning effort transitions in session history so providers like Codex Responses can
+	// keep the root reasoning.effort immutable and emit an in-stream configuration_update item
+	// without busting the prompt cache prefix.
+	turnEffort := cfg.BaseRequest.ReasoningEffort
+	if !turnEffort.Valid() {
+		turnEffort = model.EffortMedium
+	}
+	if !sess.BaseReasoningEffort.Valid() {
+		sess.BaseReasoningEffort = turnEffort
+		sess.LastReasoningEffort = turnEffort
+	} else if len(sess.Messages) > 0 && turnEffort != sess.LastReasoningEffort {
+		sess.Messages = append(sess.Messages, Message{
+			Role:            RoleConfigUpdate,
+			ReasoningEffort: turnEffort,
+		})
+		sess.LastReasoningEffort = turnEffort
+	}
+
 	sess.Messages = append(sess.Messages, userMsg)
 	_ = cfg.SessionStore.Save(sess)
 
@@ -148,25 +173,58 @@ func RunLoop(
 		ActualModel: cfg.BaseRequest.WireModel,
 	}
 	currentAccessMode := cfg.AccessMode
-	compactedThisTurn := false
+	lastCompactionStep := -compactionCooldownSteps
+	maxTokenContinuations := 0
+	var lastCallSig string
+	repeatCallCount := 0
+	var lastFailSig string
+	repeatFailCount := 0
+	var continuationBuf strings.Builder
 
 	for step := 0; step < maxSteps; step++ {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
 
-		// Auto-compact proactively before approaching the model's context window.
-		if cfg.AutoCompactEnabled && !compactedThisTurn {
+		stepDynamicCtx := cfg.BaseRequest.DynamicContext
+		if cfg.DynamicContextFunc != nil {
+			stepDynamicCtx = cfg.DynamicContextFunc(currentAccessMode)
+		}
+
+		// Two-stage proactive context management before approaching the model's context window:
+		// Stage 1: zero-cost micro-compaction of bulky older tool results.
+		// Stage 2: LLM summary compaction if context still exceeds the threshold.
+		if cfg.AutoCompactEnabled {
 			estTokens := EstimateMessagesTokens(sess.Messages) + EstimateMessagesTokens([]Message{{
 				Role:    RoleUser,
-				Content: []ContentBlock{{Type: BlockText, Text: cfg.BaseRequest.SystemPrompt}},
+				Content: []ContentBlock{{Type: BlockText, Text: cfg.BaseRequest.SystemPrompt + "\n" + stepDynamicCtx}},
 			}})
+			curTokens := estTokens
+			if result.LastContextTokens > curTokens {
+				curTokens = result.LastContextTokens
+			}
 			threshold := contextWindow * int64(compactPct) / 100
-			if estTokens >= threshold && len(sess.Messages) > 8 {
+			microThreshold := threshold * 75 / 100
+			if curTokens >= microThreshold && len(sess.Messages) > defaultMicroCompactKeepRecent {
+				if pruned, nPruned, _ := MicroCompactMessages(sess.Messages, defaultMicroCompactKeepRecent, defaultMicroCompactMinBytes); nPruned > 0 {
+					sess.Messages = pruned
+					_ = cfg.SessionStore.Save(sess)
+					// Re-estimate after micro-compaction; reset LastContextTokens so we don't over-trigger stage 2.
+					curTokens = EstimateMessagesTokens(sess.Messages) + EstimateMessagesTokens([]Message{{
+						Role:    RoleUser,
+						Content: []ContentBlock{{Type: BlockText, Text: cfg.BaseRequest.SystemPrompt + "\n" + stepDynamicCtx}},
+					}})
+					result.LastContextTokens = curTokens
+				}
+			}
+			if curTokens >= threshold && step-lastCompactionStep >= compactionCooldownSteps && len(sess.Messages) > 8 {
 				if compacted, summary, cErr := CompactMessages(ctx, cfg.Stream, cfg.BaseRequest, sess.Messages, 6); cErr == nil && summary != "" {
 					sess.Messages = compacted
 					sess.CompactionCount++
-					compactedThisTurn = true
+					sess.BaseReasoningEffort = turnEffort
+					sess.LastReasoningEffort = turnEffort
+					lastCompactionStep = step
+					result.LastContextTokens = EstimateMessagesTokens(sess.Messages)
 					_ = cfg.SessionStore.Save(sess)
 					if cb.OnCompacted != nil {
 						cb.OnCompacted(summary)
@@ -176,11 +234,14 @@ func RunLoop(
 		}
 
 		req := cfg.BaseRequest
+		req.BaseReasoningEffort = sess.BaseReasoningEffort
+		req.DynamicContext = stepDynamicCtx
 		req.Messages = sess.Messages
 		req.Tools = cfg.Registry.Definitions()
 
 		var resp *LLMResponse
 		var stepErr error
+		overflowRecoveredThisStep := false
 
 		for attempt := 0; attempt <= maxTransientStepRetries; attempt++ {
 			emittedAny := false
@@ -206,12 +267,22 @@ func RunLoop(
 				if pErr.RateLimited {
 					result.RateLimited = true
 				}
-				// Automatic context-overflow recovery: compact once and retry cleanly.
-				if pErr.ContextOverflow && !compactedThisTurn && len(sess.Messages) > 4 {
+				// Automatic context-overflow recovery: try micro-compaction first, then LLM compaction.
+				if pErr.ContextOverflow && !overflowRecoveredThisStep && len(sess.Messages) > 4 {
+					overflowRecoveredThisStep = true
+					if pruned, nPruned, saved := MicroCompactMessages(sess.Messages, 4, 1024); nPruned > 0 && saved > 8192 {
+						sess.Messages = pruned
+						req.Messages = sess.Messages
+						_ = cfg.SessionStore.Save(sess)
+						continue
+					}
 					if compacted, summary, cErr := CompactMessages(ctx, cfg.Stream, cfg.BaseRequest, sess.Messages, 4); cErr == nil && summary != "" {
 						sess.Messages = compacted
 						sess.CompactionCount++
-						compactedThisTurn = true
+						sess.BaseReasoningEffort = turnEffort
+						sess.LastReasoningEffort = turnEffort
+						req.BaseReasoningEffort = sess.BaseReasoningEffort
+						lastCompactionStep = step
 						req.Messages = sess.Messages
 						_ = cfg.SessionStore.Save(sess)
 						if cb.OnCompacted != nil {
@@ -247,7 +318,7 @@ func RunLoop(
 		result.TotalUsage.CacheReadTokens += resp.Usage.CacheReadTokens
 		result.TotalUsage.CacheWriteTokens += resp.Usage.CacheWriteTokens
 		result.TotalUsage.TotalTokens += resp.Usage.TotalTokens
-		stepContext := resp.Usage.InputTokens + resp.Usage.CacheReadTokens + resp.Usage.CacheWriteTokens + resp.Usage.OutputTokens
+		stepContext := stepContextTokens(req.Provider, req.CustomProtocol, resp.Usage)
 		if stepContext == 0 {
 			stepContext = EstimateMessagesTokens(sess.Messages)
 		}
@@ -262,7 +333,13 @@ func RunLoop(
 
 		sess.Messages = append(sess.Messages, resp.Message)
 		if txt := strings.TrimSpace(resp.Message.TextContent()); txt != "" {
-			result.ResponseText = txt
+			if continuationBuf.Len() > 0 {
+				continuationBuf.WriteString("\n")
+				continuationBuf.WriteString(txt)
+				result.ResponseText = continuationBuf.String()
+			} else {
+				result.ResponseText = txt
+			}
 		}
 		_ = cfg.SessionStore.Save(sess)
 
@@ -270,14 +347,35 @@ func RunLoop(
 		if len(toolCalls) == 0 {
 			// Check if live user steering arrived while the model was answering.
 			if steered := steer.Drain(); len(steered) > 0 {
+				continuationBuf.Reset()
+				maxTokenContinuations = 0
 				sess.Messages = append(sess.Messages, buildSteerMessage(steered))
+				_ = cfg.SessionStore.Save(sess)
+				continue
+			}
+			// Auto-continue seamlessly if the provider cut off a text response at max_tokens.
+			if resp.StopReason == StopMaxTokens && maxTokenContinuations < maxTokenContinueLimit {
+				maxTokenContinuations++
+				if continuationBuf.Len() == 0 && result.ResponseText != "" {
+					continuationBuf.WriteString(result.ResponseText)
+				}
+				sess.Messages = append(sess.Messages, Message{
+					Role: RoleUser,
+					Content: []ContentBlock{{
+						Type: BlockText,
+						Text: "[Continue seamlessly from where your previous response was cut off at the output token limit. Do not repeat already-written text.]",
+					}},
+				})
 				_ = cfg.SessionStore.Save(sess)
 				continue
 			}
 			return result, nil
 		}
 
-		// Execute tool calls: read-only calls run in parallel, mutating/interactive calls run sequentially.
+		continuationBuf.Reset()
+		maxTokenContinuations = 0
+
+		// Execute tool calls: contiguous read-only runs execute in parallel; mutating/interactive calls run sequentially.
 		toolResults, planCleared, approvedPlan, targetMode := executeToolBatch(ctx, cfg, currentAccessMode, toolCalls, steer, cb)
 		result.ToolSteps += len(toolCalls)
 
@@ -297,6 +395,45 @@ func RunLoop(
 			return result, nil
 		}
 
+		// Doom-loop guard: detect repeated identical or consecutively failing tool calls.
+		batchSig := toolBatchSignature(toolCalls)
+		if batchSig == lastCallSig {
+			repeatCallCount++
+		} else {
+			lastCallSig = batchSig
+			repeatCallCount = 1
+		}
+		allFailed := len(toolResults) > 0
+		for _, tr := range toolResults {
+			if !tr.IsError {
+				allFailed = false
+				break
+			}
+		}
+		if allFailed && batchSig == lastFailSig {
+			repeatFailCount++
+		} else if allFailed {
+			lastFailSig = batchSig
+			repeatFailCount = 1
+		} else {
+			lastFailSig = ""
+			repeatFailCount = 0
+		}
+
+		if repeatCallCount >= doomLoopAbortThreshold || repeatFailCount >= doomLoopAbortThreshold {
+			return result, fmt.Errorf("agent loop stopped: repeated identical tool call (%s) %d times without progress", toolCalls[0].Name, max(repeatCallCount, repeatFailCount))
+		}
+		if repeatFailCount == doomLoopWarnThreshold || repeatCallCount == doomLoopWarnThreshold+1 {
+			sess.Messages = append(sess.Messages, Message{
+				Role: RoleUser,
+				Content: []ContentBlock{{
+					Type: BlockText,
+					Text: fmt.Sprintf("[Harness guard] You have repeated the same tool call (%s) %d times in a row without progress. Stop repeating the exact same call; inspect the root cause with a different approach (re-read the file, adjust arguments, or try another tool), or report the blocker clearly.", toolCalls[0].Name, max(repeatCallCount, repeatFailCount)),
+				}},
+			})
+			_ = cfg.SessionStore.Save(sess)
+		}
+
 		// Inject any live steering messages right after the tool results before the next LLM step.
 		if steered := steer.Drain(); len(steered) > 0 {
 			sess.Messages = append(sess.Messages, buildSteerMessage(steered))
@@ -305,6 +442,45 @@ func RunLoop(
 	}
 
 	return result, fmt.Errorf("agent loop reached maximum step limit (%d)", maxSteps)
+}
+
+func isParallelSafeToolCall(reg *ToolRegistry, tc ContentBlock) bool {
+	def, _, ok := reg.Get(tc.Name)
+	if !ok || tc.Name == "ask_user" || tc.Name == "submit_plan" {
+		return false
+	}
+	if tc.Name == "subagent" {
+		var subArgs struct {
+			ReadOnly *bool `json:"read_only"`
+		}
+		_ = json.Unmarshal(tc.Arguments, &subArgs)
+		return subArgs.ReadOnly == nil || *subArgs.ReadOnly
+	}
+	return def.ReadOnly
+}
+
+func stepContextTokens(provider model.Provider, customProto model.CustomProviderProtocol, u Usage) int64 {
+	// Anthropic's input_tokens excludes cache_read/cache_creation tokens; OpenAI/Codex/DeepSeek
+	// prompt_tokens/input_tokens already includes cached_tokens.
+	isAnthropic := provider == model.ProviderClaude || customProto == model.ProtocolAnthropic
+	if isAnthropic {
+		return u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens + u.OutputTokens
+	}
+	promptTotal := max(u.InputTokens, u.CacheReadTokens)
+	return promptTotal + u.CacheWriteTokens + u.OutputTokens
+}
+
+func toolBatchSignature(toolCalls []ContentBlock) string {
+	var b strings.Builder
+	for i, tc := range toolCalls {
+		if i > 0 {
+			b.WriteByte('|')
+		}
+		b.WriteString(tc.Name)
+		b.WriteByte(':')
+		b.WriteString(strings.TrimSpace(string(tc.Arguments)))
+	}
+	return b.String()
 }
 
 func executeToolBatch(
@@ -316,33 +492,6 @@ func executeToolBatch(
 	cb LoopCallbacks,
 ) (results []Message, planCleared bool, approvedPlan string, targetMode model.AccessMode) {
 	results = make([]Message, len(toolCalls))
-
-	// Determine if all tool calls in this batch are pure read-only (including read_only subagents!) for parallel execution.
-	allReadOnly := len(toolCalls) > 1
-	if allReadOnly {
-		for _, tc := range toolCalls {
-			def, _, ok := cfg.Registry.Get(tc.Name)
-			if !ok || tc.Name == "ask_user" || tc.Name == "submit_plan" {
-				allReadOnly = false
-				break
-			}
-			if tc.Name == "subagent" {
-				var subArgs struct {
-					ReadOnly *bool `json:"read_only"`
-				}
-				_ = json.Unmarshal(tc.Arguments, &subArgs)
-				if subArgs.ReadOnly != nil && !*subArgs.ReadOnly {
-					allReadOnly = false
-					break
-				}
-				continue
-			}
-			if !def.ReadOnly {
-				allReadOnly = false
-				break
-			}
-		}
-	}
 
 	runOne := func(idx int, tc ContentBlock) ToolOutput {
 		def, handler, ok := cfg.Registry.Get(tc.Name)
@@ -408,45 +557,60 @@ func executeToolBatch(
 		return out
 	}
 
-	if allReadOnly {
-		sem := make(chan struct{}, maxParallelReadOnlyTools)
-		var wg sync.WaitGroup
-		for i, tc := range toolCalls {
-			wg.Add(1)
-			go func(idx int, call ContentBlock) {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				out := runOne(idx, call)
-				results[idx] = toolOutputToMessage(call, out)
-			}(i, tc)
-		}
-		wg.Wait()
-		return results, false, "", ""
-	}
-
-	// Sequential execution for mutating/interactive calls; honors mid-turn steering interrupts cleanly.
-	for i, tc := range toolCalls {
+	// Hybrid execution: contiguous runs of read-only tool calls execute in parallel (preserving
+	// result order), while mutating/interactive calls execute sequentially with steering checks.
+	i := 0
+	for i < len(toolCalls) {
 		if i > 0 && steer.HasPending() {
-			results[i] = Message{
-				Role:       RoleToolResult,
-				ToolCallID: tc.ID,
-				ToolName:   tc.Name,
-				IsError:    true,
-				Content:    []ContentBlock{{Type: BlockText, Text: "[Skipped because user sent new steering instructions.]"}},
+			for j := i; j < len(toolCalls); j++ {
+				results[j] = Message{
+					Role:       RoleToolResult,
+					ToolCallID: toolCalls[j].ID,
+					ToolName:   toolCalls[j].Name,
+					IsError:    true,
+					Content:    []ContentBlock{{Type: BlockText, Text: "[Skipped because user sent new steering instructions.]"}},
+				}
 			}
-			continue
+			break
 		}
 		if ctx.Err() != nil {
-			results[i] = Message{
-				Role:       RoleToolResult,
-				ToolCallID: tc.ID,
-				ToolName:   tc.Name,
-				IsError:    true,
-				Content:    []ContentBlock{{Type: BlockText, Text: "[Cancelled.]"}},
+			for j := i; j < len(toolCalls); j++ {
+				results[j] = Message{
+					Role:       RoleToolResult,
+					ToolCallID: toolCalls[j].ID,
+					ToolName:   toolCalls[j].Name,
+					IsError:    true,
+					Content:    []ContentBlock{{Type: BlockText, Text: "[Cancelled.]"}},
+				}
 			}
+			break
+		}
+
+		// Find contiguous read-only run starting at i.
+		runEnd := i
+		for runEnd < len(toolCalls) && isParallelSafeToolCall(cfg.Registry, toolCalls[runEnd]) {
+			runEnd++
+		}
+		if runEnd-i >= 2 {
+			sem := make(chan struct{}, maxParallelReadOnlyTools)
+			var wg sync.WaitGroup
+			for j := i; j < runEnd; j++ {
+				wg.Add(1)
+				go func(idx int, call ContentBlock) {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					out := runOne(idx, call)
+					results[idx] = toolOutputToMessage(call, out)
+				}(j, toolCalls[j])
+			}
+			wg.Wait()
+			i = runEnd
 			continue
 		}
+
+		// Single read-only or mutating/interactive tool call: execute sequentially.
+		tc := toolCalls[i]
 		out := runOne(i, tc)
 		results[i] = toolOutputToMessage(tc, out)
 		if out.PlanApproved {
@@ -454,7 +618,6 @@ func executeToolBatch(
 			approvedPlan = out.ApprovedPlan
 			if out.ClearContext {
 				planCleared = true
-				// Fill remaining calls cleanly if any.
 				for j := i + 1; j < len(toolCalls); j++ {
 					results[j] = Message{
 						Role:       RoleToolResult,
@@ -466,6 +629,7 @@ func executeToolBatch(
 				return results, true, approvedPlan, targetMode
 			}
 		}
+		i++
 	}
 	return results, false, approvedPlan, targetMode
 }

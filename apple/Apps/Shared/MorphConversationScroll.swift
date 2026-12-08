@@ -19,6 +19,9 @@ struct MorphConversationScroll: ViewModifier {
     private final class ScrollStateBox {
         var policy = ConversationScrollPolicy()
         var scrollPhase: ScrollPhase = .idle
+        var settleTask: Task<Void, Never>?
+        var transitionSettleDeadline: Date = .distantPast
+        var lastActiveMetrics: ConversationScrollPolicy.Metrics?
 
         var isUserInteracting: Bool {
             switch scrollPhase {
@@ -28,19 +31,43 @@ struct MorphConversationScroll: ViewModifier {
                 return false
             }
         }
+
+        func cancelSettleTask() {
+            settleTask?.cancel()
+            settleTask = nil
+        }
+    }
+
+    private enum GeometrySnapshot: Equatable {
+        case inactive
+        case active(ConversationScrollPolicy.Metrics)
+    }
+
+    private static func quantize(_ value: CGFloat) -> Double {
+        (Double(value) * 2.0).rounded() * 0.5
     }
 
     @Binding var position: ScrollPosition
     var conversationID: String
     var animatedScrollTrigger: Int = 0
+    var pauseFollowTrigger: Int = 0
+    var isHistoryPrependInProgress: Bool = false
+    var isActive: Bool = true
+    /// Optional dynamic active predicate used by macOS isolated `NSHostingView` warm panes so `body` does not
+    /// observe `selectedCodeThreadId` while inactive scroll events are still ignored cleanly.
+    var isActiveCheck: (() -> Bool)? = nil
     @State private var box = ScrollStateBox()
-    @State private var followsLatest = true
+    @State private var showsJumpToLatest = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private func syncFollowsLatest() {
-        let next = box.policy.followsLatest
-        if followsLatest != next {
-            followsLatest = next
+    private var currentlyActive: Bool {
+        isActive && (isActiveCheck?() ?? true)
+    }
+
+    private func syncJumpButtonState() {
+        let next = box.policy.showsJumpToLatestButton
+        if showsJumpToLatest != next {
+            showsJumpToLatest = next
         }
     }
 
@@ -49,10 +76,49 @@ struct MorphConversationScroll: ViewModifier {
         case .none:
             return
         case .jumpToBottom:
-            position.scrollTo(edge: .bottom)
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                position.scrollTo(edge: .bottom)
+            }
         case .animateToBottom:
             withAnimation(animation) {
                 position.scrollTo(edge: .bottom)
+            }
+        }
+    }
+
+    /// Re-verifies that the viewport actually reached the bottom after SwiftUI commits multi-pass layout
+    /// (safe-area insets, Markdown tables, async message hydration, or an iOS `NavigationStack` push transition).
+    /// No-ops immediately if already at the bottom or if the member interacted / scrolled up.
+    private func scheduleSettleCheck(includeTransitionPass: Bool) {
+        let now = Date()
+        if includeTransitionPass {
+            box.transitionSettleDeadline = max(box.transitionSettleDeadline, now.addingTimeInterval(0.40))
+        }
+        let runTransitionPass = includeTransitionPass || now < box.transitionSettleDeadline
+        box.cancelSettleTask()
+        box.settleTask = Task { @MainActor in
+            let delaysMs: [UInt64] = runTransitionPass ? [0, 80, 280] : [0, 80]
+            for delay in delaysMs {
+                if delay == 0 {
+                    await Task.yield()
+                } else {
+                    try? await Task.sleep(for: .milliseconds(delay))
+                }
+                guard !Task.isCancelled else { return }
+                let command = box.policy.settleIfNeeded(
+                    now: Date(),
+                    isUserInteracting: box.isUserInteracting,
+                    isProgrammaticAnimating: box.scrollPhase == .animating,
+                    reduceMotion: reduceMotion
+                )
+                syncJumpButtonState()
+                if command != .none {
+                    execute(command)
+                } else if !box.policy.followsLatest || box.isUserInteracting {
+                    return
+                }
             }
         }
     }
@@ -63,51 +129,99 @@ struct MorphConversationScroll: ViewModifier {
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .onScrollPhaseChange { _, newPhase in
                 box.scrollPhase = newPhase
+                if newPhase == .tracking || newPhase == .interacting {
+                    box.cancelSettleTask()
+                }
+            }
+            .onAppear {
+                if currentlyActive {
+                    scheduleSettleCheck(includeTransitionPass: true)
+                }
+            }
+            .onDisappear {
+                box.cancelSettleTask()
+            }
+            .onChange(of: isActive) { _, active in
+                if active {
+                    if box.policy.followsLatest {
+                        scheduleSettleCheck(includeTransitionPass: false)
+                    }
+                } else {
+                    box.cancelSettleTask()
+                }
             }
             .onChange(of: conversationID) { _, _ in
+                box.lastActiveMetrics = nil
                 let command = box.policy.conversationChanged()
-                syncFollowsLatest()
+                syncJumpButtonState()
                 execute(command)
+                scheduleSettleCheck(includeTransitionPass: true)
             }
             .onChange(of: animatedScrollTrigger) { _, _ in
                 let command = box.policy.submitTriggered(now: Date(), reduceMotion: reduceMotion)
-                syncFollowsLatest()
+                syncJumpButtonState()
                 execute(command)
             }
-            .onScrollGeometryChange(for: ConversationScrollPolicy.Metrics.self) { geometry in
-                ConversationScrollPolicy.Metrics(
-                    contentHeight: Double(geometry.contentSize.height),
-                    containerHeight: Double(geometry.containerSize.height),
-                    topInset: Double(geometry.contentInsets.top),
-                    bottomInset: Double(geometry.contentInsets.bottom),
-                    offset: Double(geometry.contentOffset.y),
-                    // How far the content runs on below what the member sees. The container size leaves out the
-                    // insets (the composer, the safe area) and the offset counts from minus the top inset, so the
-                    // part the insets leave uncovered ends at offset + top inset + container height. Less than zero
-                    // while the view is pulled past the bottom.
-                    distanceFromBottom: Double(
-                        geometry.contentSize.height
-                            - (geometry.contentOffset.y + geometry.contentInsets.top + geometry.containerSize.height)
+            .onChange(of: isHistoryPrependInProgress) { _, inProgress in
+                if inProgress {
+                    box.cancelSettleTask()
+                }
+                box.policy.setHistoryPrependInProgress(inProgress, now: Date())
+                syncJumpButtonState()
+            }
+            .onChange(of: pauseFollowTrigger) { _, _ in
+                box.cancelSettleTask()
+                box.policy.pauseFollowForAnchor(now: Date())
+                syncJumpButtonState()
+            }
+            .onScrollGeometryChange(for: GeometrySnapshot.self) { geometry in
+                // Keep this transform strictly dependent on `isActive` and `geometry` — never call
+                // `isActiveCheck?()` here because SwiftUI tracks `@Observable` reads inside the transform,
+                // which would subscribe every warm background ScrollView to `selectedCodeThreadId`.
+                guard isActive else { return .inactive }
+                return .active(
+                    ConversationScrollPolicy.Metrics(
+                        contentHeight: Self.quantize(geometry.contentSize.height),
+                        containerHeight: Self.quantize(geometry.containerSize.height),
+                        topInset: Self.quantize(geometry.contentInsets.top),
+                        bottomInset: Self.quantize(geometry.contentInsets.bottom),
+                        offset: Self.quantize(geometry.contentOffset.y),
+                        // How far the content runs on below what the member sees. The container size leaves out the
+                        // insets (the composer, the safe area) and the offset counts from minus the top inset, so the
+                        // part the insets leave uncovered ends at offset + top inset + container height. Less than zero
+                        // while the view is pulled past the bottom.
+                        distanceFromBottom: Self.quantize(
+                            geometry.contentSize.height
+                                - (geometry.contentOffset.y + geometry.contentInsets.top + geometry.containerSize.height)
+                        )
                     )
                 )
-            } action: { old, new in
+            } action: { oldSnapshot, newSnapshot in
+                guard currentlyActive, case .active(let newMetrics) = newSnapshot else { return }
+                let oldMetrics: ConversationScrollPolicy.Metrics
+                if case .active(let prev) = oldSnapshot {
+                    oldMetrics = prev
+                } else {
+                    oldMetrics = box.lastActiveMetrics ?? newMetrics
+                }
+                box.lastActiveMetrics = newMetrics
                 let command = box.policy.geometryChanged(
-                    from: old,
-                    to: new,
+                    from: oldMetrics,
+                    to: newMetrics,
                     now: Date(),
                     isUserInteracting: box.isUserInteracting,
                     isProgrammaticAnimating: box.scrollPhase == .animating,
                     reduceMotion: reduceMotion
                 )
-                syncFollowsLatest()
+                syncJumpButtonState()
                 execute(command)
             }
             .overlay(alignment: .bottom) {
                 Group {
-                    if !followsLatest {
+                    if showsJumpToLatest {
                         Button {
                             let command = box.policy.jumpToLatestTapped(reduceMotion: reduceMotion)
-                            syncFollowsLatest()
+                            syncJumpButtonState()
                             execute(command, animation: AnymorphMotion.base)
                         } label: {
                             Image(systemName: "arrow.down")
@@ -119,7 +233,7 @@ struct MorphConversationScroll: ViewModifier {
                         .accessibilityLabel("최근 메시지로 이동")
                     }
                 }
-                .animation(AnymorphMotion.fast, value: followsLatest)
+                .animation(AnymorphMotion.fast, value: showsJumpToLatest)
             }
     }
 }
@@ -130,12 +244,20 @@ extension View {
     func morphConversationScroll(
         _ position: Binding<ScrollPosition>,
         conversationID: String = "",
-        animatedScrollTrigger: Int = 0
+        animatedScrollTrigger: Int = 0,
+        pauseFollowTrigger: Int = 0,
+        isHistoryPrependInProgress: Bool = false,
+        isActive: Bool = true,
+        isActiveCheck: (() -> Bool)? = nil
     ) -> some View {
         modifier(MorphConversationScroll(
             position: position,
             conversationID: conversationID,
-            animatedScrollTrigger: animatedScrollTrigger
+            animatedScrollTrigger: animatedScrollTrigger,
+            pauseFollowTrigger: pauseFollowTrigger,
+            isHistoryPrependInProgress: isHistoryPrependInProgress,
+            isActive: isActive,
+            isActiveCheck: isActiveCheck
         ))
     }
 }

@@ -24,24 +24,46 @@ func (c *ProviderClient) streamCodex(ctx context.Context, req LLMRequest, cb Str
 		baseURL = defaultOpenAIBaseURL
 	}
 	endpoint := baseURL + "/responses"
-	if strings.TrimSpace(req.CustomProviderID) == "" && strings.TrimSpace(req.APIKey) == "" {
+	isCustom := strings.TrimSpace(req.CustomProviderID) != ""
+	if !isCustom && strings.TrimSpace(req.APIKey) == "" {
 		return nil, fmt.Errorf("openai API key is required (set OPENAI_API_KEY or configure in providers.json)")
 	}
 
-	inputItems := buildCodexInputItems(req.Messages)
-	if len(inputItems) == 0 {
-		inputItems = []map[string]any{{
+	// Place the static system prompt as the leading developer message inside input rather than
+	// top-level instructions: GPT-6.2+ treats top-level instructions as turn-scoped (uncached),
+	// whereas a leading developer message in input is fully prompt-cached alongside tools and history.
+	var inputItems []map[string]any
+	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" {
+		inputItems = append(inputItems, map[string]any{
+			"type":    "message",
+			"role":    "developer",
+			"content": []map[string]any{{"type": "input_text", "text": sp}},
+		})
+	}
+	msgItems := buildCodexInputItems(req.Messages)
+	if len(msgItems) == 0 {
+		msgItems = []map[string]any{{
 			"type":    "message",
 			"role":    "user",
 			"content": []map[string]any{{"type": "input_text", "text": "Continue."}},
 		}}
+	}
+	inputItems = append(inputItems, msgItems...)
+	// Place volatile runtime context at the tail of input so developer + prior conversation
+	// remain an immutable prompt-cache prefix.
+	if dc := strings.TrimSpace(req.DynamicContext); dc != "" {
+		inputItems = append(inputItems, map[string]any{
+			"type":    "message",
+			"role":    "developer",
+			"content": []map[string]any{{"type": "input_text", "text": dc}},
+		})
 	}
 
 	payload := map[string]any{
 		"model":        wireModel,
 		"store":        false,
 		"stream":       true,
-		"instructions": strings.TrimSpace(req.SystemPrompt),
+		"instructions": "You are Morph Code.",
 		"input":        inputItems,
 		"include":      []string{"reasoning.encrypted_content"},
 	}
@@ -51,14 +73,21 @@ func (c *ProviderClient) streamCodex(ctx context.Context, req LLMRequest, cb Str
 		payload["prompt_cache_key"] = req.ThreadID
 	}
 
-	if req.ReasoningEffort.Valid() {
+	// Keep the root reasoning.effort anchored to the session's initial effort so mid-session
+	// effort changes emitted via RoleConfigUpdate ("configuration_update" input items) do not
+	// invalidate the cached prefix.
+	rootEffort := req.BaseReasoningEffort
+	if !rootEffort.Valid() {
+		rootEffort = req.ReasoningEffort
+	}
+	if rootEffort.Valid() {
 		payload["reasoning"] = map[string]any{
-			"effort":  string(req.ReasoningEffort),
+			"effort":  string(rootEffort),
 			"summary": "auto",
 		}
-	} else {
+	} else if !isCustom {
 		payload["reasoning"] = map[string]any{
-			"effort":  "medium",
+			"effort":  string(model.EffortMedium),
 			"summary": "auto",
 		}
 	}
@@ -118,12 +147,16 @@ func (c *ProviderClient) streamCodex(ctx context.Context, req LLMRequest, cb Str
 	}
 	defer resp.Body.Close()
 
+	prov := req.Provider
+	if prov == "" {
+		prov = model.ProviderCodex
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		pErr := classifyHTTPError(model.ProviderCodex, resp)
+		pErr := classifyHTTPError(prov, resp)
 		return &LLMResponse{RateLimited: pErr.RateLimited, ActualModel: wireModel}, pErr
 	}
 
-	return parseCodexSSE(resp.Body, wireModel, cb)
+	return parseCodexSSE(resp.Body, prov, wireModel, cb)
 }
 
 func sanitizeCodexCallID(id string) string {
@@ -143,6 +176,15 @@ func buildCodexInputItems(msgs []Message) []map[string]any {
 	var out []map[string]any
 	for _, m := range msgs {
 		switch m.Role {
+		case RoleConfigUpdate:
+			if m.ReasoningEffort.Valid() {
+				out = append(out, map[string]any{
+					"type": "configuration_update",
+					"reasoning": map[string]any{
+						"effort": string(m.ReasoningEffort),
+					},
+				})
+			}
 		case RoleUser:
 			var parts []map[string]any
 			for _, b := range m.Content {
@@ -306,14 +348,14 @@ type codexSSEEvent struct {
 	} `json:"response"`
 }
 
-func parseCodexSSE(body interface{ Read([]byte) (int, error) }, defaultModel string, cb StreamCallbacks) (*LLMResponse, error) {
+func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.Provider, defaultModel string, cb StreamCallbacks) (*LLMResponse, error) {
 	sc := bufio.NewScanner(body)
 	bufPtr := getSSEBuf()
 	defer putSSEBuf(bufPtr)
 	sc.Buffer(*bufPtr, 8*1024*1024)
 
 	res := &LLMResponse{
-		Message:     Message{Role: RoleAssistant, Provider: model.ProviderCodex, ModelID: defaultModel},
+		Message:     Message{Role: RoleAssistant, Provider: provider, ModelID: defaultModel},
 		ActualModel: defaultModel,
 		StopReason:  StopEndTurn,
 	}
@@ -353,7 +395,7 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, defaultModel str
 				msg = ev.Message
 			}
 			return nil, &ProviderError{
-				Provider:        model.ProviderCodex,
+				Provider:        provider,
 				StatusCode:      500,
 				Message:         msg,
 				ContextOverflow: IsContextOverflowMessage(msg),

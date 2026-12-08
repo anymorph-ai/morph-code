@@ -204,7 +204,8 @@ public struct MorphCodeWorkspaceView: View {
             .compactMap { $0 }
             .filter { !$0.isEmpty }
         let state = state
-        return MorphOpenFileLocationAction { path, line in
+        let identity = "\(projectId)|\(threadId ?? "")|\(roots.joined(separator: "\n"))"
+        return MorphOpenFileLocationAction(identity: identity) { path, line in
             state.openCodeFileInReader(
                 projectId: projectId,
                 threadId: threadId,
@@ -627,80 +628,132 @@ public struct MorphCodeWorkspaceView: View {
         let findMatches = Set(findMatchIds)
         let activeFindMatch = activeFindMatchId
         let shown = shownMessages
-        // Codex keeps the actions under the latest answer in view while no turn runs.
-        let latestReplyId = activeRun == nil ? shown.last(where: { $0.role == "assistant" })?.id : nil
         let threadId = activeThread?.id
-        let hasMore = threadId.map { state.codeThreadHasMoreByThread[$0] == true } ?? false
+        let hasLiveRun = threadId.map { state.codeLiveRuns[$0] != nil } ?? (activeRun != nil)
+        let hidingMessageId: String? = {
+            if let tid = threadId, let run = state.codeLiveRuns[tid] {
+                return run.pendingPrompt != nil ? run.submittedMessageId : nil
+            }
+            if boundThreadId == nil, let run = state.pendingDraftCodeRun {
+                return run.pendingPrompt != nil ? run.submittedMessageId : nil
+            }
+            return nil
+        }()
+        // Codex keeps the actions under the latest answer in view while no turn runs.
+        let latestReplyId = hasLiveRun ? nil : shown.last(where: { $0.role == "assistant" })?.id
+        let messagesRevision = threadId.map { state.codeMessagesRevisionByThread[$0] ?? 0 } ?? 0
+        let hasMoreFromServer = threadId.map { state.codeThreadHasMoreByThread[$0] == true } ?? false
         let approvalStates = threadId.map { tid in
             (state.codeApprovalsByThread[tid] ?? []).map { "\($0.id):\($0.status)" }
         } ?? []
-        let canEdit = activeRun == nil
+        let canEdit = !hasLiveRun
         let isPlanMode = activeThread?.accessMode == .plan
         let hasPendingPlan = threadId.map { hasPendingPlanApproval(threadId: $0) } ?? false
-        let revertTargets = shown.compactMap(\.revertOf)
-        let modelSwitches = CodeModelSwitch.switches(in: shown, options: state.availableCodeModels)
+        let modelOptions = state.availableCodeModels(forThreadId: threadId)
         let presentation = syncPresentation
-        let hasLiveTail = activeRun != nil
+        let hasLiveTail = hasLiveRun
             || (activeThread != nil && !(state.pendingCodeQuestionsByThread[activeThread!.id] ?? []).isEmpty)
         let hasTopBanner = activeThread.map { $0.isEffectivelyArchived || $0.isSnoozed } ?? false
+        let messageIdsProvider: () -> [String] = {
+            shown.map(\.id)
+        }
         return MorphCodeThreadScrollView(
             threadId: threadId ?? "",
+            isActive: true,
+            messageIdsProvider: messageIdsProvider,
             submitScrollTrigger: submitScrollTrigger,
             activeFindMatch: activeFindMatch,
             olderAnchorRequest: olderAnchorRequest
-        ) {
+        ) { visibleLimit, revealLocalOlder, expandForServerLoad in
             // Use an eager `VStack` rather than `LazyVStack` for the paginated conversation page (<= 80 messages
-            // per fetch). Bottom-anchored `ScrollView` + `LazyVStack` with variable-height Markdown/table replies
-            // and a growing live-turn sibling repeatedly leaves upper rows unmaterialized, clipped, or jumping
-            // when `position.scrollTo(edge: .bottom)` runs on macOS and iOS. Per-row `.equatable()` keeps
-            // unchanged historical rows from re-evaluating while live turns stream.
+            // per fetch), capped initially by `CodeMessageRenderWindow` so cold opens render only the recent tail.
+            // `MorphCodeMessageListView` skips re-diffing the entire historical list in O(1) via `messagesRevision`
+            // while live turns stream.
+            let listKey = MorphCodeMessageListKey(
+                threadId: threadId,
+                messagesRevision: messagesRevision,
+                visibleLimit: visibleLimit,
+                hidingMessageId: hidingMessageId,
+                hasLiveRun: hasLiveRun,
+                hasMoreFromServer: hasMoreFromServer,
+                isLoadingOlder: state.isLoadingOlderCodeMessages,
+                isPlanMode: isPlanMode,
+                hasPendingPlanApproval: hasPendingPlan,
+                isCompactWidth: isCompactWidth,
+                approvalSignature: approvalStates,
+                editingMessageId: editingMessageId,
+                editingText: editingMessageId == nil ? "" : editingText,
+                editRestoresFiles: editingMessageId == nil ? false : editRestoresFiles,
+                copiedMessageId: copiedMessageId,
+                findQuery: state.isCodeThreadFindPresented ? state.codeThreadFindQuery : "",
+                activeFindMatch: activeFindMatch,
+                expandedApprovalDetailIds: expandedApprovalDetailIds,
+                feedbackApprovalId: feedbackApprovalId,
+                approvalFeedback: feedbackApprovalId == nil ? "" : approvalFeedback,
+                scheduleCount: state.codeSchedules.count,
+                modelCatalogCount: modelOptions.count
+            )
             VStack(alignment: .leading, spacing: 0) {
-                if let thread = activeThread, hasMore {
-                    olderMessagesButton(threadId: thread.id, firstMessageId: shown.first?.id)
-                        .padding(.bottom, shown.isEmpty && !hasLiveTail ? 0 : 22)
-                }
-                ForEach(Array(shown.enumerated()), id: \.element.id) { index, msg in
-                    let previous = index > 0 ? shown[index - 1] : nil
-                    let isEditing = editingMessageId == msg.id
-                    let isMatch = findMatches.contains(msg.id)
-                    let isActiveMatch = msg.id == activeFindMatch
-                    let scheduleTitle = msg.scheduleId.map { id in
-                        state.codeSchedules.first { $0.id == id }?.title ?? "예약 작업"
+                MorphCodeMessageListView(key: listKey) {
+                    let slice = CodeMessageRenderWindow.visibleSlice(from: shown, limit: visibleLimit)
+                    let visibleMessages = Array(slice.visible)
+                    let hiddenLocalCount = slice.hiddenCount
+                    let revertTargets = shown.compactMap(\.revertOf)
+                    let modelSwitches = CodeModelSwitch.switches(in: visibleMessages, options: modelOptions)
+                    if let thread = activeThread, (hiddenLocalCount > 0 || hasMoreFromServer) {
+                        olderMessagesButton(
+                            threadId: thread.id,
+                            firstMessageId: visibleMessages.first?.id,
+                            hiddenLocalCount: hiddenLocalCount,
+                            revealLocalOlder: revealLocalOlder,
+                            expandForServerLoad: expandForServerLoad
+                        )
+                        .padding(.bottom, visibleMessages.isEmpty && !hasLiveTail ? 0 : 22)
                     }
-                    let rowKey = MorphCodeMessageRowKey(
-                        message: msg,
-                        previousCreatedAt: previous?.createdAt,
-                        isLatestReply: msg.id == latestReplyId,
-                        isEditing: isEditing,
-                        editingText: isEditing ? editingText : "",
-                        editRestoresFiles: isEditing ? editRestoresFiles : false,
-                        isCopied: copiedMessageId == msg.id,
-                        isFindMatch: isMatch,
-                        isActiveFindMatch: isActiveMatch,
-                        canEdit: canEdit,
-                        isPlanMode: isPlanMode,
-                        hasPendingPlanApproval: hasPendingPlan,
-                        isCompactWidth: isCompactWidth,
-                        expandedApprovalDetailIds: expandedApprovalDetailIds,
-                        feedbackApprovalId: feedbackApprovalId,
-                        approvalFeedback: feedbackApprovalId == nil ? "" : approvalFeedback,
-                        approvalStates: approvalStates,
-                        revertTargets: revertTargets,
-                        scheduleTitle: scheduleTitle
-                    )
-                    VStack(alignment: .leading, spacing: 22) {
-                        if let change = modelSwitches[msg.id] {
-                            CodeModelSwitchDividerView(change: change)
+                    ForEach(Array(visibleMessages.enumerated()), id: \.element.id) { index, msg in
+                        let previous = index > 0 ? visibleMessages[index - 1] : (hiddenLocalCount > 0 ? shown[hiddenLocalCount - 1] : nil)
+                        let isEditing = editingMessageId == msg.id
+                        let isMatch = findMatches.contains(msg.id)
+                        let isActiveMatch = msg.id == activeFindMatch
+                        let scheduleTitle = msg.scheduleId.map { id in
+                            state.codeSchedules.first { $0.id == id }?.title ?? "예약 작업"
                         }
-                        MorphCodeMessageRowView(key: rowKey) {
-                            messageRow(msg, previous: previous, isLatestReply: msg.id == latestReplyId)
-                                .background(findHighlight(isMatch: isMatch, isActive: isActiveMatch))
+                        let rowKey = MorphCodeMessageRowKey(
+                            message: msg,
+                            previousCreatedAt: previous?.createdAt,
+                            isLatestReply: msg.id == latestReplyId,
+                            isEditing: isEditing,
+                            editingText: isEditing ? editingText : "",
+                            editRestoresFiles: isEditing ? editRestoresFiles : false,
+                            isCopied: copiedMessageId == msg.id,
+                            isFindMatch: isMatch,
+                            isActiveFindMatch: isActiveMatch,
+                            canEdit: canEdit,
+                            isPlanMode: isPlanMode,
+                            hasPendingPlanApproval: hasPendingPlan,
+                            isCompactWidth: isCompactWidth,
+                            expandedApprovalDetailIds: expandedApprovalDetailIds,
+                            feedbackApprovalId: feedbackApprovalId,
+                            approvalFeedback: feedbackApprovalId == nil ? "" : approvalFeedback,
+                            approvalStates: approvalStates,
+                            revertTargets: revertTargets,
+                            scheduleTitle: scheduleTitle
+                        )
+                        VStack(alignment: .leading, spacing: 22) {
+                            if let change = modelSwitches[msg.id] {
+                                CodeModelSwitchDividerView(change: change)
+                            }
+                            MorphCodeMessageRowView(key: rowKey) {
+                                messageRow(msg, previous: previous, isLatestReply: msg.id == latestReplyId)
+                                    .background(findHighlight(isMatch: isMatch, isActive: isActiveMatch))
+                            }
+                            .equatable()
                         }
-                        .equatable()
+                        .padding(.top, index == 0 ? 0 : 22)
+                        .id(msg.id)
                     }
-                    .padding(.top, index == 0 ? 0 : 22)
-                    .id(msg.id)
                 }
+                .equatable()
 
                 // Keep the live-turn container mounted (with zero spacing when idle) so
                 // `.transition(.morphSubmitRise)` animates cleanly when `activeRun?.launchId` appears.
@@ -708,13 +761,13 @@ public struct MorphCodeWorkspaceView: View {
                     if let run = activeRun {
                         if let prompt = run.pendingPrompt {
                             if let model = run.pendingModel, let effort = run.pendingEffort,
-                               let change = CodeModelSwitch.pending(after: shown, model: model, effort: effort, options: state.availableCodeModels) {
+                               let change = CodeModelSwitch.pending(after: shown, model: model, effort: effort, options: modelOptions) {
                                 CodeModelSwitchDividerView(change: change)
                                     .transition(.opacity)
                             }
                             CodeHoverActions {
                                 userPromptCard(prompt, attachedImages: run.pendingImages)
-                            } actions: { _ in
+                            } actions: {
                                 lucideActionButton(.copy, label: "복사") {
                                     copyText(prompt)
                                 }
@@ -847,22 +900,33 @@ public struct MorphCodeWorkspaceView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// Loads the page of messages before the oldest one shown, anchoring the scroll position to the prior top row.
-    private func olderMessagesButton(threadId: String, firstMessageId: String?) -> some View {
+    /// Reveals hidden in-memory messages first, then fetches the next older server page, anchoring scroll to the prior top row.
+    private func olderMessagesButton(
+        threadId: String,
+        firstMessageId: String?,
+        hiddenLocalCount: Int,
+        revealLocalOlder: @escaping (String?) -> Void,
+        expandForServerLoad: @escaping () -> Void
+    ) -> some View {
         HStack {
             Spacer()
             if state.isLoadingOlderCodeMessages {
                 ProgressView().controlSize(.small)
             } else {
                 Button("이전 메시지 더 보기") {
-                    Task {
-                        await state.loadOlderCodeMessages(threadId: threadId)
-                        if let firstMessageId {
-                            olderAnchorRequest = MorphCodeOlderAnchorRequest(
-                                threadId: threadId,
-                                messageId: firstMessageId,
-                                seq: (olderAnchorRequest?.seq ?? 0) + 1
-                            )
+                    if hiddenLocalCount > 0 {
+                        revealLocalOlder(firstMessageId)
+                    } else {
+                        expandForServerLoad()
+                        Task {
+                            await state.loadOlderCodeMessages(threadId: threadId)
+                            if let firstMessageId {
+                                olderAnchorRequest = MorphCodeOlderAnchorRequest(
+                                    threadId: threadId,
+                                    messageId: firstMessageId,
+                                    seq: (olderAnchorRequest?.seq ?? 0) + 1
+                                )
+                            }
                         }
                     }
                 }
@@ -1025,7 +1089,7 @@ public struct MorphCodeWorkspaceView: View {
         let canEdit = activeRun == nil
         return CodeHoverActions {
             userPromptCard(msg.content, imageBlocks: userImages, scheduledBy: scheduledBy)
-        } actions: { _ in
+        } actions: {
             copyButton(msg)
             if canEdit {
                 lucideActionButton(.pencil, label: "수정") {
@@ -1345,8 +1409,8 @@ public struct MorphCodeWorkspaceView: View {
 
         return CodeHoverActions(alignment: .leading, alwaysVisible: isLatest, showsOnTouch: true) {
             turn
-        } actions: { hovered in
-            turnActions(msg, hovered: hovered)
+        } actions: {
+            turnActions(msg)
         }
     }
 
@@ -1409,6 +1473,7 @@ public struct MorphCodeWorkspaceView: View {
                 lightboxImage = MorphLightboxImageItem(title: title, data: data)
             }
         )
+        .equatable()
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -1869,7 +1934,7 @@ public struct MorphCodeWorkspaceView: View {
 
     /// Unified action row under an answer: Lucide copy, fork, revert when files changed, and quiet timestamp.
     @ViewBuilder
-    private func turnActions(_ msg: CodeMessage, hovered: Bool) -> some View {
+    private func turnActions(_ msg: CodeMessage) -> some View {
         if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             copyButton(msg)
         }
@@ -3286,25 +3351,67 @@ private struct MorphCodeOlderAnchorRequest: Equatable {
 }
 
 /// Per-thread conversation scroll container keyed by `threadId`. Giving each opened thread its own `ScrollView`,
-/// `ScrollPosition`, and `MorphConversationScroll` state ensures every thread switch starts with clean bottom-anchored
-/// scroll geometry on macOS and iOS.
+/// `ScrollPosition`, tail render window, and `MorphConversationScroll` state keeps warm threads instant to revisit
+/// while capping cold opens to the recent viewport-filling tail.
 private struct MorphCodeThreadScrollView<Content: View>: View {
     let threadId: String
+    let isActive: Bool
+    var isActiveCheck: (() -> Bool)? = nil
+    let messageIdsProvider: () -> [String]
     let submitScrollTrigger: Int
     let activeFindMatch: String?
     let olderAnchorRequest: MorphCodeOlderAnchorRequest?
-    @ViewBuilder let content: () -> Content
+    @ViewBuilder let content: (_ visibleLimit: Int, _ revealLocalOlder: @escaping (String?) -> Void, _ expandForServerLoad: @escaping () -> Void) -> Content
     @State private var scrollPosition = ScrollPosition(edge: .bottom)
+    @State private var visibleMessageLimit = CodeMessageRenderWindow.defaultInitialLimit
+    @State private var pauseFollowTrigger = 0
+
+    private var currentlyActive: Bool {
+        isActive && (isActiveCheck?() ?? true)
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                content()
+                content(
+                    visibleMessageLimit,
+                    { firstMessageId in
+                        pauseFollowTrigger += 1
+                        let ids = messageIdsProvider()
+                        let next = CodeMessageRenderWindow.nextLimit(
+                            currentLimit: visibleMessageLimit,
+                            totalCount: ids.count
+                        )
+                        var tx = Transaction()
+                        tx.disablesAnimations = true
+                        withTransaction(tx) {
+                            visibleMessageLimit = next
+                        }
+                        if let firstMessageId {
+                            Task { @MainActor in
+                                await Task.yield()
+                                var anchorTx = Transaction()
+                                anchorTx.disablesAnimations = true
+                                withTransaction(anchorTx) {
+                                    proxy.scrollTo(firstMessageId, anchor: .top)
+                                }
+                            }
+                        }
+                    },
+                    {
+                        pauseFollowTrigger += 1
+                        let ids = messageIdsProvider()
+                        visibleMessageLimit = max(visibleMessageLimit, ids.count) + 80
+                    }
+                )
             }
             .morphConversationScroll(
                 $scrollPosition,
                 conversationID: threadId,
-                animatedScrollTrigger: submitScrollTrigger
+                animatedScrollTrigger: submitScrollTrigger,
+                pauseFollowTrigger: pauseFollowTrigger,
+                isActive: isActive,
+                isActiveCheck: isActiveCheck
             )
             #if os(iOS)
             // Any drag on the conversation puts the keyboard away. Following the finger (`.interactively`) only starts
@@ -3312,13 +3419,33 @@ private struct MorphCodeThreadScrollView<Content: View>: View {
             .scrollDismissesKeyboard(.immediately)
             #endif
             .onChange(of: activeFindMatch) { _, matchId in
-                guard let matchId else { return }
-                withAnimation(AnymorphMotion.base) {
-                    proxy.scrollTo(matchId, anchor: .center)
+                guard currentlyActive, let matchId else { return }
+                pauseFollowTrigger += 1
+                let ids = messageIdsProvider()
+                if let idx = ids.firstIndex(of: matchId) {
+                    let needed = CodeMessageRenderWindow.limitToInclude(
+                        index: idx,
+                        totalCount: ids.count,
+                        currentLimit: visibleMessageLimit
+                    )
+                    if needed > visibleMessageLimit {
+                        var tx = Transaction()
+                        tx.disablesAnimations = true
+                        withTransaction(tx) {
+                            visibleMessageLimit = needed
+                        }
+                    }
+                }
+                Task { @MainActor in
+                    await Task.yield()
+                    withAnimation(AnymorphMotion.base) {
+                        proxy.scrollTo(matchId, anchor: .center)
+                    }
                 }
             }
             .onChange(of: olderAnchorRequest) { _, request in
-                guard let request, request.threadId == threadId else { return }
+                guard currentlyActive, let request, request.threadId == threadId else { return }
+                pauseFollowTrigger += 1
                 proxy.scrollTo(request.messageId, anchor: .top)
             }
         }
@@ -3347,6 +3474,49 @@ private extension View {
         transaction(value: threadId) { transaction in
             transaction.animation = nil
             transaction.disablesAnimations = true
+        }
+    }
+}
+
+/// Lightweight O(1)-comparable key for a thread's historical message list. Intentionally excludes `isActive`
+/// and streaming token entries so warm thread switches and live deltas skip message-list diffing completely.
+private struct MorphCodeMessageListKey: Equatable {
+    let threadId: String?
+    let messagesRevision: Int
+    let visibleLimit: Int
+    let hidingMessageId: String?
+    let hasLiveRun: Bool
+    let hasMoreFromServer: Bool
+    let isLoadingOlder: Bool
+    let isPlanMode: Bool
+    let hasPendingPlanApproval: Bool
+    let isCompactWidth: Bool
+    let approvalSignature: [String]
+    let editingMessageId: String?
+    let editingText: String
+    let editRestoresFiles: Bool
+    let copiedMessageId: String?
+    let findQuery: String
+    let activeFindMatch: String?
+    let expandedApprovalDetailIds: Set<String>
+    let feedbackApprovalId: String?
+    let approvalFeedback: String
+    let scheduleCount: Int
+    let modelCatalogCount: Int
+}
+
+/// Equatable boundary around a thread's historical message list.
+private struct MorphCodeMessageListView<Content: View>: View, Equatable {
+    let key: MorphCodeMessageListKey
+    @ViewBuilder let content: () -> Content
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.key == rhs.key
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content()
         }
     }
 }

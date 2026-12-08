@@ -277,8 +277,15 @@ loop:
 		}
 	}
 
-	stdoutStr := headTailTruncate(stdoutBuf.String(), maxBashHeadBytes, maxBashTailBytes)
-	stderrStr := headTailTruncate(stderrBuf.String(), maxBashHeadBytes/2, maxBashTailBytes/2)
+	rawStdout := stdoutBuf.String()
+	rawStderr := stderrBuf.String()
+	stdoutStr := headTailTruncate(rawStdout, maxBashHeadBytes, maxBashTailBytes)
+	stderrStr := headTailTruncate(rawStderr, maxBashHeadBytes/2, maxBashTailBytes/2)
+
+	var spilledLogPath string
+	if stdoutStr != rawStdout || stderrStr != rawStderr {
+		spilledLogPath = spillBashOutputToTempFile(command, rawStdout, rawStderr)
+	}
 
 	var combined strings.Builder
 	if stdoutStr != "" {
@@ -293,6 +300,9 @@ loop:
 		if !strings.HasSuffix(stderrStr, "\n") {
 			combined.WriteString("\n")
 		}
+	}
+	if spilledLogPath != "" {
+		fmt.Fprintf(&combined, "[full output saved to %s; use read or grep to inspect truncated sections]\n", spilledLogPath)
 	}
 	if timedOut {
 		fmt.Fprintf(&combined, "[command timed out after %ds]\n", int(timeout.Seconds()))
@@ -390,6 +400,39 @@ func headTailTruncate(s string, headMax, tailMax int) string {
 	}
 	omitted := len(s) - headMax - tailMax
 	return s[:headMax] + fmt.Sprintf("\n... [%d bytes truncated] ...\n", omitted) + s[len(s)-tailMax:]
+}
+
+func spillBashOutputToTempFile(command, stdout, stderr string) string {
+	f, err := os.CreateTemp("", "morph-bash-*.log")
+	if err != nil {
+		return ""
+	}
+	path := f.Name()
+	var b strings.Builder
+	b.WriteString("$ ")
+	b.WriteString(command)
+	b.WriteString("\n")
+	if stdout != "" {
+		b.WriteString("\n=== STDOUT ===\n")
+		b.WriteString(stdout)
+		if !strings.HasSuffix(stdout, "\n") {
+			b.WriteString("\n")
+		}
+	}
+	if stderr != "" {
+		b.WriteString("\n=== STDERR ===\n")
+		b.WriteString(stderr)
+		if !strings.HasSuffix(stderr, "\n") {
+			b.WriteString("\n")
+		}
+	}
+	_, wErr := f.WriteString(b.String())
+	cErr := f.Close()
+	if wErr != nil || cErr != nil {
+		_ = os.Remove(path)
+		return ""
+	}
+	return path
 }
 
 type syncedBuffer struct {

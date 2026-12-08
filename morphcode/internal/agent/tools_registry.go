@@ -69,6 +69,7 @@ type ToolEnv struct {
 	AccessMode        model.AccessMode
 	RestrictedNetwork bool
 	BgJobs            *BackgroundProcessManager
+	FileTracker       *FileReadTracker
 	ScheduleOps       ScheduleOps
 	BuildCommandEnv   func(base []string) []string
 	ApplyIsolation    func(cmd *exec.Cmd) error

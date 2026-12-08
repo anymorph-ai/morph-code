@@ -2,6 +2,7 @@ package harness
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
@@ -21,13 +22,37 @@ const (
 // follows the command.
 // TurnTimeline is not safe for concurrent use; the caller serializes Apply with its broadcasts.
 type TurnTimeline struct {
-	entries  []model.TurnBlock
-	index    map[string]int
-	segments int
+	entries     []model.TurnBlock
+	index       map[string]int
+	segments    int
+	seededCount int
 }
 
 func NewTurnTimeline() *TurnTimeline {
 	return &TurnTimeline{index: make(map[string]int)}
+}
+
+// Seed pre-populates the timeline with work recorded before a daemon restart so the resumed turn continues
+// the same work log seamlessly. Any open text/thinking segments are closed and segment IDs advance past
+// seeded seg-N IDs so new deltas never collide.
+func (t *TurnTimeline) Seed(blocks []model.TurnBlock) {
+	if len(blocks) == 0 {
+		return
+	}
+	for _, b := range blocks {
+		if b.Kind == model.BlockText || b.Kind == model.BlockThinking {
+			if b.Status == "running" || b.Status == "" {
+				b.Status = "ok"
+			}
+		}
+		if strings.HasPrefix(b.ID, "seg-") {
+			if n, err := strconv.Atoi(strings.TrimPrefix(b.ID, "seg-")); err == nil && n > t.segments {
+				t.segments = n
+			}
+		}
+		t.upsert(b)
+	}
+	t.seededCount = len(t.entries)
 }
 
 // Apply records ev and names the segment a text or reasoning delta extends in ev.Block, so clients can
@@ -35,9 +60,24 @@ func NewTurnTimeline() *TurnTimeline {
 func (t *TurnTimeline) Apply(ev *model.StreamEvent) bool {
 	switch ev.Type {
 	case "turn_reset":
-		t.entries = nil
-		t.index = make(map[string]int)
-		t.segments = 0
+		if t.seededCount > 0 && t.seededCount <= len(t.entries) {
+			t.entries = append([]model.TurnBlock(nil), t.entries[:t.seededCount]...)
+			t.index = make(map[string]int, len(t.entries))
+			maxSeg := 0
+			for i, b := range t.entries {
+				t.index[b.ID] = i
+				if strings.HasPrefix(b.ID, "seg-") {
+					if n, err := strconv.Atoi(strings.TrimPrefix(b.ID, "seg-")); err == nil && n > maxSeg {
+						maxSeg = n
+					}
+				}
+			}
+			t.segments = maxSeg
+		} else {
+			t.entries = nil
+			t.index = make(map[string]int)
+			t.segments = 0
+		}
 		return false
 	case "delta", "thinking":
 		if ev.Delta == "" {
@@ -95,7 +135,7 @@ func (t *TurnTimeline) Snapshot() []model.TurnBlock {
 func (t *TurnTimeline) Finish(responseText string) (string, []model.TurnBlock) {
 	answer := strings.TrimSpace(responseText)
 	answerPos := -1
-	for i := len(t.entries) - 1; i >= 0; i-- {
+	for i := len(t.entries) - 1; i >= t.seededCount; i-- {
 		if t.entries[i].Kind == model.BlockText && strings.TrimSpace(t.entries[i].Content) != "" {
 			answerPos = i
 			answer = strings.TrimSpace(t.entries[i].Content)

@@ -102,6 +102,10 @@ type liveTurn struct {
 	closing bool
 	// pausing is set when the daemon stops the turn to restart. The thread stays running for the next daemon.
 	pausing bool
+	// priorCheckpointID and priorFileChanges carry workspace changes recorded before a daemon restart so the
+	// resumed turn's final reply preserves them.
+	priorCheckpointID string
+	priorFileChanges  []model.GitFileChange
 
 	// Set before done closes, for a request that waits for the turn.
 	reply  model.Message
@@ -484,12 +488,19 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"minAppVersion":   MinAppVersion,
 		"protocolVersion": ProtocolVersion,
 		"capabilities":    daemonCapabilities(),
+		"activeTurns":     s.activeTurnCount(),
 		"uptimeSec":       int64(time.Since(s.startedAt).Seconds()),
 		"allocMB":         float64(mem.Alloc) / (1024 * 1024),
 		"goroutines":      runtime.NumGoroutine(),
 		"cliAvailable":    harness.DetectNativeCLIAvailability(),
 		"providerKeys":    s.providers.BuiltinKeyStatus(),
 	})
+}
+
+func (s *Server) activeTurnCount() int {
+	s.turnMu.Lock()
+	defer s.turnMu.Unlock()
+	return len(s.turns)
 }
 
 func (s *Server) handleGetState(w http.ResponseWriter, r *http.Request) {
@@ -671,8 +682,29 @@ func (s *Server) subscribe(threadID string) (chan model.StreamEvent, *model.Stre
 	}
 	s.subs[threadID][ch] = struct{}{}
 	s.subMu.Unlock()
-	// A thread reserved for a revert, or for a turn whose request is not stored yet, has nothing to show.
+	// A thread reserved for a revert, or for a turn whose request is not stored yet, has nothing to show,
+	// unless it is waiting to resume after a graceful restart and already holds paused work blocks.
 	if lt == nil || lt.finished || lt.req.ThreadID == "" {
+		if th, err := s.store.GetThread(threadID); err == nil && th.Status == model.ThreadRunning && th.PausedTurn != nil {
+			started := th.PausedTurn.StartedAt
+			if started == "" {
+				started = time.Now().UTC().Format(time.RFC3339)
+			}
+			blocks := make([]model.TurnBlock, len(th.PausedTurn.Blocks))
+			copy(blocks, th.PausedTurn.Blocks)
+			return ch, &model.StreamEvent{
+				Type:     "snapshot",
+				ThreadID: threadID,
+				Message: &model.Message{
+					ID:        "live-" + threadID,
+					ThreadID:  threadID,
+					Role:      "assistant",
+					Blocks:    blocks,
+					CreatedAt: started,
+				},
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+			}
+		}
 		return ch, nil
 	}
 	snapshot := &model.StreamEvent{
@@ -729,6 +761,18 @@ func (s *Server) broadcast(ev model.StreamEvent) {
 			close(ch)
 		}
 	}
+}
+
+// closeSubscribers closes every open SSE stream for threadID without sending a terminal done/error event,
+// so connected apps keep their live run open and reconnect once the restarted daemon is back up.
+func (s *Server) closeSubscribers(threadID string) {
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	for ch := range s.subs[threadID] {
+		delete(s.subs[threadID], ch)
+		close(ch)
+	}
+	delete(s.subs, threadID)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

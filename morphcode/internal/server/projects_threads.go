@@ -876,6 +876,10 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 		}
 		checkpointID, fileChanges = s.recordTurnFilesWithTimeout(th.ID, before, req.WorkspacePath, timeout)
 	}
+	if checkpointID == "" && lt.priorCheckpointID != "" {
+		checkpointID = lt.priorCheckpointID
+	}
+	fileChanges = mergeTurnFileChanges(lt.priorFileChanges, fileChanges)
 	if len(undelivered) > 0 {
 		// Input the agent never got, because the turn was stopped first, waits at the front of the queue.
 		items := make([]model.QueuedPrompt, 0, len(undelivered))
@@ -934,6 +938,7 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 		lt.thread, _ = s.store.UpdateThread(th.ID, func(t *model.Thread) {
 			t.Status = model.ThreadIdle
 			t.ResumeCount = 0
+			t.PausedTurn = nil
 			t.Provider = provider
 			t.LastActiveProvider = provider
 			t.RoutedAccountID = routedID
@@ -1028,12 +1033,22 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 			}
 		}
 	case paused:
-		// The thread stays running, so the app keeps following it and the next daemon resumes the turn.
-		reply.Content = pausedNote
-		reply.Blocks = steps
-		lt.reply, _ = s.store.AppendMessage(reply)
-		lt.thread, _ = s.store.GetThread(th.ID)
-		s.finishTurn(lt, th.ID, model.StreamEvent{Type: "done", ThreadID: th.ID, MessageID: lt.reply.ID, Message: &lt.reply, Thread: &lt.thread, Timestamp: now})
+		// Keep the thread running and persist the work log on the thread itself instead of posting an
+		// interruption message. The next daemon seeds its timeline from PausedTurn and resumes seamlessly.
+		pausedState := &model.PausedTurnState{
+			Blocks:       steps,
+			StartedAt:    lt.startedAt.UTC().Format(time.RFC3339),
+			CheckpointID: checkpointID,
+			FileChanges:  fileChanges,
+		}
+		if updated, err := s.store.MarkThread(th.ID, func(t *model.Thread) {
+			t.PausedTurn = pausedState
+		}); err == nil {
+			lt.thread = updated
+		} else {
+			lt.thread, _ = s.store.GetThread(th.ID)
+		}
+		s.finishPausedTurn(lt, th.ID)
 	case stopped:
 		reply.Content = "Turn stopped."
 		reply.Blocks = steps
@@ -1041,6 +1056,7 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 		lt.thread, _ = s.store.UpdateThread(th.ID, func(t *model.Thread) {
 			t.Status = model.ThreadIdle
 			t.ResumeCount = 0
+			t.PausedTurn = nil
 		})
 		s.finishTurn(lt, th.ID, model.StreamEvent{Type: "done", ThreadID: th.ID, MessageID: lt.reply.ID, Message: &lt.reply, Thread: &lt.thread, Timestamp: now})
 	default:
@@ -1055,6 +1071,7 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 		lt.thread, _ = s.store.UpdateThread(th.ID, func(t *model.Thread) {
 			t.Status = model.ThreadError
 			t.ResumeCount = 0
+			t.PausedTurn = nil
 			t.UnreadCount++
 		})
 		s.finishTurn(lt, th.ID, model.StreamEvent{Type: "error", ThreadID: th.ID, MessageID: lt.reply.ID, Message: &lt.reply, Thread: &lt.thread, Error: errText, Timestamp: now})
@@ -1101,6 +1118,44 @@ func (s *Server) finishTurn(lt *liveTurn, threadID string, ev model.StreamEvent)
 	lt.finished = true
 	s.broadcast(ev)
 	lt.mu.Unlock()
+}
+
+// finishPausedTurn releases a turn paused for a daemon restart and closes open SSE streams without sending a
+// terminal done event, so connected clients keep their live run open and reconnect cleanly after restart.
+func (s *Server) finishPausedTurn(lt *liveTurn, threadID string) {
+	s.turnMu.Lock()
+	if s.turns[threadID] == lt {
+		delete(s.turns, threadID)
+	}
+	s.turnMu.Unlock()
+	lt.mu.Lock()
+	lt.finished = true
+	s.closeSubscribers(threadID)
+	lt.mu.Unlock()
+}
+
+func mergeTurnFileChanges(prior, current []model.GitFileChange) []model.GitFileChange {
+	if len(prior) == 0 {
+		return current
+	}
+	if len(current) == 0 {
+		return append([]model.GitFileChange(nil), prior...)
+	}
+	merged := make([]model.GitFileChange, 0, len(prior)+len(current))
+	index := make(map[string]int, len(prior)+len(current))
+	for _, fc := range prior {
+		index[fc.Path] = len(merged)
+		merged = append(merged, fc)
+	}
+	for _, fc := range current {
+		if pos, ok := index[fc.Path]; ok {
+			merged[pos] = fc
+		} else {
+			index[fc.Path] = len(merged)
+			merged = append(merged, fc)
+		}
+	}
+	return merged
 }
 
 func (s *Server) handleExecCommand(w http.ResponseWriter, r *http.Request) {

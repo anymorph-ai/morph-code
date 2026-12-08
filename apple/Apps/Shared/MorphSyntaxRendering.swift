@@ -101,11 +101,19 @@ public enum MorphSyntaxPalette {
 }
 
 /// Environment hook allowing Markdown links and tool rows to open `path:line` inside Morph's code reader.
-public struct MorphOpenFileLocationAction: Sendable {
+/// Conforms to `Equatable` via a stable `identity` so SwiftUI skips invalidating every `MorphMarkdownText` in
+/// kept-alive conversation panes when a closure wrapper is recreated with the same target project/worktree.
+public struct MorphOpenFileLocationAction: Sendable, Equatable {
+    public let identity: String
     public let handler: @MainActor @Sendable (_ path: String, _ line: Int?) -> Void
 
-    public init(_ handler: @escaping @MainActor @Sendable (_ path: String, _ line: Int?) -> Void) {
+    public init(identity: String = "default", _ handler: @escaping @MainActor @Sendable (_ path: String, _ line: Int?) -> Void) {
+        self.identity = identity
         self.handler = handler
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity == rhs.identity
     }
 
     @MainActor

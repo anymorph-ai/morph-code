@@ -78,7 +78,7 @@ func BenchmarkParseAnthropicSSE(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, err := parseAnthropicSSE(bytes.NewReader(payload), "claude-sonnet-5-5", StreamCallbacks{})
+		_, err := parseAnthropicSSE(bytes.NewReader(payload), model.ProviderClaude, "claude-sonnet-5-5", StreamCallbacks{})
 		if err != nil {
 			b.Fatal(err)
 		}

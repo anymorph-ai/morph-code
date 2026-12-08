@@ -67,6 +67,10 @@ public final class MorphAppState {
     @ObservationIgnored var codeMessageLoadSeq: [String: Int] = [:]
     @ObservationIgnored var codeMessageAppliedSeq: [String: Int] = [:]
     @ObservationIgnored var codeMessageLoadTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var localBridgePrefetchTask: Task<Void, Never>?
+    @ObservationIgnored var sqliteMessagePrewarmTask: Task<Void, Never>?
+    @ObservationIgnored var prewarmedCodeMessagesByThread: [String: [CodeMessage]] = [:]
+    @ObservationIgnored var codeSyncedThreadUpdatedAt: [String: String] = [:]
     public internal(set) var codeLoadingMessageThreadIds: Set<String> = []
     public internal(set) var codeSyncedMessageThreadIds: Set<String> = []
     public internal(set) var codeMessageLoadErrorByThread: [String: String] = [:]
@@ -79,7 +83,39 @@ public final class MorphAppState {
     @ObservationIgnored var didUserSelectCodeThread = false
     public internal(set) var codeNewThread: CodeNewThreadDraft?
     @ObservationIgnored var isCreatingDraftedThread = false
-    public var codeMessagesByThread: [String: [CodeMessage]] = [:]
+    private static func messageArraysShareBuffer(_ lhs: [CodeMessage], _ rhs: [CodeMessage]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        if lhs.isEmpty { return true }
+        let lhsPtr = lhs.withUnsafeBufferPointer(\.baseAddress)
+        let rhsPtr = rhs.withUnsafeBufferPointer(\.baseAddress)
+        return lhsPtr != nil && lhsPtr == rhsPtr
+    }
+
+    /// Monotonically increasing revision per thread bumped whenever `codeMessagesByThread[threadId]` changes,
+    /// enabling `Equatable` conversation lists to skip megabyte-scale `[CodeMessage]` comparisons in O(1).
+    public private(set) var codeMessagesRevisionByThread: [String: Int] = [:]
+
+    public var codeMessagesByThread: [String: [CodeMessage]] = [:] {
+        didSet(oldValue) {
+            var bumped: [String] = []
+            for (tid, newMsgs) in codeMessagesByThread {
+                if let oldMsgs = oldValue[tid], Self.messageArraysShareBuffer(oldMsgs, newMsgs) {
+                    continue
+                }
+                bumped.append(tid)
+            }
+            for (tid, oldMsgs) in oldValue where codeMessagesByThread[tid] == nil && !oldMsgs.isEmpty {
+                bumped.append(tid)
+            }
+            if !bumped.isEmpty {
+                var next = codeMessagesRevisionByThread
+                for tid in bumped {
+                    next[tid, default: 0] &+= 1
+                }
+                codeMessagesRevisionByThread = next
+            }
+        }
+    }
     public var codeComposerText = ""
     public var codeComposerAttachments: [CodeImageAttachment] = []
     public var codeDraftsByKey: [String: CodeComposerDraft] = [:]
@@ -374,6 +410,7 @@ public final class MorphAppState {
            let msgs = try? openedStore.cachedCodeMessages(threadId: firstId),
            !msgs.isEmpty {
             self.codeMessagesByThread[firstId] = msgs
+            self.codeMessagesRevisionByThread[firstId] = 1
         }
         if let persistedDrafts = try? openedStore.loadAllCodeDrafts() {
             for (key, text) in persistedDrafts where !text.isEmpty {

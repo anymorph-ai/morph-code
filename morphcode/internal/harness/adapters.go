@@ -1022,7 +1022,7 @@ func (c *CodexAppServerAdapter) startWorker(req TurnRequest, codexHome string) (
 		context.Background(),
 		req.MemberID,
 		false,
-		c.BinaryPath,
+		resolveOfficialCLI(c.BinaryPath),
 		args,
 		req.WorkspacePath,
 		env,
@@ -2637,6 +2637,20 @@ func DetectNativeCLIAvailability() map[string]bool {
 	}
 }
 
+func resolveOfficialCLI(binaryPath string) string {
+	trimmed := strings.TrimSpace(binaryPath)
+	if trimmed == "" {
+		return trimmed
+	}
+	if strings.ContainsRune(trimmed, os.PathSeparator) || strings.ContainsRune(trimmed, '/') {
+		return trimmed
+	}
+	if resolved := findOfficialCLI(trimmed); resolved != "" {
+		return resolved
+	}
+	return trimmed
+}
+
 func findOfficialCLI(name string) string {
 	if p, err := exec.LookPath(name); err == nil && p != "" {
 		return p
@@ -3066,5 +3080,6 @@ func isRateLimitError(err error) bool {
 	return strings.Contains(lower, "429") ||
 		strings.Contains(lower, "rate limit") ||
 		strings.Contains(lower, "quota") ||
-		strings.Contains(lower, "overloaded")
+		strings.Contains(lower, "overloaded") ||
+		strings.Contains(lower, "resource_exhausted")
 }

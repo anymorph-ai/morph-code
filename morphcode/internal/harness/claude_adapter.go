@@ -326,7 +326,7 @@ func (c *ClaudeCLIAdapter) runOnce(ctx context.Context, req TurnRequest, emit Em
 		args = append(args, "--mcp-config", configPath)
 	}
 
-	cmd := exec.CommandContext(ctx, c.BinaryPath, args...)
+	cmd := exec.CommandContext(ctx, resolveOfficialCLI(c.BinaryPath), args...)
 	cmd.WaitDelay = 300 * time.Millisecond
 	if req.WorkspacePath != "" {
 		cmd.Dir = req.WorkspacePath

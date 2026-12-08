@@ -150,42 +150,89 @@ struct CodeHoverActions<Content: View, Actions: View>: View {
     /// Keeps the actions in view without the pointer, as Codex does under the latest answer.
     var alwaysVisible = false
     var showsOnTouch = false
-    @ViewBuilder let content: Content
-    /// The actions, told whether the pointer is over the content so a part such as the time can wait for it.
-    @ViewBuilder let actions: (_ hovered: Bool) -> Actions
+    let content: Content
+    let actions: Actions
+
+    init(
+        alignment: HorizontalAlignment = .trailing,
+        alwaysVisible: Bool = false,
+        showsOnTouch: Bool = false,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder actions: () -> Actions
+    ) {
+        self.alignment = alignment
+        self.alwaysVisible = alwaysVisible
+        self.showsOnTouch = showsOnTouch
+        self.content = content()
+        self.actions = actions()
+    }
+
+    var body: some View {
+        #if os(macOS)
+        if alwaysVisible {
+            VStack(alignment: alignment, spacing: 4) {
+                content
+                HStack(spacing: 2) {
+                    actions
+                }
+            }
+        } else {
+            CodeHoverRevealContainer(alignment: alignment, content: content, actions: actions)
+        }
+        #else
+        VStack(alignment: alignment, spacing: 4) {
+            content
+            if showsOnTouch {
+                HStack(spacing: 2) {
+                    actions
+                }
+            }
+        }
+        #endif
+    }
+}
+
+#if os(macOS)
+/// Isolates `@State hovered` for non-alwaysVisible turns so pointer movement only fades the action strip without
+/// re-invoking the parent's row builder closures.
+private struct CodeHoverRevealContainer<Content: View, Actions: View>: View {
+    let alignment: HorizontalAlignment
+    let content: Content
+    let actions: Actions
     @State private var hovered = false
 
     var body: some View {
         VStack(alignment: alignment, spacing: 4) {
             content
-            #if os(macOS)
             HStack(spacing: 2) {
-                actions(hovered)
+                actions
             }
-            .opacity(alwaysVisible || hovered ? 1 : 0)
-            .allowsHitTesting(alwaysVisible || hovered)
+            .opacity(hovered ? 1 : 0)
+            .allowsHitTesting(hovered)
             .animation(AnymorphMotion.fast, value: hovered)
-            #else
-            if showsOnTouch {
-                HStack(spacing: 2) {
-                    actions(false)
-                }
-            }
-            #endif
         }
         .contentShape(Rectangle())
-        .onHover { hovered = $0 }
+        .onHover { isInside in
+            if hovered != isInside {
+                hovered = isInside
+            }
+        }
     }
 }
+#endif
 
 /// Codex-style completed work header above an answer:
 /// - Simple replies (no tools/approvals/questions): quiet muted "Worked for 7s" with no raw thinking dump.
 /// - Coding turns with real actions: "Worked for 14s · Read 3 files · Ran 1 command >" opening a single clean rail.
-struct CodeWorkedRow: View {
+struct CodeWorkedRow: View, Equatable {
     let seconds: Int?
     let items: [CodeWorkItem]
     @State private var expanded = false
     @State private var hovered = false
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.seconds == rhs.seconds && lhs.items == rhs.items
+    }
 
     /// Real work entries (tools, approvals, Q&A, intermediate notes) excluding raw thinking dumps.
     private var visibleItems: [CodeWorkItem] {
@@ -195,18 +242,17 @@ struct CodeWorkedRow: View {
         }
     }
 
-    private var allSteps: [CodeTurnBlock] {
+    private static func collectSteps(from visibleItems: [CodeWorkItem]) -> [CodeTurnBlock] {
         visibleItems.flatMap { item -> [CodeTurnBlock] in
             if case .steps(let s) = item { return s }
             return []
         }
     }
 
-    private var summaryTitle: String {
+    private static func summaryTitle(seconds: Int?, allSteps: [CodeTurnBlock]) -> String {
         if let seconds, seconds > 0 {
             return "Worked for \(CodeTurnSummary.durationLabel(seconds: seconds))"
         }
-        let allSteps = self.allSteps
         if !allSteps.isEmpty {
             return CodeTurnSummary.groupedSummary(allSteps)
         }
@@ -214,21 +260,24 @@ struct CodeWorkedRow: View {
     }
 
     var body: some View {
-        if visibleItems.isEmpty {
+        let visible = visibleItems
+        if visible.isEmpty {
             if let seconds, seconds > 0 {
                 Text("Worked for \(CodeTurnSummary.durationLabel(seconds: seconds))")
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary, tabular: true)
             }
         } else {
+            let steps = Self.collectSteps(from: visible)
+            let title = Self.summaryTitle(seconds: seconds, allSteps: steps)
             VStack(alignment: .leading, spacing: 8) {
                 Button {
                     withAnimation(AnymorphMotion.base) { expanded.toggle() }
                 } label: {
                     HStack(spacing: 6) {
-                        Text(summaryTitle)
+                        Text(title)
                             .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary, tabular: true)
                             .lineLimit(1)
-                        CodeProviderMarks(providers: CodeTurnSummary.providers(allSteps))
+                        CodeProviderMarks(providers: CodeTurnSummary.providers(steps))
                         CodeDisclosureChevron(expanded: expanded)
                     }
                     .padding(.horizontal, 6)
@@ -241,11 +290,15 @@ struct CodeWorkedRow: View {
                 }
                 .buttonStyle(.morphPlain)
                 .padding(.horizontal, -6)
-                .onHover { hovered = $0 }
+                .onHover { isInside in
+                    if hovered != isInside {
+                        hovered = isInside
+                    }
+                }
 
                 if expanded {
                     CodeScrollableRail(verticalPadding: 2, railInset: 6) {
-                        CodeWorkLogView(items: visibleItems, flattenSteps: false)
+                        CodeWorkLogView(items: visible, flattenSteps: false)
                     }
                     .transition(.opacity)
                 }
@@ -1822,11 +1875,46 @@ private struct CodeNoteText: View, Equatable {
 
     var body: some View {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        MorphMarkdownText(
-            isStreaming ? MorphStreamingMarkdown.stabilize(trimmed) : trimmed,
-            scale: .reading,
-            preserveLineBreaks: false
-        )
+        Group {
+            if isStreaming {
+                let parts = MorphStreamingMarkdown.splitStablePrefix(trimmed)
+                if parts.stable.isEmpty {
+                    MorphMarkdownText(
+                        MorphStreamingMarkdown.stabilize(parts.liveTail),
+                        scale: .reading,
+                        preserveLineBreaks: false,
+                        cacheParse: false
+                    )
+                } else {
+                    VStack(alignment: .leading, spacing: 13) {
+                        MorphMarkdownText(
+                            parts.stable,
+                            scale: .reading,
+                            preserveLineBreaks: false,
+                            cacheParse: true
+                        )
+                        .equatable()
+                        let stabilizedTail = MorphStreamingMarkdown.stabilize(parts.liveTail)
+                        if !stabilizedTail.isEmpty {
+                            MorphMarkdownText(
+                                stabilizedTail,
+                                scale: .reading,
+                                preserveLineBreaks: false,
+                                cacheParse: false
+                            )
+                        }
+                    }
+                }
+            } else {
+                MorphMarkdownText(
+                    trimmed,
+                    scale: .reading,
+                    preserveLineBreaks: false,
+                    cacheParse: true
+                )
+                .equatable()
+            }
+        }
         .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(Self.noteOpacity)
     }

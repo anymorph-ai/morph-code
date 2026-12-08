@@ -208,3 +208,38 @@ func TestCodexReasoningSummaryPartAddedSeparatesHeadings(t *testing.T) {
 		t.Fatalf("expected separated reasoning parts %q, got %q", want, snap[0].Content)
 	}
 }
+
+func TestTurnTimelineSeedMergesAcrossRestartAndSurvivesTurnReset(t *testing.T) {
+	tl := NewTurnTimeline()
+	tl.Seed([]model.TurnBlock{
+		{ID: "seg-1", Kind: model.BlockText, Content: "Checking files before restart.", Status: "running"},
+		{ID: "blk-1", Kind: model.BlockToolCall, ToolName: "Read", Title: "Read app.go", Status: "ok"},
+	})
+
+	// A non-streaming resumed turn must not pick the pre-restart note as its final answer.
+	answer, steps := tl.Finish("Finished after restart.")
+	if answer != "Finished after restart." {
+		t.Fatalf("expected post-restart responseText as answer, got %q", answer)
+	}
+	if len(steps) != 2 || steps[0].Content != "Checking files before restart." || steps[0].Status != "ok" {
+		t.Fatalf("expected seeded work preserved in steps, got %+v", steps)
+	}
+
+	// New deltas must get fresh segment IDs and survive a turn_reset without losing seeded blocks.
+	sent := applyAll(t, tl,
+		model.StreamEvent{Type: "delta", Delta: "Attempt 1 partial."},
+		model.StreamEvent{Type: "turn_reset"},
+		model.StreamEvent{Type: "tool_call", Block: &model.TurnBlock{ID: "blk-2", Kind: model.BlockToolCall, ToolName: "Edit", Title: "Edit app.go", Status: "ok"}},
+		model.StreamEvent{Type: "delta", Delta: "All done now."},
+	)
+	if len(sent) < 3 || sent[0].Block == nil || sent[0].Block.ID == "seg-1" {
+		t.Fatalf("expected new text delta after seed to allocate a fresh segment id, got %+v", sent)
+	}
+	answer, steps = tl.Finish("")
+	if answer != "All done now." {
+		t.Fatalf("expected post-reset streamed answer, got %q", answer)
+	}
+	if len(steps) != 3 || steps[0].ID != "seg-1" || steps[1].ID != "blk-1" || steps[2].ID != "blk-2" {
+		t.Fatalf("expected seeded blocks plus post-reset step, got %+v", steps)
+	}
+}

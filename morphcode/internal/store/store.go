@@ -719,8 +719,13 @@ func (s *Store) failInterruptedLocked(ids ...string) error {
 	now := nowISO()
 	for _, id := range ids {
 		updated := *s.state.Threads[id]
+		var pausedBlocks []model.TurnBlock
+		if updated.PausedTurn != nil && len(updated.PausedTurn.Blocks) > 0 {
+			pausedBlocks = append([]model.TurnBlock(nil), updated.PausedTurn.Blocks...)
+		}
 		updated.Status = model.ThreadError
 		updated.ResumeCount = 0
+		updated.PausedTurn = nil
 		updated.UnreadCount++
 		updated.UpdatedAt = now
 		msg := model.Message{
@@ -728,6 +733,7 @@ func (s *Store) failInterruptedLocked(ids ...string) error {
 			ThreadID:  id,
 			Role:      "assistant",
 			Content:   interruptedNote,
+			Blocks:    pausedBlocks,
 			CreatedAt: now,
 		}
 		existing := s.loadThreadMessagesLocked(id)

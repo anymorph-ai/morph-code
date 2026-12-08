@@ -216,7 +216,7 @@ public struct MorphCodeSidebarView: View {
         let pinnedSection = CodeThread.pinnedSectionIds(in: state.listedCodeThreads)
         let pinned = pinnedThreads(pinnedSection, hiding: runIds, snippets: snippets, now: now)
         let archivedSearchMatches = matchingArchivedCount(snippets: snippets)
-        return List {
+        let listContent = Group {
             if !pinned.isEmpty {
                 sectionCaption("Pinned")
                     .sidebarListRow(top: 6)
@@ -277,12 +277,24 @@ public struct MorphCodeSidebarView: View {
                 .sidebarListRow(top: 8)
             }
         }
+        #if os(macOS)
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                listContent
+            }
+            .padding(.bottom, 16)
+        }
+        .scrollIndicators(.never)
+        .animation(AnymorphMotion.base, value: state.listedCodeThreads.map(\.id))
+        .animation(AnymorphMotion.fast, value: projects.map(\.id))
+        #else
+        return List {
+            listContent
+        }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.never)
-        #if os(iOS)
         .scrollDismissesKeyboard(.immediately)
-        #endif
         .contentMargins(.bottom, 16, for: .scrollContent)
         .environment(\.defaultMinListRowHeight, 0)
         .animation(AnymorphMotion.base, value: state.listedCodeThreads.map(\.id))
@@ -290,6 +302,7 @@ public struct MorphCodeSidebarView: View {
         .refreshable {
             await state.refreshCodeState()
         }
+        #endif
     }
 
     private var calmGroupDivider: some View {
@@ -360,7 +373,7 @@ public struct MorphCodeSidebarView: View {
         let schedules = state.codeSchedules
         let active = schedules.filter(\.enabled)
         let paused = schedules.filter { !$0.enabled }
-        return List {
+        let listContent = Group {
             MorphSidebarRow("새 작업", action: { state.editCodeSchedule() }) {
                 Image(systemName: "plus")
                     .font(.system(size: 12, weight: .medium))
@@ -387,17 +400,28 @@ public struct MorphCodeSidebarView: View {
                 }
             }
         }
+        #if os(macOS)
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                listContent
+            }
+            .padding(.bottom, 16)
+        }
+        .scrollIndicators(.never)
+        #else
+        return List {
+            listContent
+        }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.never)
-        #if os(iOS)
         .scrollDismissesKeyboard(.immediately)
-        #endif
         .contentMargins(.bottom, 16, for: .scrollContent)
         .environment(\.defaultMinListRowHeight, 0)
         .refreshable {
             await state.refreshCodeState()
         }
+        #endif
     }
 
     /// A task by its name, with when it runs next and how often, or its full rule once turned off. Shows the
@@ -617,6 +641,7 @@ public struct MorphCodeSidebarView: View {
                 Label("프로젝트 삭제", systemImage: "trash")
             }
         }
+        #if os(iOS)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button {
                 projectPendingDelete = project
@@ -625,6 +650,7 @@ public struct MorphCodeSidebarView: View {
             }
             .tint(AnymorphColor.swipeSecondary)
         }
+        #endif
     }
 
     @ViewBuilder
@@ -670,7 +696,7 @@ public struct MorphCodeSidebarView: View {
         let unread = thread.unreadCount > 0
         let target = state.codeTarget(of: thread)
         let detailParts = [
-            CodeModelOption.displayName(for: thread.model, dynamic: state.availableCodeModels),
+            CodeModelOption.displayName(for: thread.model, dynamic: state.availableCodeModels(forThreadId: thread.id)),
             thread.branch,
             state.codeTargetLabel(target),
             MorphPalette.listTimeLabel(thread.updatedAt),
@@ -696,7 +722,7 @@ public struct MorphCodeSidebarView: View {
             // Prepare selection & hydrate cached messages synchronously before onOpen() to eliminate blank flashes.
             state.prepareSelectCodeThread(thread)
             onOpen()
-            Task { await state.selectCodeThread(thread) }
+            Task { await state.selectCodeThread(thread, alreadyPrepared: true) }
         }
         .padding(.leading, CGFloat(entry.depth) * 14)
         .contextMenu {
@@ -773,6 +799,7 @@ public struct MorphCodeSidebarView: View {
                 Label("삭제", systemImage: "trash")
             }
         }
+        #if os(iOS)
         // Mail's swipes: a full swipe to the left archives, and delete asks first. A swipe to the right marks it read.
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button {
@@ -802,6 +829,7 @@ public struct MorphCodeSidebarView: View {
             }
             .tint(AnymorphColor.swipePrimary)
         }
+        #endif
     }
 
     private func archive(_ thread: CodeThread) {
@@ -960,11 +988,17 @@ private struct CodeThreadRow: View {
             allowsQuickArchive: false
         )
         #endif
+        #if os(macOS)
+        let rowExternalHover: Bool? = isHovered
+        #else
+        let rowExternalHover: Bool? = nil
+        #endif
         MorphSidebarRow(
             thread.title,
             subtitle: subtitle,
             meta: nil,
             isSelected: isSelected,
+            externalHover: rowExternalHover,
             action: action,
             leading: {
                 if isNested {
@@ -1005,7 +1039,11 @@ private struct CodeThreadRow: View {
         .accessibilityValue(status ?? "")
         .help(([status].compactMap { $0 } + detailParts).joined(separator: " · "))
         #if os(macOS)
-        .onHover { isHovered = $0 }
+        .onHover { isInside in
+            if isHovered != isInside {
+                isHovered = isInside
+            }
+        }
         #endif
     }
 
@@ -1080,17 +1118,17 @@ private struct CodeThreadRow: View {
 }
 
 private extension View {
-    /// A row of the sidebar's list as the sidebar draws it: its own insets, no separator and no system background. A
-    /// Mac list pads each row 8 points on both sides by itself, so the insets there leave those points out.
+    /// A row of the sidebar's list as the sidebar draws it: its own insets, no separator and no system background.
+    /// On macOS the sidebar uses `ScrollView + LazyVStack` directly (avoiding `NSTableView` cell-hosting overhead);
+    /// on iOS it keeps `List` for native swipe actions and pull-to-refresh.
     func sidebarListRow(leading: CGFloat = 8, top: CGFloat = 1) -> some View {
         #if os(macOS)
-        let listPadding: CGFloat = 8
+        return padding(EdgeInsets(top: top, leading: leading, bottom: 1, trailing: 8))
         #else
-        let listPadding: CGFloat = 0
-        #endif
-        return listRowInsets(EdgeInsets(top: top, leading: leading - listPadding, bottom: 1, trailing: 8 - listPadding))
+        return listRowInsets(EdgeInsets(top: top, leading: leading, bottom: 1, trailing: 8))
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
+        #endif
     }
 }
 
