@@ -1,6 +1,6 @@
 module github.com/anymorph-ai/morph-code/morphcode
 
-go 1.25.0
+go 1.27.4
 
 require modernc.org/sqlite v1.46.1
 
