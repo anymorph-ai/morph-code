@@ -40,6 +40,7 @@ type ContentBlock struct {
 	Thinking          string `json:"thinking,omitempty"`
 	ThinkingSignature string `json:"thinkingSignature,omitempty"`
 	EncryptedContent  string `json:"encryptedContent,omitempty"`
+	Redacted          bool   `json:"redacted,omitempty"`
 
 	// Tool call (BlockToolCall)
 	ID               string          `json:"id,omitempty"`
@@ -113,6 +114,7 @@ const (
 	StopEndTurn   StopReason = "stop"
 	StopToolUse   StopReason = "tool_use"
 	StopMaxTokens StopReason = "length"
+	StopPauseTurn StopReason = "pause_turn"
 	StopError     StopReason = "error"
 )
 
@@ -151,12 +153,13 @@ type LLMRequest struct {
 
 // LLMResponse is the finalized assistant message + usage from one LLM step.
 type LLMResponse struct {
-	Message     Message
-	Usage       Usage
-	StopReason  StopReason
-	ActualModel string
-	RateLimited bool
-	ResponseID  string
+	Message            Message
+	Usage              Usage
+	StopReason         StopReason
+	ActualModel        string
+	RateLimited        bool
+	ResponseID         string
+	TruncatedToolCalls []string
 }
 
 // ProviderError represents a structured HTTP error from an upstream provider.

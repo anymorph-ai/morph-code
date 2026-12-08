@@ -256,8 +256,14 @@ func parseOpenAICompatSSE(body interface{ Read([]byte) (int, error) }, provider 
 	}
 	calls := make(map[int]*accCall, 4)
 
+	var sawTerminal bool
 	for sc.Scan() {
-		dataBytes, ok := extractSSEDataBytes(sc.Bytes())
+		lineBytes := sc.Bytes()
+		if isSSEDoneLine(lineBytes) {
+			sawTerminal = true
+			continue
+		}
+		dataBytes, ok := extractSSEDataBytes(lineBytes)
 		if !ok {
 			continue
 		}
@@ -345,6 +351,9 @@ func parseOpenAICompatSSE(body interface{ Read([]byte) (int, error) }, provider 
 					ac.args.WriteString(tc.Function.Arguments)
 				}
 			}
+			if ch.FinishReason != "" {
+				sawTerminal = true
+			}
 			if ch.FinishReason == "length" {
 				res.StopReason = StopMaxTokens
 			} else if ch.FinishReason == "tool_calls" {
@@ -354,6 +363,14 @@ func parseOpenAICompatSSE(body interface{ Read([]byte) (int, error) }, provider 
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("read deepseek stream: %w", err)
+	}
+	if !sawTerminal {
+		return nil, &ProviderError{
+			Provider:   provider,
+			StatusCode: 502,
+			Message:    "openai-compat stream terminated before completion",
+			Retryable:  true,
+		}
 	}
 
 	if thinkBuf.Len() > 0 {
@@ -368,13 +385,15 @@ func parseOpenAICompatSSE(body interface{ Read([]byte) (int, error) }, provider 
 			Text: textBuf.String(),
 		})
 	}
+	hitMaxTokens := res.StopReason == StopMaxTokens
+	hasToolCalls := false
 	if len(calls) > 0 {
 		idxs := make([]int, 0, len(calls))
 		for idx := range calls {
 			idxs = append(idxs, idx)
 		}
 		sort.Ints(idxs)
-		for _, idx := range idxs {
+		for i, idx := range idxs {
 			ac := calls[idx]
 			if ac.name == "" {
 				continue
@@ -384,6 +403,11 @@ func parseOpenAICompatSSE(body interface{ Read([]byte) (int, error) }, provider 
 				cid = fmt.Sprintf("ds_call_%d", idx)
 			}
 			argsStr := strings.TrimSpace(ac.args.String())
+			invalidJSON := argsStr != "" && !json.Valid([]byte(argsStr))
+			if invalidJSON || (hitMaxTokens && i == len(idxs)-1) {
+				res.TruncatedToolCalls = append(res.TruncatedToolCalls, ac.name)
+				continue
+			}
 			if argsStr == "" {
 				argsStr = "{}"
 			}
@@ -394,10 +418,22 @@ func parseOpenAICompatSSE(body interface{ Read([]byte) (int, error) }, provider 
 				Arguments: json.RawMessage(argsStr),
 			}
 			res.Message.Content = append(res.Message.Content, tc)
+			hasToolCalls = true
 			if cb.OnToolCall != nil {
 				cb.OnToolCall(tc)
 			}
 		}
+	}
+	if hitMaxTokens {
+		res.StopReason = StopMaxTokens
+	} else if len(res.TruncatedToolCalls) > 0 && !hasToolCalls {
+		return nil, &ProviderError{
+			Provider:   provider,
+			StatusCode: 502,
+			Message:    fmt.Sprintf("openai-compat stream returned incomplete tool call (%s)", strings.Join(res.TruncatedToolCalls, ", ")),
+			Retryable:  true,
+		}
+	} else if hasToolCalls {
 		res.StopReason = StopToolUse
 	}
 	return res, nil

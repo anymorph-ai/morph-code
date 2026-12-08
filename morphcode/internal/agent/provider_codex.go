@@ -374,6 +374,7 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 	callsByItem := make(map[string]*pendingCall, 4)
 	var callOrder []string
 
+	var sawTerminal bool
 	for sc.Scan() {
 		dataBytes, ok := extractSSEDataBytes(sc.Bytes())
 		if !ok {
@@ -488,6 +489,7 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 			}
 
 		case "response.completed", "response.done", "response.incomplete":
+			sawTerminal = true
 			if ev.Type == "response.incomplete" {
 				res.StopReason = StopMaxTokens
 			}
@@ -518,6 +520,14 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("read codex stream: %w", err)
 	}
+	if !sawTerminal {
+		return nil, &ProviderError{
+			Provider:   provider,
+			StatusCode: 502,
+			Message:    "codex stream terminated before completion",
+			Retryable:  true,
+		}
+	}
 
 	if thinkingBuf.Len() > 0 || encryptedReasoning != "" {
 		res.Message.Content = append(res.Message.Content, ContentBlock{
@@ -532,6 +542,7 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 			Text: textBuf.String(),
 		})
 	}
+	hitMaxTokens := res.StopReason == StopMaxTokens
 	hasToolCalls := false
 	for _, itemID := range callOrder {
 		pc := callsByItem[itemID]
@@ -543,6 +554,11 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 			cid = pc.itemID
 		}
 		argsStr := strings.TrimSpace(pc.args.String())
+		invalidJSON := argsStr != "" && !json.Valid([]byte(argsStr))
+		if invalidJSON || (hitMaxTokens && !pc.done) {
+			res.TruncatedToolCalls = append(res.TruncatedToolCalls, pc.name)
+			continue
+		}
 		if argsStr == "" {
 			argsStr = "{}"
 		}
@@ -558,7 +574,16 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 			cb.OnToolCall(tc)
 		}
 	}
-	if hasToolCalls {
+	if hitMaxTokens {
+		res.StopReason = StopMaxTokens
+	} else if len(res.TruncatedToolCalls) > 0 && !hasToolCalls {
+		return nil, &ProviderError{
+			Provider:   provider,
+			StatusCode: 502,
+			Message:    fmt.Sprintf("codex stream returned incomplete tool call (%s)", strings.Join(res.TruncatedToolCalls, ", ")),
+			Retryable:  true,
+		}
+	} else if hasToolCalls {
 		res.StopReason = StopToolUse
 	}
 	return res, nil

@@ -16,9 +16,11 @@ const (
 	defaultMaxLoopSteps       = 80
 	maxParallelReadOnlyTools  = 6
 	defaultAutoCompactPct     = 80
-	maxTransientStepRetries   = 2
-	maxTokenContinueLimit     = 2
-	compactionCooldownSteps   = 6
+	maxTransientStepRetries      = 2
+	maxTokenContinueLimit        = 2
+	maxThinkingOnlyContinueLimit = 1
+	maxPauseTurnContinueLimit    = 3
+	compactionCooldownSteps      = 6
 	doomLoopWarnThreshold     = 3
 	doomLoopAbortThreshold    = 6
 )
@@ -175,14 +177,26 @@ func RunLoop(
 	currentAccessMode := cfg.AccessMode
 	lastCompactionStep := -compactionCooldownSteps
 	maxTokenContinuations := 0
+	thinkingOnlyContinuations := 0
+	thinkingOnlyRollbackIdx := -1
+	pauseTurnContinuations := 0
 	var lastCallSig string
 	repeatCallCount := 0
 	var lastFailSig string
 	repeatFailCount := 0
 	var continuationBuf strings.Builder
 
+	rollbackThinkingOnly := func() {
+		if thinkingOnlyRollbackIdx >= 0 && thinkingOnlyRollbackIdx <= len(sess.Messages) {
+			sess.Messages = sess.Messages[:thinkingOnlyRollbackIdx]
+			thinkingOnlyRollbackIdx = -1
+			_ = cfg.SessionStore.Save(sess)
+		}
+	}
+
 	for step := 0; step < maxSteps; step++ {
 		if ctx.Err() != nil {
+			rollbackThinkingOnly()
 			return result, ctx.Err()
 		}
 
@@ -294,6 +308,7 @@ func RunLoop(
 				if pErr.Retryable && !emittedAny && attempt < maxTransientStepRetries {
 					select {
 					case <-ctx.Done():
+						rollbackThinkingOnly()
 						return result, ctx.Err()
 					case <-time.After(time.Duration(attempt+1) * 1500 * time.Millisecond):
 						continue
@@ -303,9 +318,11 @@ func RunLoop(
 			break
 		}
 		if stepErr != nil {
+			rollbackThinkingOnly()
 			return result, stepErr
 		}
 		if resp == nil {
+			rollbackThinkingOnly()
 			return result, errors.New("provider returned empty response")
 		}
 		if resp.ActualModel != "" {
@@ -331,49 +348,122 @@ func RunLoop(
 			cb.OnTextEnd()
 		}
 
+		preAppendIdx := len(sess.Messages)
+		stepText := strings.TrimSpace(resp.Message.TextContent())
+		toolCalls := resp.Message.ToolCalls()
+		hadTruncatedTools := len(resp.TruncatedToolCalls) > 0
+
 		sess.Messages = append(sess.Messages, resp.Message)
-		if txt := strings.TrimSpace(resp.Message.TextContent()); txt != "" {
+		if stepText != "" {
 			if continuationBuf.Len() > 0 {
 				continuationBuf.WriteString("\n")
-				continuationBuf.WriteString(txt)
+				continuationBuf.WriteString(stepText)
 				result.ResponseText = continuationBuf.String()
 			} else {
-				result.ResponseText = txt
+				result.ResponseText = stepText
 			}
+		}
+		if stepText != "" || len(toolCalls) > 0 {
+			thinkingOnlyContinuations = 0
+			thinkingOnlyRollbackIdx = -1
 		}
 		_ = cfg.SessionStore.Save(sess)
 
-		toolCalls := resp.Message.ToolCalls()
 		if len(toolCalls) == 0 {
 			// Check if live user steering arrived while the model was answering.
 			if steered := steer.Drain(); len(steered) > 0 {
 				continuationBuf.Reset()
 				maxTokenContinuations = 0
+				thinkingOnlyContinuations = 0
+				thinkingOnlyRollbackIdx = -1
+				pauseTurnContinuations = 0
 				sess.Messages = append(sess.Messages, buildSteerMessage(steered))
 				_ = cfg.SessionStore.Save(sess)
 				continue
 			}
-			// Auto-continue seamlessly if the provider cut off a text response at max_tokens.
-			if resp.StopReason == StopMaxTokens && maxTokenContinuations < maxTokenContinueLimit {
-				maxTokenContinuations++
-				if continuationBuf.Len() == 0 && result.ResponseText != "" {
-					continuationBuf.WriteString(result.ResponseText)
+			// Continue when the provider pauses a long-running server-side turn.
+			if resp.StopReason == StopPauseTurn {
+				if pauseTurnContinuations < maxPauseTurnContinueLimit {
+					pauseTurnContinuations++
+					if continuationBuf.Len() == 0 && stepText != "" {
+						continuationBuf.WriteString(stepText)
+					}
+					sess.Messages = append(sess.Messages, Message{
+						Role:    RoleUser,
+						Content: []ContentBlock{{Type: BlockText, Text: "[Continue.]"}},
+					})
+					_ = cfg.SessionStore.Save(sess)
+					continue
 				}
-				sess.Messages = append(sess.Messages, Message{
-					Role: RoleUser,
-					Content: []ContentBlock{{
-						Type: BlockText,
-						Text: "[Continue seamlessly from where your previous response was cut off at the output token limit. Do not repeat already-written text.]",
-					}},
-				})
-				_ = cfg.SessionStore.Save(sess)
-				continue
+				rollbackThinkingOnly()
+				return result, fmt.Errorf("agent loop stopped: provider paused turn %d times without completing", pauseTurnContinuations)
+			}
+			// Classify max_tokens cutoffs instead of silently returning nil after retries run out.
+			if resp.StopReason == StopMaxTokens {
+				switch {
+				case hadTruncatedTools:
+					if maxTokenContinuations < maxTokenContinueLimit {
+						maxTokenContinuations++
+						if continuationBuf.Len() == 0 && stepText != "" {
+							continuationBuf.WriteString(stepText)
+						}
+						sess.Messages = append(sess.Messages, Message{
+							Role: RoleUser,
+							Content: []ContentBlock{{
+								Type: BlockText,
+								Text: fmt.Sprintf("[Your previous tool call (%s) was cut off at the output token limit before its arguments completed and was NOT executed. Keep reasoning concise and re-issue the tool call with smaller arguments or split large edits into smaller steps.]", strings.Join(resp.TruncatedToolCalls, ", ")),
+							}},
+						})
+						_ = cfg.SessionStore.Save(sess)
+						continue
+					}
+					rollbackThinkingOnly()
+					return result, fmt.Errorf("response truncated: tool call (%s) exceeded the output token limit after %d continuation attempt(s)", strings.Join(resp.TruncatedToolCalls, ", "), maxTokenContinuations)
+
+				case stepText == "":
+					if thinkingOnlyRollbackIdx < 0 {
+						thinkingOnlyRollbackIdx = preAppendIdx
+					}
+					if thinkingOnlyContinuations < maxThinkingOnlyContinueLimit {
+						thinkingOnlyContinuations++
+						sess.Messages = append(sess.Messages, Message{
+							Role: RoleUser,
+							Content: []ContentBlock{{
+								Type: BlockText,
+								Text: "[Your previous response hit the output token limit during thinking before producing any text or tool call. Do not repeat lengthy reasoning; proceed directly with the next concise tool call or answer.]",
+							}},
+						})
+						_ = cfg.SessionStore.Save(sess)
+						continue
+					}
+					rollbackThinkingOnly()
+					return result, fmt.Errorf("response truncated: reached output token limit (%d output tokens) during thinking before producing any text or tool call; lower reasoning effort or break the task into smaller steps", resp.Usage.OutputTokens)
+
+				default:
+					if maxTokenContinuations < maxTokenContinueLimit {
+						maxTokenContinuations++
+						if continuationBuf.Len() == 0 {
+							continuationBuf.WriteString(stepText)
+						}
+						sess.Messages = append(sess.Messages, Message{
+							Role: RoleUser,
+							Content: []ContentBlock{{
+								Type: BlockText,
+								Text: "[Continue seamlessly from where your previous response was cut off at the output token limit. Do not repeat already-written text.]",
+							}},
+						})
+						_ = cfg.SessionStore.Save(sess)
+						continue
+					}
+					return result, fmt.Errorf("response truncated: reached output token limit after %d continuation attempts", maxTokenContinuations)
+				}
 			}
 			return result, nil
 		}
 
 		continuationBuf.Reset()
 		maxTokenContinuations = 0
+		pauseTurnContinuations = 0
 
 		// Execute tool calls: contiguous read-only runs execute in parallel; mutating/interactive calls run sequentially.
 		toolResults, planCleared, approvedPlan, targetMode := executeToolBatch(ctx, cfg, currentAccessMode, toolCalls, steer, cb)
@@ -381,6 +471,15 @@ func RunLoop(
 
 		for _, tr := range toolResults {
 			sess.Messages = append(sess.Messages, tr)
+		}
+		if hadTruncatedTools {
+			sess.Messages = append(sess.Messages, Message{
+				Role: RoleUser,
+				Content: []ContentBlock{{
+					Type: BlockText,
+					Text: fmt.Sprintf("[Harness note] Your trailing tool call (%s) was truncated at the output token limit before completing and was skipped. Continue using the completed tool results above, and re-issue that call in smaller steps if still needed.", strings.Join(resp.TruncatedToolCalls, ", ")),
+				}},
+			})
 		}
 		_ = cfg.SessionStore.Save(sess)
 
@@ -441,6 +540,7 @@ func RunLoop(
 		}
 	}
 
+	rollbackThinkingOnly()
 	return result, fmt.Errorf("agent loop reached maximum step limit (%d)", maxSteps)
 }
 

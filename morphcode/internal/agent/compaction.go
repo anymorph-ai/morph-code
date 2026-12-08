@@ -162,6 +162,8 @@ func CompactMessages(ctx context.Context, streamFn StreamFunc, baseReq LLMReques
 		compReq.DynamicContext = ""
 		compReq.Tools = nil
 		compReq.ToolChoice = ""
+		compReq.ReasoningEffort = ""
+		compReq.BaseReasoningEffort = ""
 		compReq.MaxTokens = 2048
 		compReq.Messages = []Message{{
 			Role: RoleUser,
