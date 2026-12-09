@@ -1906,11 +1906,14 @@ private struct CodeNoteText: View, Equatable {
                     }
                 }
             } else {
+                // A finished note selects across its paragraphs and list items like the answer; a streaming one
+                // keeps the SwiftUI blocks that redraw only its live tail.
                 MorphMarkdownText(
                     trimmed,
                     scale: .reading,
                     preserveLineBreaks: false,
-                    cacheParse: true
+                    cacheParse: true,
+                    selectableText: true
                 )
                 .equatable()
             }

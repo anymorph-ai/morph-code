@@ -2283,10 +2283,17 @@ public struct MorphMarkdownText: View, Equatable {
     public var defaultColor: Color
     public var imageLoader: ((String) async -> Data?)?
     public var onTapImage: ((String, Data) -> Void)?
+    /// Draws runs of prose (paragraphs, headings, lists, quotes, rules) as one AppKit text view each on the Mac so a
+    /// drag selects across paragraphs and list items. Code blocks, tables and images stay SwiftUI and end a selection.
+    public var selectableText: Bool
     private let hasImageLoader: Bool
     private let hasOnTapImage: Bool
     /// Opens `path:line` references in Morph's reader when the conversation provides it.
     @Environment(\.morphOpenFileLocation) private var openFileLocation
+    #if os(macOS)
+    /// Sizes the selectable text on the same pixel grid SwiftUI sizes `Text` on.
+    @Environment(\.displayScale) private var displayScale
+    #endif
 
     public nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.markdown == rhs.markdown
@@ -2295,6 +2302,7 @@ public struct MorphMarkdownText: View, Equatable {
             && lhs.preserveLineBreaks == rhs.preserveLineBreaks
             && lhs.cacheParse == rhs.cacheParse
             && lhs.defaultColor == rhs.defaultColor
+            && lhs.selectableText == rhs.selectableText
             && lhs.hasImageLoader == rhs.hasImageLoader
             && lhs.hasOnTapImage == rhs.hasOnTapImage
     }
@@ -2307,7 +2315,8 @@ public struct MorphMarkdownText: View, Equatable {
         cacheParse: Bool = true,
         defaultColor: Color = AnymorphColor.fgReading,
         imageLoader: ((String) async -> Data?)? = nil,
-        onTapImage: ((String, Data) -> Void)? = nil
+        onTapImage: ((String, Data) -> Void)? = nil,
+        selectableText: Bool = false
     ) {
         self.markdown = markdown
         self.scale = scale
@@ -2317,11 +2326,12 @@ public struct MorphMarkdownText: View, Equatable {
         self.defaultColor = defaultColor
         self.imageLoader = imageLoader
         self.onTapImage = onTapImage
+        self.selectableText = selectableText
         self.hasImageLoader = imageLoader != nil
         self.hasOnTapImage = onTapImage != nil
     }
 
-    struct InlineImage: Equatable, Sendable {
+    struct InlineImage: Hashable, Sendable {
         let alt: String
         let source: String
     }
@@ -2330,7 +2340,7 @@ public struct MorphMarkdownText: View, Equatable {
     private static let singleImageMaxHeight: CGFloat = 360
     private static let groupedImageMaxHeight: CGFloat = 280
 
-    enum Block: Identifiable, Sendable {
+    enum Block: Identifiable, Hashable, Sendable {
         case heading(id: Int, level: Int, text: String)
         case bullet(id: Int, depth: Int, text: String)
         case task(id: Int, depth: Int, checked: Bool, text: String)
@@ -2873,7 +2883,7 @@ public struct MorphMarkdownText: View, Equatable {
         return result
     }
 
-    private nonisolated static func containsInlineMarkdownSyntax(_ raw: String) -> Bool {
+    nonisolated static func containsInlineMarkdownSyntax(_ raw: String) -> Bool {
         for byte in raw.utf8 {
             switch byte {
             case 96, 42, 95, 126, 91, 60, 92: // ` * _ ~ [ < \
@@ -3033,7 +3043,7 @@ public struct MorphMarkdownText: View, Equatable {
         }
     }
 
-    private nonisolated static func headingScale(for level: Int, baseScale: AnymorphTypeScale) -> AnymorphTypeScale {
+    nonisolated static func headingScale(for level: Int, baseScale: AnymorphTypeScale) -> AnymorphTypeScale {
         switch level {
         case 1: return .headline
         case 2: return .subhead
@@ -3054,96 +3064,145 @@ public struct MorphMarkdownText: View, Equatable {
             cache: cacheParse
         )
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
-                let prevKind = index > 0 ? blocks[index - 1].layoutKind : nil
-                let topGap = CGFloat(MorphMarkdownLayout.topSpacing(previous: prevKind, current: block.layoutKind))
-                Group {
-                    switch block {
-                    case .heading(_, let level, let text):
-                        let color = level >= 6 ? AnymorphColor.fgSecondary : AnymorphColor.fgPrimary
-                        inlineText(text, scale: headingScale(for: level), weight: .strong, color: color)
-                            .fixedSize(horizontal: false, vertical: true)
-                    case .bullet(_, let depth, let text):
-                        let marker = depth == 0 ? "•" : (depth == 1 ? "◦" : "–")
-                        let markerColor = depth == 0 ? AnymorphColor.fgSecondary : AnymorphColor.fgTertiary
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(marker)
-                                .anymorphText(scale, color: markerColor)
-                                .frame(minWidth: 10, alignment: .center)
-                            inlineText(text, color: defaultColor)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.leading, CGFloat(4 + min(depth, 4) * 18))
-                    case .task(_, let depth, let checked, let text):
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Image(systemName: checked ? "checkmark.square.fill" : "square")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(checked ? AnymorphColor.fgPrimary : AnymorphColor.fgSecondary)
-                            inlineText(text, color: checked ? AnymorphColor.fgSecondary : defaultColor)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.leading, CGFloat(4 + min(depth, 4) * 18))
-                    case .numbered(_, let depth, let marker, let text):
-                        HStack(alignment: .firstTextBaseline, spacing: 7) {
-                            Text(marker)
-                                .anymorphText(scale, color: AnymorphColor.fgSecondary, tabular: true)
-                                .frame(minWidth: 18, alignment: .trailing)
-                            inlineText(text, color: defaultColor)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.leading, CGFloat(2 + min(depth, 4) * 18))
-                    case .quote(_, let text):
-                        MorphMarkdownText(
-                            text,
-                            scale: scale,
-                            preserveLineBreaks: preserveLineBreaks,
-                            cacheParse: cacheParse,
-                            defaultColor: AnymorphColor.fgSecondary,
-                            imageLoader: imageLoader,
-                            onTapImage: onTapImage
-                        )
-                        .equatable()
-                        .padding(.leading, 12)
-                        .overlay(alignment: .leading) {
-                            Rectangle().fill(AnymorphColor.strokeBase).frame(width: 2)
-                        }
-                    case .code(_, let language, let text):
-                        MorphMarkdownCodeBlock(language: language, text: text, cacheHighlight: cacheParse)
-                    case .images(_, let items):
-                        MorphFlowLayout(spacing: 8, lineSpacing: 10) {
-                            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                                MorphInlineImageView(
-                                    source: item.source,
-                                    alt: item.alt,
-                                    maxHeight: items.count > 1 ? Self.groupedImageMaxHeight : Self.singleImageMaxHeight,
-                                    loader: imageLoader,
-                                    onTap: onTapImage
-                                )
-                            }
-                        }
-                    case .rule:
-                        AnymorphDivider().padding(.vertical, 2)
-                    case .paragraph(_, let text):
-                        let isLead = MorphMarkdownLayout.isStandaloneEmphasisParagraph(text)
-                        inlineText(text, color: isLead ? AnymorphColor.fgPrimary : defaultColor)
-                            .fixedSize(horizontal: false, vertical: true)
-                    case .table(_, let headers, let rows):
-                        MorphMarkdownTableView(
-                            headers: headers,
-                            rows: rows,
-                            hasImages: (headers + rows.joined()).contains(where: Self.cellHasImage),
-                            cell: { text, isHeader in
-                                tableCell(text, isHeader: isHeader)
-                            }
-                        )
-                    }
-                }
-                .padding(.top, topGap)
+            #if os(macOS)
+            if selectableText && MorphSelectableMarkdown.isEnabled {
+                selectableBlocks(blocks)
+            } else {
+                separateBlocks(blocks)
             }
+            #else
+            separateBlocks(blocks)
+            #endif
         }
         .tint(AnymorphColor.fgLink)
         .textSelection(.enabled)
         .modifier(MorphFileAwareOpenURLModifier(openFileLocation: openFileLocation))
+    }
+
+    /// Every block as its own SwiftUI view, so a selection never leaves the block it starts in.
+    @ViewBuilder
+    private func separateBlocks(_ blocks: [Block]) -> some View {
+        ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+            let prevKind = index > 0 ? blocks[index - 1].layoutKind : nil
+            let topGap = CGFloat(MorphMarkdownLayout.topSpacing(previous: prevKind, current: block.layoutKind))
+            blockView(block)
+                .padding(.top, topGap)
+        }
+    }
+
+    #if os(macOS)
+    /// Runs of prose as one selectable AppKit text view each; code blocks, tables and images between them as before.
+    @ViewBuilder
+    private func selectableBlocks(_ blocks: [Block]) -> some View {
+        let segments = Self.selectableSegments(blocks, preserveLineBreaks: preserveLineBreaks)
+        let linkFiles = openFileLocation != nil
+        ForEach(segments) { segment in
+            Group {
+                switch segment.content {
+                case .text(let textBlocks):
+                    MorphSelectableMarkdownTextView(
+                        content: MorphSelectableMarkdownContent.make(
+                            blocks: textBlocks,
+                            scale: scale,
+                            defaultColor: defaultColor,
+                            preserveLineBreaks: preserveLineBreaks,
+                            linkFiles: linkFiles,
+                            displayScale: displayScale,
+                            cache: cacheParse
+                        ),
+                        openFileLocation: openFileLocation
+                    )
+                case .block(let block):
+                    blockView(block)
+                }
+            }
+            .padding(.top, segment.topGap)
+        }
+    }
+    #endif
+
+    @ViewBuilder
+    private func blockView(_ block: Block) -> some View {
+        switch block {
+        case .heading(_, let level, let text):
+            let color = level >= 6 ? AnymorphColor.fgSecondary : AnymorphColor.fgPrimary
+            inlineText(text, scale: headingScale(for: level), weight: .strong, color: color)
+                .fixedSize(horizontal: false, vertical: true)
+        case .bullet(_, let depth, let text):
+            let marker = depth == 0 ? "•" : (depth == 1 ? "◦" : "–")
+            let markerColor = depth == 0 ? AnymorphColor.fgSecondary : AnymorphColor.fgTertiary
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(marker)
+                    .anymorphText(scale, color: markerColor)
+                    .frame(minWidth: 10, alignment: .center)
+                inlineText(text, color: defaultColor)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.leading, CGFloat(4 + min(depth, 4) * 18))
+        case .task(_, let depth, let checked, let text):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(checked ? AnymorphColor.fgPrimary : AnymorphColor.fgSecondary)
+                inlineText(text, color: checked ? AnymorphColor.fgSecondary : defaultColor)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.leading, CGFloat(4 + min(depth, 4) * 18))
+        case .numbered(_, let depth, let marker, let text):
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(marker)
+                    .anymorphText(scale, color: AnymorphColor.fgSecondary, tabular: true)
+                    .frame(minWidth: 18, alignment: .trailing)
+                inlineText(text, color: defaultColor)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.leading, CGFloat(2 + min(depth, 4) * 18))
+        case .quote(_, let text):
+            MorphMarkdownText(
+                text,
+                scale: scale,
+                preserveLineBreaks: preserveLineBreaks,
+                cacheParse: cacheParse,
+                defaultColor: AnymorphColor.fgSecondary,
+                imageLoader: imageLoader,
+                onTapImage: onTapImage,
+                selectableText: selectableText
+            )
+            .equatable()
+            .padding(.leading, 12)
+            .overlay(alignment: .leading) {
+                Rectangle().fill(AnymorphColor.strokeBase).frame(width: 2)
+            }
+        case .code(_, let language, let text):
+            MorphMarkdownCodeBlock(language: language, text: text, cacheHighlight: cacheParse)
+        case .images(_, let items):
+            MorphFlowLayout(spacing: 8, lineSpacing: 10) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    MorphInlineImageView(
+                        source: item.source,
+                        alt: item.alt,
+                        maxHeight: items.count > 1 ? Self.groupedImageMaxHeight : Self.singleImageMaxHeight,
+                        loader: imageLoader,
+                        onTap: onTapImage
+                    )
+                }
+            }
+        case .rule:
+            AnymorphDivider().padding(.vertical, 2)
+        case .paragraph(_, let text):
+            let isLead = MorphMarkdownLayout.isStandaloneEmphasisParagraph(text)
+            inlineText(text, color: isLead ? AnymorphColor.fgPrimary : defaultColor)
+                .fixedSize(horizontal: false, vertical: true)
+        case .table(_, let headers, let rows):
+            MorphMarkdownTableView(
+                headers: headers,
+                rows: rows,
+                hasImages: (headers + rows.joined()).contains(where: Self.cellHasImage),
+                cell: { text, isHeader in
+                    tableCell(text, isHeader: isHeader)
+                }
+            )
+        }
     }
 }
 

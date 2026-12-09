@@ -1478,7 +1478,8 @@ public struct MorphCodeWorkspaceView: View {
             imageLoader: activeFileLoader,
             onTapImage: { title, data in
                 lightboxImage = MorphLightboxImageItem(title: title, data: data)
-            }
+            },
+            selectableText: true
         )
         .equatable()
         .frame(maxWidth: .infinity, alignment: .leading)
