@@ -30,26 +30,38 @@ func (c *ProviderClient) streamAnthropic(ctx context.Context, req LLMRequest, cb
 	if strings.HasSuffix(baseURL, "/v1") {
 		endpoint = baseURL + "/messages"
 	}
-	if strings.TrimSpace(req.CustomProviderID) == "" && strings.TrimSpace(req.APIKey) == "" {
+	isCustom := strings.TrimSpace(req.CustomProviderID) != ""
+	if !isCustom && strings.TrimSpace(req.APIKey) == "" {
 		return nil, fmt.Errorf("anthropic API key is required (set ANTHROPIC_API_KEY or configure in providers.json)")
 	}
 
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
-		maxTokens = 16384
+		maxTokens = defaultAnthropicMaxTokens(wireModel, isCustom)
 	}
 
+	// Build system blocks. DynamicContext is appended AFTER the cached static block so
+	// volatile state (todos, git branch, date) never busts the static prefix cache.
 	var systemBlocks []map[string]any
 	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" {
+		blk := map[string]any{
+			"type": "text",
+			"text": sp,
+		}
+		if !isCustom {
+			blk["cache_control"] = map[string]any{"type": "ephemeral"}
+		}
+		systemBlocks = append(systemBlocks, blk)
+	}
+	if dc := strings.TrimSpace(req.DynamicContext); dc != "" {
 		systemBlocks = append(systemBlocks, map[string]any{
-			"type":          "text",
-			"text":          sp,
-			"cache_control": map[string]any{"type": "ephemeral"},
+			"type": "text",
+			"text": dc,
 		})
 	}
 
 	// Build wire messages (merging consecutive user/tool_result turns as required by Anthropic).
-	wireMessages := buildAnthropicMessages(req.Messages, req.WireModel)
+	wireMessages := buildAnthropicMessages(req.Messages, wireModel)
 	if len(wireMessages) == 0 {
 		wireMessages = []map[string]any{{"role": "user", "content": "Continue."}}
 	}
@@ -91,18 +103,31 @@ func (c *ProviderClient) streamAnthropic(ctx context.Context, req LLMRequest, cb
 		}
 	}
 
-	// Extended thinking / reasoning effort.
+	// Adaptive thinking / reasoning effort.
+	// Modern Claude models (4.6+, 5.x) support type="adaptive" with output_config.effort so
+	// changing reasoning effort mid-session does not change thinking.budget_tokens or bust
+	// Anthropic's prompt cache on the conversation history.
 	if req.ReasoningEffort.Valid() {
-		effort := mapAnthropicEffort(req.ReasoningEffort)
+		effort := mapAnthropicEffort(req.ReasoningEffort, wireModel)
 		payload["output_config"] = map[string]any{"effort": effort}
-		budget := anthropicThinkingBudget(req.ReasoningEffort, maxTokens)
-		if budget > 0 {
+		if supportsAnthropicAdaptiveThinking(wireModel, isCustom) {
 			payload["thinking"] = map[string]any{
-				"type":          "enabled",
-				"budget_tokens": budget,
+				"type":    "adaptive",
+				"display": "summarized",
 			}
-			if maxTokens <= budget {
-				payload["max_tokens"] = budget + 8192
+		} else {
+			budget := anthropicThinkingBudget(req.ReasoningEffort, maxTokens)
+			if budget > 0 {
+				if !isCustom && req.MaxTokens <= 0 && maxTokens > 8192 && budget >= maxTokens {
+					budget = maxTokens - 8192
+				}
+				payload["thinking"] = map[string]any{
+					"type":          "enabled",
+					"budget_tokens": budget,
+				}
+				if maxTokens <= budget {
+					payload["max_tokens"] = budget + 8192
+				}
 			}
 		}
 	}
@@ -130,15 +155,148 @@ func (c *ProviderClient) streamAnthropic(ctx context.Context, req LLMRequest, cb
 	}
 	defer resp.Body.Close()
 
+	prov := req.Provider
+	if prov == "" {
+		prov = model.ProviderClaude
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		pErr := classifyHTTPError(model.ProviderClaude, resp)
+		pErr := classifyHTTPError(prov, resp)
 		return &LLMResponse{RateLimited: pErr.RateLimited, ActualModel: wireModel}, pErr
 	}
 
-	return parseAnthropicSSE(resp.Body, wireModel, cb)
+	return parseAnthropicSSE(resp.Body, prov, wireModel, cb)
 }
 
-func mapAnthropicEffort(e model.ReasoningEffort) string {
+func normalizeAnthropicModelID(id string) string {
+	s := strings.ToLower(strings.TrimSpace(id))
+	s = strings.TrimPrefix(s, "claude/")
+	s = strings.TrimPrefix(s, "anthropic/")
+	s = strings.TrimSuffix(s, "[1m]")
+	s = strings.TrimSuffix(s, "-1m")
+	if len(s) > 9 && (s[len(s)-9] == '-' || s[len(s)-9] == '@') {
+		allDigits := true
+		for i := len(s) - 8; i < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			s = s[:len(s)-9]
+		}
+	}
+	return s
+}
+
+func anthropicSameModelFamily(msgModel, wireModel string) bool {
+	if strings.TrimSpace(msgModel) == "" {
+		return true
+	}
+	return normalizeAnthropicModelID(msgModel) == normalizeAnthropicModelID(wireModel)
+}
+
+func parseClaudeVersion(norm string) (major, minor int, ok bool) {
+	parts := strings.Split(norm, "-")
+	for i := 1; i < len(parts); i++ {
+		p := parts[i]
+		if p == "" {
+			continue
+		}
+		if dot := strings.IndexByte(p, '.'); dot > 0 {
+			maj, ok1 := parseSmallUint(p[:dot])
+			min, ok2 := parseSmallUint(p[dot+1:])
+			if ok1 && ok2 {
+				return maj, min, true
+			}
+			continue
+		}
+		if maj, ok1 := parseSmallUint(p); ok1 {
+			if i+1 < len(parts) {
+				if min, ok2 := parseSmallUint(parts[i+1]); ok2 {
+					return maj, min, true
+				}
+			}
+			return maj, 0, true
+		}
+	}
+	return 0, 0, false
+}
+
+func parseSmallUint(s string) (int, bool) {
+	if len(s) == 0 || len(s) > 2 {
+		return 0, false
+	}
+	val := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+		val = val*10 + int(s[i]-'0')
+	}
+	return val, true
+}
+
+// defaultAnthropicMaxTokens returns a model-ceiling output limit that stays constant across
+// reasoning effort switches (preserving prompt cache prefixes) while giving adaptive thinking
+// headroom so deep reasoning does not starve text or tool_use blocks.
+func defaultAnthropicMaxTokens(wireModel string, isCustom bool) int {
+	if isCustom {
+		return 16384
+	}
+	norm := normalizeAnthropicModelID(wireModel)
+	if !strings.HasPrefix(norm, "claude-") {
+		return 16384
+	}
+	major, minor, ok := parseClaudeVersion(norm)
+	if !ok {
+		return 16384
+	}
+	if major >= 5 || (major == 4 && minor >= 6) {
+		return 128000
+	}
+	if major == 4 && (minor >= 5 || strings.Contains(norm, "sonnet")) {
+		return 64000
+	}
+	if major == 4 && strings.Contains(norm, "opus") {
+		return 32000
+	}
+	return 16384
+}
+
+func supportsAnthropicAdaptiveThinking(wireModel string, isCustom bool) bool {
+	if isCustom {
+		return false
+	}
+	norm := normalizeAnthropicModelID(wireModel)
+	if !strings.HasPrefix(norm, "claude-") {
+		return false
+	}
+	major, minor, ok := parseClaudeVersion(norm)
+	if !ok {
+		return false
+	}
+	if major >= 5 {
+		return true
+	}
+	if strings.Contains(norm, "haiku") {
+		return false
+	}
+	return major == 4 && minor >= 6
+}
+
+func supportsAnthropicXHighEffort(wireModel string) bool {
+	norm := normalizeAnthropicModelID(wireModel)
+	if !strings.HasPrefix(norm, "claude-") {
+		return false
+	}
+	major, minor, ok := parseClaudeVersion(norm)
+	if !ok {
+		return false
+	}
+	return major >= 5 || (major == 4 && minor >= 7)
+}
+
+func mapAnthropicEffort(e model.ReasoningEffort, wireModel string) string {
 	switch e {
 	case model.EffortLow:
 		return "low"
@@ -146,7 +304,12 @@ func mapAnthropicEffort(e model.ReasoningEffort) string {
 		return "medium"
 	case model.EffortHigh:
 		return "high"
-	case model.EffortXHigh, model.EffortMax:
+	case model.EffortXHigh:
+		if supportsAnthropicXHighEffort(wireModel) {
+			return "xhigh"
+		}
+		return "high"
+	case model.EffortMax:
 		return "max"
 	default:
 		return "medium"
@@ -251,11 +414,20 @@ func buildAnthropicMessages(msgs []Message, wireModel string) []map[string]any {
 
 		case RoleAssistant:
 			var blocks []map[string]any
-			sameProvider := m.Provider == model.ProviderClaude && (m.ModelID == "" || m.ModelID == wireModel)
+			sameProvider := m.Provider == model.ProviderClaude && anthropicSameModelFamily(m.ModelID, wireModel)
 			for _, b := range m.Content {
 				switch b.Type {
 				case BlockThinking:
-					if sameProvider && b.ThinkingSignature != "" && b.Thinking != "" {
+					if !sameProvider {
+						continue
+					}
+					if b.Redacted && b.EncryptedContent != "" {
+						blocks = append(blocks, map[string]any{
+							"type": "redacted_thinking",
+							"data": b.EncryptedContent,
+						})
+					} else if b.ThinkingSignature != "" {
+						// Preserve omitted adaptive thinking blocks (thinking == "" with encrypted signature).
 						blocks = append(blocks, map[string]any{
 							"type":      "thinking",
 							"thinking":  b.Thinking,
@@ -318,11 +490,13 @@ type anthropicSSEEvent struct {
 		} `json:"usage"`
 	} `json:"message"`
 	ContentBlock *struct {
-		Type     string `json:"type"`
-		ID       string `json:"id"`
-		Name     string `json:"name"`
-		Text     string `json:"text"`
-		Thinking string `json:"thinking"`
+		Type      string `json:"type"`
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		Text      string `json:"text"`
+		Thinking  string `json:"thinking"`
+		Signature string `json:"signature"`
+		Data      string `json:"data"`
 	} `json:"content_block"`
 	Delta        *struct {
 		Type        string `json:"type"`
@@ -340,7 +514,7 @@ type anthropicSSEEvent struct {
 	} `json:"usage"`
 }
 
-func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, defaultModel string, cb StreamCallbacks) (*LLMResponse, error) {
+func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, provider model.Provider, defaultModel string, cb StreamCallbacks) (*LLMResponse, error) {
 	sc := bufio.NewScanner(body)
 	bufPtr := getSSEBuf()
 	defer putSSEBuf(bufPtr)
@@ -350,6 +524,7 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, defaultModel
 		kind      string
 		id        string
 		name      string
+		data      string
 		text      strings.Builder
 		thinking  strings.Builder
 		signature strings.Builder
@@ -359,12 +534,17 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, defaultModel
 	var blockOrder []int
 
 	res := &LLMResponse{
-		Message:     Message{Role: RoleAssistant, Provider: model.ProviderClaude, ModelID: defaultModel},
+		Message:     Message{Role: RoleAssistant, Provider: provider, ModelID: defaultModel},
 		ActualModel: defaultModel,
 		StopReason:  StopEndTurn,
 	}
 
-	var eventType string
+	var (
+		eventType      string
+		rawStopReason  string
+		sawStopReason  bool
+		sawMessageStop bool
+	)
 	for sc.Scan() {
 		lineBytes := sc.Bytes()
 		if evName, ok := extractSSEEventBytes(lineBytes); ok {
@@ -394,7 +574,7 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, defaultModel
 				msg = string(dataBytes)
 			}
 			return nil, &ProviderError{
-				Provider:        model.ProviderClaude,
+				Provider:        provider,
 				StatusCode:      500,
 				Message:         msg,
 				ContextOverflow: IsContextOverflowMessage(msg),
@@ -441,6 +621,11 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, defaultModel
 						cb.OnThinkingDelta(initThink)
 					}
 				}
+				if initSig := ev.ContentBlock.Signature; initSig != "" {
+					ab.signature.WriteString(initSig)
+				}
+			} else if kind == "redacted_thinking" {
+				ab.data = ev.ContentBlock.Data
 			}
 			blocksByIdx[idx] = ab
 			blockOrder = append(blockOrder, idx)
@@ -477,11 +662,15 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, defaultModel
 
 		case "message_delta":
 			if ev.Delta != nil && ev.Delta.StopReason != "" {
+				sawStopReason = true
+				rawStopReason = ev.Delta.StopReason
 				switch ev.Delta.StopReason {
 				case "tool_use":
 					res.StopReason = StopToolUse
 				case "max_tokens":
 					res.StopReason = StopMaxTokens
+				case "pause_turn":
+					res.StopReason = StopPauseTurn
 				default:
 					res.StopReason = StopEndTurn
 				}
@@ -500,14 +689,26 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, defaultModel
 					res.Usage.CacheWriteTokens = u.CacheCreationInputTokens
 				}
 			}
+
+		case "message_stop":
+			sawMessageStop = true
 		}
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("read anthropic stream: %w", err)
 	}
+	if !sawMessageStop && !sawStopReason {
+		return nil, &ProviderError{
+			Provider:   provider,
+			StatusCode: 502,
+			Message:    "anthropic stream terminated before completion",
+			Retryable:  true,
+		}
+	}
 
+	hitMaxTokens := rawStopReason == "max_tokens" || res.StopReason == StopMaxTokens
 	hasToolCalls := false
-	for _, idx := range blockOrder {
+	for i, idx := range blockOrder {
 		ab := blocksByIdx[idx]
 		if ab == nil {
 			continue
@@ -521,6 +722,14 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, defaultModel
 					ThinkingSignature: ab.signature.String(),
 				})
 			}
+		case "redacted_thinking":
+			if ab.data != "" {
+				res.Message.Content = append(res.Message.Content, ContentBlock{
+					Type:             BlockThinking,
+					EncryptedContent: ab.data,
+					Redacted:         true,
+				})
+			}
 		case "text":
 			if ab.text.Len() > 0 {
 				res.Message.Content = append(res.Message.Content, ContentBlock{
@@ -530,6 +739,17 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, defaultModel
 			}
 		case "tool_use":
 			rawArgs := strings.TrimSpace(ab.jsonArgs.String())
+			invalidJSON := rawArgs != "" && !json.Valid([]byte(rawArgs))
+			truncatedTrailing := hitMaxTokens && i == len(blockOrder)-1
+			missingMeta := strings.TrimSpace(ab.id) == "" || strings.TrimSpace(ab.name) == ""
+			if invalidJSON || truncatedTrailing || missingMeta {
+				name := strings.TrimSpace(ab.name)
+				if name == "" {
+					name = "unknown"
+				}
+				res.TruncatedToolCalls = append(res.TruncatedToolCalls, name)
+				continue
+			}
 			if rawArgs == "" {
 				rawArgs = "{}"
 			}
@@ -546,7 +766,16 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, defaultModel
 			}
 		}
 	}
-	if hasToolCalls {
+	if hitMaxTokens {
+		res.StopReason = StopMaxTokens
+	} else if len(res.TruncatedToolCalls) > 0 && !hasToolCalls {
+		return nil, &ProviderError{
+			Provider:   provider,
+			StatusCode: 502,
+			Message:    fmt.Sprintf("anthropic stream returned incomplete tool call (%s)", strings.Join(res.TruncatedToolCalls, ", ")),
+			Retryable:  true,
+		}
+	} else if hasToolCalls {
 		res.StopReason = StopToolUse
 	}
 	res.Usage.TotalTokens = res.Usage.InputTokens + res.Usage.OutputTokens + res.Usage.CacheReadTokens + res.Usage.CacheWriteTokens

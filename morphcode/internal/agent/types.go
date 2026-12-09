@@ -13,9 +13,10 @@ import (
 type Role string
 
 const (
-	RoleUser       Role = "user"
-	RoleAssistant  Role = "assistant"
-	RoleToolResult Role = "tool_result"
+	RoleUser         Role = "user"
+	RoleAssistant    Role = "assistant"
+	RoleToolResult   Role = "tool_result"
+	RoleConfigUpdate Role = "config_update"
 )
 
 // BlockType identifies one content block inside a canonical message.
@@ -39,6 +40,7 @@ type ContentBlock struct {
 	Thinking          string `json:"thinking,omitempty"`
 	ThinkingSignature string `json:"thinkingSignature,omitempty"`
 	EncryptedContent  string `json:"encryptedContent,omitempty"`
+	Redacted          bool   `json:"redacted,omitempty"`
 
 	// Tool call (BlockToolCall)
 	ID               string          `json:"id,omitempty"`
@@ -59,8 +61,9 @@ type Message struct {
 	ToolCallID string         `json:"toolCallId,omitempty"` // RoleToolResult
 	ToolName   string         `json:"toolName,omitempty"`   // RoleToolResult
 	IsError    bool           `json:"isError,omitempty"`    // RoleToolResult
-	Provider   model.Provider `json:"provider,omitempty"`   // Assistant message origin provider
-	ModelID    string         `json:"modelId,omitempty"`    // Assistant message origin model
+	Provider        model.Provider        `json:"provider,omitempty"`        // Assistant message origin provider
+	ModelID         string                `json:"modelId,omitempty"`         // Assistant message origin model
+	ReasoningEffort model.ReasoningEffort `json:"reasoningEffort,omitempty"` // RoleConfigUpdate effort transition
 }
 
 // TextContent concatenates all text blocks in a message.
@@ -111,6 +114,7 @@ const (
 	StopEndTurn   StopReason = "stop"
 	StopToolUse   StopReason = "tool_use"
 	StopMaxTokens StopReason = "length"
+	StopPauseTurn StopReason = "pause_turn"
 	StopError     StopReason = "error"
 )
 
@@ -134,10 +138,14 @@ type LLMRequest struct {
 	ThreadID         string
 	SessionID        string
 	SystemPrompt     string
-	Messages         []Message
-	Tools            []ToolDef
-	ReasoningEffort  model.ReasoningEffort
-	ServiceTier      string
+	// DynamicContext holds volatile per-turn/per-step state (date, git branch, active checklist, access mode)
+	// placed AFTER the cached static SystemPrompt prefix so prompt caching stays intact across steps.
+	DynamicContext      string
+	Messages            []Message
+	Tools               []ToolDef
+	ReasoningEffort     model.ReasoningEffort
+	BaseReasoningEffort model.ReasoningEffort
+	ServiceTier         string
 	MaxTokens        int
 	// ToolChoice optionally forces tool usage ("auto", "none", "any").
 	ToolChoice string
@@ -145,12 +153,13 @@ type LLMRequest struct {
 
 // LLMResponse is the finalized assistant message + usage from one LLM step.
 type LLMResponse struct {
-	Message     Message
-	Usage       Usage
-	StopReason  StopReason
-	ActualModel string
-	RateLimited bool
-	ResponseID  string
+	Message            Message
+	Usage              Usage
+	StopReason         StopReason
+	ActualModel        string
+	RateLimited        bool
+	ResponseID         string
+	TruncatedToolCalls []string
 }
 
 // ProviderError represents a structured HTTP error from an upstream provider.

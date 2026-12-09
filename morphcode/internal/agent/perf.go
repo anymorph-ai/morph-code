@@ -102,6 +102,15 @@ func extractSSEDataBytes(line []byte) ([]byte, bool) {
 	return data, true
 }
 
+// isSSEDoneLine reports whether line is an OpenAI-style `data: [DONE]` terminal marker.
+func isSSEDoneLine(line []byte) bool {
+	line = bytes.TrimSpace(line)
+	if !bytes.HasPrefix(line, ssePrefixData) {
+		return false
+	}
+	return bytes.Equal(bytes.TrimSpace(line[len(ssePrefixData):]), sseDoneToken)
+}
+
 // extractSSEEventBytes extracts the trimmed event name from an `event:` SSE line without string allocations.
 func extractSSEEventBytes(line []byte) ([]byte, bool) {
 	line = bytes.TrimSpace(line)

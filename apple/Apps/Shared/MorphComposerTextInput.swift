@@ -202,7 +202,9 @@ struct MorphComposerTextInput: NSViewRepresentable {
         guard let textView = scroll.documentView as? MorphComposerNSTextView else { return nil }
         let width = proposal.width ?? scroll.bounds.width
         guard width.isFinite, width > 0 else { return nil }
-        return CGSize(width: width, height: textView.fittingHeight(width: width, maxLines: maxLines, minHeight: minHeight))
+        let height = textView.fittingHeight(width: width, maxLines: maxLines, minHeight: minHeight)
+        context.coordinator.lastReportedFittingHeight = height
+        return CGSize(width: width, height: height)
     }
 
     static var font: NSFont {
@@ -221,6 +223,7 @@ struct MorphComposerTextInput: NSViewRepresentable {
         var parent: MorphComposerTextInput
         /// The field's own undo history, apart from the window's.
         let undo = UndoManager()
+        var lastReportedFittingHeight: CGFloat = 0
 
         init(_ parent: MorphComposerTextInput) {
             self.parent = parent
@@ -235,7 +238,23 @@ struct MorphComposerTextInput: NSViewRepresentable {
             if parent.text != textView.string {
                 parent.text = textView.string
             }
-            textView.enclosingScrollView?.invalidateIntrinsicContentSize()
+            guard let scroll = textView.enclosingScrollView else { return }
+            if let field = textView as? MorphComposerNSTextView {
+                let width = scroll.bounds.width
+                if width > 0 {
+                    let nextHeight = field.fittingHeight(
+                        width: width,
+                        maxLines: parent.maxLines,
+                        minHeight: parent.minHeight
+                    )
+                    if abs(nextHeight - lastReportedFittingHeight) > 0.5 {
+                        lastReportedFittingHeight = nextHeight
+                        scroll.invalidateIntrinsicContentSize()
+                    }
+                    return
+                }
+            }
+            scroll.invalidateIntrinsicContentSize()
         }
 
         func focusChanged(_ focused: Bool) {

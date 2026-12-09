@@ -14,10 +14,10 @@ public enum CodeInspectorSection: String, CaseIterable, Identifiable, Hashable, 
 
     public var title: String {
         switch self {
-        case .changes: return "Changes"
-        case .artifacts: return "Files"
-        case .terminal: return "Terminal"
-        case .preview: return "Preview"
+        case .changes: return L("Changes")
+        case .artifacts: return L("Files")
+        case .terminal: return L("Terminal")
+        case .preview: return L("Preview")
         }
     }
 }
@@ -31,9 +31,9 @@ enum InspectorDiffScope: String, CaseIterable, Identifiable, Hashable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .workingTree: return "Working Tree"
-        case .branch: return "Branch Diff"
-        case .commits: return "Commits"
+        case .workingTree: return L("Working Tree")
+        case .branch: return L("Branch Diff")
+        case .commits: return L("Commits")
         }
     }
 }
@@ -45,8 +45,8 @@ enum InspectorDiffLayout: String, CaseIterable, Identifiable, Hashable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .unified: return "Unified"
-        case .split: return "Side-by-Side"
+        case .unified: return L("Unified")
+        case .split: return L("Side-by-Side")
         }
     }
 }
@@ -58,8 +58,8 @@ enum InspectorFilesMode: String, CaseIterable, Identifiable, Hashable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .tree: return "File Explorer"
-        case .artifacts: return "Artifacts"
+        case .tree: return L("File Explorer")
+        case .artifacts: return L("Artifacts")
         }
     }
 }
@@ -73,9 +73,9 @@ struct InspectorPendingMerge: Identifiable {
 
     var methodLabel: String {
         switch method {
-        case "merge": return "Merge 커밋"
-        case "rebase": return "Rebase"
-        default: return "Squash"
+        case "merge": return L("Merge Commit")
+        case "rebase": return L("Rebase")
+        default: return L("Squash")
         }
     }
 }
@@ -183,9 +183,9 @@ public struct MorphCodeInspectorView: View {
             return section.title
         }
         switch section {
-        case .preview: return "Preview"
-        case .artifacts: return "Artifacts"
-        case .changes: return "Changes"
+        case .preview: return L("Preview")
+        case .artifacts: return L("Artifacts")
+        case .changes: return L("Changes")
         case .terminal: return section.title
         }
     }
@@ -217,8 +217,8 @@ public struct MorphCodeInspectorView: View {
                         .foregroundStyle(showDeveloperInspector ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary)
                 }
                 .anymorphButton(size: .inline, appearance: showDeveloperInspector ? .light : .ghost, iconOnly: true)
-                .help(showDeveloperInspector ? "개발자 보기 끄기" : "개발자 보기 켜기")
-                .accessibilityLabel("개발자 보기")
+                .help(showDeveloperInspector ? L("Hide Developer View") : L("Show Developer View"))
+                .accessibilityLabel(L("Developer View"))
                 .accessibilityAddTraits(showDeveloperInspector ? .isSelected : [])
 
                 if showsHeaderCloseButton {
@@ -294,9 +294,9 @@ public struct MorphCodeInspectorView: View {
         #endif
         .morphDialog(item: $pendingMerge) { merge in
             MorphDialogContent(
-                title: "PR #\(merge.number)을(를) 병합할까요?",
-                message: "\(merge.methodLabel) 방식으로 \(merge.head)을(를) \(merge.base)에 병합하고 원격 브랜치를 삭제합니다.",
-                confirmTitle: "병합"
+                title: L("Merge PR #%@?", merge.number),
+                message: L("Merge %2$@ into %3$@ using %1$@ and delete the remote branch.", merge.methodLabel, merge.head, merge.base),
+                confirmTitle: L("Merge__v2")
             ) { _ in
                 guard let pid = activeProject?.id else { return }
                 _ = await state.mergeCodeGitPR(projectId: pid, threadId: activeThread?.id, number: merge.number, method: merge.method, deleteBranch: true)
@@ -486,11 +486,11 @@ extension MorphCodeInspectorView {
                 } else if state.isLoadingCodeGit && git == nil {
                     HStack(spacing: 8) {
                         MorphRunningDots(dotSize: 2.2, spacing: 2.0)
-                        Text("Git 상태 확인 중…")
+                        Text(L("Checking Git status…"))
                             .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                     }
                 } else if git != nil {
-                    Text("이 폴더는 Git 저장소가 아닙니다.")
+                    Text(L("This folder is not a Git repository."))
                         .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 }
             }
@@ -509,7 +509,7 @@ extension MorphCodeInspectorView {
                 branchHunks = InspectorDiffParser.parseFiles(diff: diff)
             }
         } else {
-            Text("프로젝트를 선택하면 변경사항이 표시됩니다.")
+            Text(L("Select a project to view changes."))
                 .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
         }
     }
@@ -526,7 +526,7 @@ extension MorphCodeInspectorView {
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(AnymorphColor.fgQuaternary)
                         .frame(width: 10)
-                    Text("Changed files")
+                    Text(L("Changed files"))
                         .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                     if changedCount > 0 {
                         AnymorphBadge("\(changedCount)")
@@ -569,7 +569,7 @@ extension MorphCodeInspectorView {
                 HStack(spacing: 6) {
                     if let git, git.isRepo {
                         MorphDropdown(placement: .belowLeading, width: 280, name: "code-branch") {
-                            MorphMenuSectionHeader("브랜치")
+                            MorphMenuSectionHeader(L("Branch"))
                             ForEach(git.branches, id: \.self) { br in
                                 MorphMenuItem(br, isSelected: br == git.branch, id: "branch-\(br)") {
                                     Task { await state.checkoutCodeBranch(projectId: proj.id, threadId: activeThread?.id, branch: br) }
@@ -579,7 +579,7 @@ extension MorphCodeInspectorView {
                             branchChip(git.branch.isEmpty ? "HEAD" : git.branch)
                         }
                         .fixedSize()
-                        .accessibilityLabel("브랜치 \(git.branch.isEmpty ? "HEAD" : git.branch)")
+                        .accessibilityLabel(L("Branch %@", git.branch.isEmpty ? "HEAD" : git.branch))
                     } else {
                         Text(proj.name)
                             .anymorphText(.footnote, weight: .strong, color: AnymorphColor.fgSecondary)
@@ -587,7 +587,7 @@ extension MorphCodeInspectorView {
                     }
 
                     if git?.isRepo == true {
-                        Button(showWorktreePanel ? "Close Worktree" : "Worktree") {
+                        Button(showWorktreePanel ? L("Close Worktree") : L("Worktree")) {
                             withAnimation(AnymorphMotion.fast) { showWorktreePanel.toggle() }
                         }
                         .morphPill(.plain)
@@ -616,7 +616,7 @@ extension MorphCodeInspectorView {
                     .foregroundStyle(AnymorphColor.fgSecondary)
             }
             .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-            .help("Git 상태 새로고침")
+            .help(L("Refresh Git status"))
         }
     }
 
@@ -678,32 +678,32 @@ extension MorphCodeInspectorView {
                 }
                 .fixedSize()
                 .disabled(busy || !hasRemote)
-                .help("원격 브랜치 정보 새로고침")
+                .help(L("Refresh remote branch info"))
 
                 toolButton("Pull", icon: "arrow.down", detail: behind > 0 ? "\(behind)" : nil) {
                     Task { await state.gitPullCode(projectId: projectId, threadId: tid) }
                 }
                 .fixedSize()
                 .disabled(busy || !hasRemote)
-                .help("원격 변경 가져오기")
+                .help(L("Pull remote changes"))
 
                 toolButton("Push", icon: "arrow.up", detail: pushDetail) {
                     Task { await state.gitPushCode(projectId: projectId, threadId: tid) }
                 }
                 .fixedSize()
                 .disabled(busy || !hasRemote)
-                .help(hasRemote ? "원격 저장소로 푸시 (앞섬 \(ahead) · 뒤처짐 \(behind))" : "원격 저장소가 없습니다")
+                .help(hasRemote ? L("Push to remote (%1$@ ahead · %2$@ behind)", ahead, behind) : L("No remote repository"))
 
                 if busy {
                     MorphRunningDots(dotSize: 2.0, spacing: 2.0)
                 }
 
                 MorphDropdown(placement: .belowTrailing, width: 240, name: "code-stash") {
-                    MorphMenuSectionHeader("Stash", status: stashCount > 0 ? "\(stashCount)개" : nil)
-                    MorphMenuItem("임시 보관", subtitle: "추적 안 된 파일 포함", icon: .symbol("tray.and.arrow.down"), isEnabled: !git.files.isEmpty, id: "stash-push") {
+                    MorphMenuSectionHeader("Stash", status: stashCount > 0 ? "\(stashCount)" : nil)
+                    MorphMenuItem(L("Stash Changes"), subtitle: L("Include untracked files"), icon: .symbol("tray.and.arrow.down"), isEnabled: !git.files.isEmpty, id: "stash-push") {
                         Task { await state.gitStashCode(projectId: projectId, threadId: tid, action: "push") }
                     }
-                    MorphMenuItem("복원", subtitle: "최근 Stash 꺼내기", icon: .symbol("tray.and.arrow.up"), isEnabled: stashCount > 0, id: "stash-pop") {
+                    MorphMenuItem(L("Restore"), subtitle: L("Pop latest stash"), icon: .symbol("tray.and.arrow.up"), isEnabled: stashCount > 0, id: "stash-pop") {
                         Task { await state.gitStashCode(projectId: projectId, threadId: tid, action: "pop") }
                     }
                     if let stashes = state.codeGitStashesByProject[projectId], !stashes.isEmpty {
@@ -740,18 +740,18 @@ extension MorphCodeInspectorView {
             AnymorphDivider().padding(.vertical, 2)
 
             HStack(spacing: 6) {
-                Text("새 Worktree 브랜치")
+                Text(L("New Worktree Branch"))
                     .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
                 Spacer(minLength: 4)
                 MorphDropdown(placement: .belowTrailing, width: 260, name: "code-worktree-base") {
-                    MorphMenuSectionHeader("기준 브랜치")
+                    MorphMenuSectionHeader(L("Base Branch"))
                     ForEach(git.branches, id: \.self) { br in
                         MorphMenuItem(br, isSelected: br == base, id: "wt-base-\(br)") {
                             worktreeBaseBranch = br
                         }
                     }
                 } label: {
-                    branchChip(base.isEmpty ? "HEAD" : base, prefix: "기준")
+                    branchChip(base.isEmpty ? "HEAD" : base, prefix: L("Base"))
                 }
                 .fixedSize()
             }
@@ -759,7 +759,7 @@ extension MorphCodeInspectorView {
                 AnymorphTextField("feat/branch-name", text: $worktreeBranchDraft, appearance: .outlined) {
                     createWorktree(projectId: projectId, base: base)
                 }
-                Button("생성") { createWorktree(projectId: projectId, base: base) }
+                Button(L("Create")) { createWorktree(projectId: projectId, base: base) }
                     .morphPill(.primary)
                     .disabled(worktreeBranchDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -782,22 +782,22 @@ extension MorphCodeInspectorView {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                if isMain { AnymorphBadge("메인") }
-                if isCurrent { AnymorphBadge("현재") }
+                if isMain { AnymorphBadge(L("Main")) }
+                if isCurrent { AnymorphBadge(L("Current")) }
                 if !isMain {
                     MorphDropdown(placement: .belowTrailing, width: 250, name: "code-worktree-apply") {
-                        MorphMenuSectionHeader("메인에 반영")
-                        MorphMenuItem("Merge", subtitle: "병합 커밋으로 반영", id: "wt-apply-merge") {
+                        MorphMenuSectionHeader(L("Apply to Main"))
+                        MorphMenuItem(L("Merge"), subtitle: L("Apply with a merge commit"), id: "wt-apply-merge") {
                             applyWorktree(projectId: projectId, path: worktree.path, target: mainBranch, mode: "merge")
                         }
-                        MorphMenuItem("Squash", subtitle: "한 커밋으로 합쳐 반영", id: "wt-apply-squash") {
+                        MorphMenuItem(L("Squash"), subtitle: L("Combine into a single commit"), id: "wt-apply-squash") {
                             applyWorktree(projectId: projectId, path: worktree.path, target: mainBranch, mode: "squash")
                         }
-                        MorphMenuItem("Patch", subtitle: "커밋 없이 변경만 적용", id: "wt-apply-patch") {
+                        MorphMenuItem(L("Patch"), subtitle: L("Apply changes without committing"), id: "wt-apply-patch") {
                             applyWorktree(projectId: projectId, path: worktree.path, target: mainBranch, mode: "patch")
                         }
                     } label: {
-                        toolLabel("메인에 반영", icon: "arrow.triangle.merge", showsChevron: true)
+                        toolLabel(L("Apply to Main"), icon: "arrow.triangle.merge", showsChevron: true)
                     }
                     .fixedSize()
                     .disabled(state.isBusyCodeGitOp)
@@ -813,19 +813,19 @@ extension MorphCodeInspectorView {
                             .foregroundStyle(AnymorphColor.fgSecondary)
                     }
                     .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                    .help("Worktree 삭제")
+                    .help(L("Delete Worktree"))
                 }
             }
             if isPendingRemoval {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("이 Worktree를 삭제할까요? 커밋하지 않은 변경은 사라집니다.")
+                    Text(L("Delete this Worktree? Uncommitted changes will be lost."))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgSecondary)
                     HStack(spacing: 8) {
-                        InspectorCheckbox(title: "브랜치도 삭제", isOn: $removeBranchToo)
+                        InspectorCheckbox(title: L("Also delete branch"), isOn: $removeBranchToo)
                         Spacer(minLength: 4)
-                        Button("취소") { worktreePendingRemoval = nil }
+                        Button(L("Cancel")) { worktreePendingRemoval = nil }
                             .morphPill(.plain, height: 24)
-                        Button("삭제") {
+                        Button(L("Remove")) {
                             let deleteBranch = removeBranchToo
                             worktreePendingRemoval = nil
                             Task {
@@ -876,7 +876,7 @@ extension MorphCodeInspectorView {
                     createPRSection(projectId: projectId, git: git)
                 }
             } else if let error = status.error, !error.isEmpty {
-                Text("PR 상태를 확인할 수 없습니다. \(error)")
+                Text(L("Unable to check PR status. %@", error))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                     .lineLimit(2)
             }
@@ -895,7 +895,7 @@ extension MorphCodeInspectorView {
                     .anymorphText(.footnote, weight: .strong, color: AnymorphColor.fgPrimary)
                     .lineLimit(2)
                 Spacer(minLength: 4)
-                if pr.isDraft == true { AnymorphBadge("Draft") }
+                if pr.isDraft == true { AnymorphBadge(L("Draft")) }
                 AnymorphBadge(Self.prStateLabel(prState))
             }
             HStack(spacing: 6) {
@@ -906,7 +906,7 @@ extension MorphCodeInspectorView {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if let review = Self.reviewLabel(pr.reviewStatus) { AnymorphBadge(review) }
-                if pr.mergeable?.uppercased() == "CONFLICTING" { AnymorphBadge("충돌") }
+                if pr.mergeable?.uppercased() == "CONFLICTING" { AnymorphBadge(L("Conflicts")) }
             }
             if !checks.isEmpty {
                 Button {
@@ -925,7 +925,7 @@ extension MorphCodeInspectorView {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.morphPlain)
-                .accessibilityLabel("CI 체크 \(summary.label)")
+                .accessibilityLabel(L("CI checks %@", summary.label))
 
                 // Failed checks stay listed so their logs are one click away; the chevron shows the rest.
                 let visibleChecks = showAllChecks ? checks : checks.filter { InspectorCheckSummary.outcome($0) == .failed }
@@ -942,7 +942,7 @@ extension MorphCodeInspectorView {
             prReviewGuideSection(projectId: projectId, pr: pr)
             HStack(spacing: 6) {
                 if let url = URL(string: pr.url) {
-                    Button("GitHub에서 열기") { openURL(url) }
+                    Button(L("Open on GitHub")) { openURL(url) }
                         .morphPill(.secondary, height: 26)
                 }
                 if prState == "OPEN", let thread = activeThread {
@@ -955,29 +955,29 @@ extension MorphCodeInspectorView {
                         HStack(spacing: 4) {
                             Image(systemName: isWatched ? "bell.fill" : "bell")
                                 .font(.system(size: 10, weight: .medium))
-                            Text(isWatched ? "알림 켬" : "자동 감시")
+                            Text(isWatched ? L("Watching") : L("Auto-Watch"))
                         }
                     }
                     .morphPill(isWatched ? .secondary : .plain, height: 26)
                     .disabled(isUpdatingPRWatch)
-                    .help(isWatched ? "PR 상태 자동 감시 끄기" : "체크 완료·병합까지 PR 자동 감시")
+                    .help(isWatched ? L("Stop auto-watching PR status") : L("Auto-watch PR until checks finish or it merges"))
                 }
                 Spacer(minLength: 4)
                 if prState == "OPEN" {
                     MorphDropdown(placement: .belowTrailing, width: 240, name: "code-pr-merge") {
-                        MorphMenuSectionHeader("병합 방식")
-                        MorphMenuItem("Squash 병합", subtitle: "커밋을 하나로 합칩니다", id: "pr-merge-squash") {
+                        MorphMenuSectionHeader(L("Merge Method"))
+                        MorphMenuItem(L("Squash and Merge"), subtitle: L("Combine commits into one"), id: "pr-merge-squash") {
                             pendingMerge = InspectorPendingMerge(number: pr.number, method: "squash", head: pr.headBranch, base: pr.baseBranch)
                         }
-                        MorphMenuItem("Merge 커밋", subtitle: "병합 커밋을 만듭니다", id: "pr-merge-merge") {
+                        MorphMenuItem(L("Merge Commit"), subtitle: L("Create a merge commit"), id: "pr-merge-merge") {
                             pendingMerge = InspectorPendingMerge(number: pr.number, method: "merge", head: pr.headBranch, base: pr.baseBranch)
                         }
-                        MorphMenuItem("Rebase 병합", subtitle: "커밋을 base 위로 옮깁니다", id: "pr-merge-rebase") {
+                        MorphMenuItem(L("Rebase and Merge"), subtitle: L("Rebase commits onto base"), id: "pr-merge-rebase") {
                             pendingMerge = InspectorPendingMerge(number: pr.number, method: "rebase", head: pr.headBranch, base: pr.baseBranch)
                         }
                     } label: {
                         HStack(spacing: 5) {
-                            Text("PR 병합")
+                            Text(L("Merge PR"))
                                 .anymorphText(.caption, weight: .strong, color: AnymorphColor.fgInverse)
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 8, weight: .semibold))
@@ -1010,25 +1010,25 @@ extension MorphCodeInspectorView {
                     Image(systemName: "doc.text.magnifyingglass")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(AnymorphColor.fgTertiary)
-                    Text("리뷰 가이드")
+                    Text(L("Review Guide"))
                         .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                     Spacer(minLength: 4)
                     if isLoadingPRGuide {
                         MorphRunningDots(dotSize: 1.8, spacing: 1.8)
                     } else if guide != nil {
-                        Button(showPRGuideDetails ? "접기" : "펼치기") {
+                        Button(showPRGuideDetails ? L("Collapse") : L("Expand")) {
                             withAnimation(AnymorphMotion.fast) { showPRGuideDetails.toggle() }
                         }
                         .buttonStyle(.morphPlain)
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
 
-                        Button("다시 생성") {
+                        Button(L("Regenerate")) {
                             loadPRGuide(thread: thread, generate: true)
                         }
                         .buttonStyle(.morphPlain)
                         .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                     } else {
-                        Button("리뷰 가이드 생성/보기") {
+                        Button(L("Generate / View Review Guide")) {
                             loadPRGuide(thread: thread, generate: true)
                         }
                         .morphPill(.secondary, height: 24)
@@ -1044,7 +1044,7 @@ extension MorphCodeInspectorView {
                         }
                         if let why = guide.why?.trimmingCharacters(in: .whitespacesAndNewlines), !why.isEmpty {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("변경 배경")
+                                Text(L("Background"))
                                     .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
                                 Text(why)
                                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgSecondary)
@@ -1053,7 +1053,7 @@ extension MorphCodeInspectorView {
                         }
                         if !guide.highlights.isEmpty {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("핵심 변경 파일")
+                                Text(L("Key Changed Files"))
                                     .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
                                 ForEach(Array(guide.highlights.enumerated()), id: \.offset) { _, point in
                                     HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -1069,7 +1069,7 @@ extension MorphCodeInspectorView {
                         let risks = guide.risks ?? []
                         if !risks.isEmpty {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("확인할 점")
+                                Text(L("What to Check"))
                                     .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
                                 ForEach(Array(risks.enumerated()), id: \.offset) { _, risk in
                                     HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -1083,7 +1083,7 @@ extension MorphCodeInspectorView {
                             }
                         }
                         if let verification = guide.verification?.trimmingCharacters(in: .whitespacesAndNewlines), !verification.isEmpty {
-                            Text("검증: \(verification)")
+                            Text(L("Verification: %@", verification))
                                 .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -1113,7 +1113,7 @@ extension MorphCodeInspectorView {
                 prGuideByThread[tid] = guide
                 showPRGuideDetails = true
             } catch {
-                state.showError("리뷰 가이드를 불러오지 못했습니다. \(error.localizedDescription)")
+                state.showError(L("Failed to load review guide. %@", error.localizedDescription))
             }
         }
     }
@@ -1132,14 +1132,14 @@ extension MorphCodeInspectorView {
                 if currentlyWatched {
                     _ = try await transport.unwatchCodePR(threadId: tid, url: pr.url, number: pr.number)
                     prWatchOverrideByKey[watchKey] = false
-                    state.showInfo("PR #\(pr.number) 자동 감시를 껐습니다.")
+                    state.showInfo(L("Stopped auto-watching PR #%@.", pr.number))
                 } else {
                     _ = try await transport.watchCodePR(threadId: tid, url: pr.url, repo: repo, number: pr.number, until: "merged")
                     prWatchOverrideByKey[watchKey] = true
-                    state.showInfo("PR #\(pr.number) 자동 감시를 켰습니다.")
+                    state.showInfo(L("Started auto-watching PR #%@.", pr.number))
                 }
             } catch {
-                state.showError("PR 자동 감시 설정을 바꾸지 못했습니다. \(error.localizedDescription)")
+                state.showError(L("Failed to update PR auto-watch setting. %@", error.localizedDescription))
             }
         }
     }
@@ -1150,7 +1150,7 @@ extension MorphCodeInspectorView {
         if showPRForm {
             groupedPanel {
                 HStack {
-                    sectionTitle("Pull Request 만들기")
+                    sectionTitle(L("Create Pull Request"))
                     Spacer(minLength: 4)
                     Button {
                         withAnimation(AnymorphMotion.fast) { showPRForm = false }
@@ -1159,11 +1159,11 @@ extension MorphCodeInspectorView {
                     }
                     .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
                 }
-                AnymorphTextField("PR 제목", text: $prTitleDraft, appearance: .outlined)
-                AnymorphTextField("설명 (선택)", text: $prBodyDraft, appearance: .outlined)
+                AnymorphTextField(L("PR title"), text: $prTitleDraft, appearance: .outlined)
+                AnymorphTextField(L("Description (optional)"), text: $prBodyDraft, appearance: .outlined)
                 HStack(spacing: 8) {
                     MorphDropdown(placement: .belowLeading, width: 260, name: "code-pr-base") {
-                        MorphMenuSectionHeader("Base 브랜치")
+                        MorphMenuSectionHeader(L("Base Branch__v2"))
                         ForEach(git.branches.filter { $0 != git.branch }, id: \.self) { br in
                             MorphMenuItem(br, isSelected: br == base, id: "pr-base-\(br)") {
                                 prBaseDraft = br
@@ -1173,16 +1173,16 @@ extension MorphCodeInspectorView {
                         branchChip(base, prefix: "base")
                     }
                     .fixedSize()
-                    InspectorCheckbox(title: "Draft", isOn: $prIsDraft)
+                    InspectorCheckbox(title: L("Draft"), isOn: $prIsDraft)
                     Spacer(minLength: 4)
-                    Button(state.isBusyCodeGitOp ? "생성 중…" : "PR 만들기") {
+                    Button(state.isBusyCodeGitOp ? L("Creating…") : L("Create PR")) {
                         submitPR(projectId: projectId, base: base)
                     }
                     .morphPill(.primary, height: 26)
                     .disabled(state.isBusyCodeGitOp || prTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 if (git.ahead ?? 0) > 0 {
-                    Text("푸시하지 않은 커밋 \(git.ahead ?? 0)개는 PR을 만들기 전에 푸시됩니다.")
+                    Text(L("Unpushed commits (%@) will be pushed before creating the PR.", git.ahead ?? 0))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                 }
             }
@@ -1191,11 +1191,11 @@ extension MorphCodeInspectorView {
                 Image(systemName: "arrow.triangle.pull")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(AnymorphColor.fgTertiary)
-                Text("\(git.branch) → \(base)에 열린 PR이 없습니다.")
+                Text(L("No open PR for %1$@ → %2$@.", git.branch, base))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Button("PR 만들기") {
+                Button(L("Create PR")) {
                     if prTitleDraft.isEmpty { prTitleDraft = Self.titleFromBranch(git.branch) }
                     withAnimation(AnymorphMotion.fast) { showPRForm = true }
                 }
@@ -1222,18 +1222,18 @@ extension MorphCodeInspectorView {
 
     static func prStateLabel(_ state: String) -> String {
         switch state {
-        case "OPEN": return "열림"
-        case "MERGED": return "병합됨"
-        case "CLOSED": return "닫힘"
+        case "OPEN": return L("Open__v2")
+        case "MERGED": return L("Merged")
+        case "CLOSED": return L("Closed")
         default: return state.capitalized
         }
     }
 
     static func reviewLabel(_ status: String?) -> String? {
         switch status?.uppercased() {
-        case "APPROVED": return "승인됨"
-        case "CHANGES_REQUESTED": return "변경 요청"
-        case "REVIEW_REQUIRED": return "리뷰 대기"
+        case "APPROVED": return L("Approved")
+        case "CHANGES_REQUESTED": return L("Changes Requested")
+        case "REVIEW_REQUIRED": return L("Review Required")
         case .some(let raw) where !raw.isEmpty: return raw.capitalized
         default: return nil
         }
@@ -1276,14 +1276,14 @@ extension MorphCodeInspectorView {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.morphPlain)
-                .help(expanded ? "로그 접기" : "CI 로그 보기")
+                .help(expanded ? L("Collapse log") : L("View CI log"))
 
                 if failed {
-                    Button("실패 CI 수정 지시") {
+                    Button(L("Fix Failed CI")) {
                         instructCIFix(projectId: projectId, pr: pr, check: check)
                     }
                     .anymorphButton(size: .inline, appearance: .light)
-                    .help("실패한 체크 이름과 로그 끝부분을 입력창에 넣기")
+                    .help(L("Insert failed check name and log tail into composer"))
                 }
                 if let link = check.url, let url = URL(string: link) {
                     Button {
@@ -1294,7 +1294,7 @@ extension MorphCodeInspectorView {
                             .foregroundStyle(AnymorphColor.fgSecondary)
                     }
                     .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                    .help("GitHub에서 체크 열기")
+                    .help(L("Open check on GitHub"))
                 }
             }
             if expanded {
@@ -1308,7 +1308,7 @@ extension MorphCodeInspectorView {
         if let response = state.codeGitCILogsByKey[key] {
             let log = response.log.trimmingCharacters(in: .whitespacesAndNewlines)
             ScrollView {
-                Text(log.isEmpty ? "로그가 비어 있습니다." : log)
+                Text(log.isEmpty ? L("Log is empty.") : log)
                     .font(AnymorphFonts.font(.caption, weight: .base, monospaced: true))
                     .foregroundStyle(AnymorphColor.fgSecondary)
                     .textSelection(.enabled)
@@ -1321,11 +1321,11 @@ extension MorphCodeInspectorView {
         } else if loadingCheckLogs.contains(key) {
             HStack(spacing: 6) {
                 MorphRunningDots(dotSize: 2.0, spacing: 2.0)
-                Text("CI 로그 불러오는 중…")
+                Text(L("Loading CI log…"))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
             }
         } else {
-            Text("CI 로그를 불러오지 못했습니다.")
+            Text(L("Failed to load CI log."))
                 .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
         }
     }
@@ -1358,7 +1358,7 @@ extension MorphCodeInspectorView {
                 .suffix(80)
                 .joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            var parts = ["PR #\(pr.number)의 CI 체크 `\(check.name)`가 실패했습니다 (\(InspectorCheckSummary.label(for: check))). 로그를 보고 원인을 찾아 고쳐 주세요."]
+            var parts = [L("CI check `%2$@` on PR #%1$@ failed (%3$@). Please inspect the logs, find the root cause, and fix it.", pr.number, check.name, InspectorCheckSummary.label(for: check))]
             if let url = check.url, !url.isEmpty { parts.append(url) }
             if !tail.isEmpty { parts.append("```text\n\(tail)\n```") }
             state.insertCodeTextIntoComposer(parts.joined(separator: "\n\n"))
@@ -1390,7 +1390,7 @@ extension MorphCodeInspectorView {
             let comments = thread.comments.map { "- \($0.author): \($0.body.trimmingCharacters(in: .whitespacesAndNewlines))" }
             return (["`\(reviewLocation(thread))`"] + comments).joined(separator: "\n")
         }
-        return (["PR #\(prNumber) 리뷰 코멘트를 코드에 반영해 주세요."] + blocks).joined(separator: "\n\n")
+        return ([L("Please address the review comments on PR #%@ in the code.", prNumber)] + blocks).joined(separator: "\n\n")
     }
 
     @ViewBuilder
@@ -1408,11 +1408,11 @@ extension MorphCodeInspectorView {
                             Image(systemName: showReviewThreads ? "chevron.down" : "chevron.right")
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(AnymorphColor.fgQuaternary)
-                            Text("리뷰 코멘트")
+                            Text(L("Review Comments"))
                                 .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
-                            if !unresolved.isEmpty { AnymorphBadge("미해결 \(unresolved.count)") }
+                            if !unresolved.isEmpty { AnymorphBadge(L("%@ unresolved", unresolved.count)) }
                             if resolvedCount > 0 {
-                                Text("해결됨 \(resolvedCount)")
+                                Text(L("%@ resolved", resolvedCount))
                                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgQuaternary, tabular: true)
                             }
                             Spacer(minLength: 4)
@@ -1421,7 +1421,7 @@ extension MorphCodeInspectorView {
                     }
                     .buttonStyle(.morphPlain)
                     if !unresolved.isEmpty {
-                        Button("미해결 리뷰 전체 반영") {
+                        Button(L("Address All Unresolved")) {
                             state.insertCodeTextIntoComposer(Self.reviewInstruction(prNumber: pr.number, threads: unresolved))
                         }
                         .anymorphButton(size: .inline, appearance: .light)
@@ -1429,7 +1429,7 @@ extension MorphCodeInspectorView {
                 }
                 if showReviewThreads {
                     if unresolved.isEmpty {
-                        Text("모든 리뷰 스레드가 해결됐습니다.")
+                        Text(L("All review threads are resolved."))
                             .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                     }
                     ForEach(Array(Self.groupedReviewThreads(unresolved).enumerated()), id: \.element.location) { index, group in
@@ -1459,7 +1459,7 @@ extension MorphCodeInspectorView {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.morphPlain)
-            .help("파일 열기")
+            .help(L("Open file"))
 
             ForEach(threads) { thread in
                 VStack(alignment: .leading, spacing: 4) {
@@ -1475,11 +1475,11 @@ extension MorphCodeInspectorView {
                     }
                     HStack(spacing: 6) {
                         Spacer(minLength: 4)
-                        Button("반영 지시") {
+                        Button(L("Address")) {
                             state.insertCodeTextIntoComposer(Self.reviewInstruction(prNumber: pr.number, threads: [thread]))
                         }
                         .anymorphButton(size: .inline, appearance: .light)
-                        Button(resolvingReviewThreads.contains(thread.id) ? "해결 중…" : "해결") {
+                        Button(resolvingReviewThreads.contains(thread.id) ? L("Resolving…") : L("Resolve")) {
                             resolveReviewThread(projectId: projectId, pr: pr, thread: thread)
                         }
                         .anymorphButton(size: .inline, appearance: .ghost)
@@ -1527,14 +1527,14 @@ extension MorphCodeInspectorView {
                         Image(systemName: "sparkles")
                             .font(.system(size: 11, weight: .medium))
                     }
-                    Text("AI 리뷰")
+                    Text(L("AI Review"))
                         .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                 }
                 .foregroundStyle(AnymorphColor.fgSecondary)
             }
             .anymorphButton(size: .inline, appearance: .ghost)
             .disabled(state.isRunningCodeReview)
-            .help(diffScope == .branch ? "브랜치 변경을 AI로 리뷰" : "작업 트리 변경을 AI로 리뷰")
+            .help(diffScope == .branch ? L("Review branch changes with AI") : L("Review working tree changes with AI"))
             if isWide {
                 AnymorphSegmentControl(
                     items: InspectorDiffLayout.allCases,
@@ -1554,17 +1554,17 @@ extension MorphCodeInspectorView {
         let unstagedFiles = git.files.filter { $0.unstaged == true || $0.untracked == true || ($0.staged != true && $0.unstaged != true) }
 
         if git.files.isEmpty {
-            Text("변경된 파일이 없습니다.")
+            Text(L("No changed files."))
                 .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 .padding(.top, 2)
         } else {
             if !stagedFiles.isEmpty {
                 gitFileGroup(
-                    title: "스테이징됨 (\(stagedFiles.count))",
+                    title: L("Staged (%@)", stagedFiles.count),
                     files: stagedFiles,
                     mode: .staged,
                     projectId: projectId,
-                    bulkLabel: "모두 해제"
+                    bulkLabel: L("Unstage All")
                 ) {
                     Task { await state.unstageCodeGit(projectId: projectId, threadId: activeThread?.id, all: true) }
                 }
@@ -1574,11 +1574,11 @@ extension MorphCodeInspectorView {
 
             if !unstagedFiles.isEmpty {
                 gitFileGroup(
-                    title: "변경됨 (\(unstagedFiles.count))",
+                    title: L("Changes (%@)", unstagedFiles.count),
                     files: unstagedFiles,
                     mode: .unstaged,
                     projectId: projectId,
-                    bulkLabel: "모두 스테이징"
+                    bulkLabel: L("Stage All")
                 ) {
                     Task { await state.stageCodeGit(projectId: projectId, threadId: activeThread?.id, all: true) }
                 }
@@ -1591,7 +1591,7 @@ extension MorphCodeInspectorView {
         let canCommit = !isCommitting && !trimmed.isEmpty && (hasStaged || amendCommit)
         return groupedPanel {
             HStack(spacing: 6) {
-                AnymorphTextField(amendCommit ? "수정할 커밋 메시지…" : "커밋 메시지 입력…", text: $commitMessage, appearance: .outlined) {
+                AnymorphTextField(amendCommit ? L("Amended commit message…") : L("Commit message…"), text: $commitMessage, appearance: .outlined) {
                     submitCommit(projectId: projectId, hasStaged: hasStaged)
                 }
                 Button {
@@ -1604,23 +1604,23 @@ extension MorphCodeInspectorView {
                             Image(systemName: "sparkles")
                                 .font(.system(size: 11, weight: .medium))
                         }
-                        Text("AI 메시지")
+                        Text(L("AI Message"))
                             .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                     }
                     .foregroundStyle(AnymorphColor.fgSecondary)
                 }
                 .anymorphButton(size: .inline, appearance: .ghost)
                 .disabled(isGeneratingCommitMessage)
-                .help("변경 내용으로 커밋 메시지 생성")
+                .help(L("Generate commit message from changes"))
             }
             HStack(spacing: 8) {
-                InspectorCheckbox(title: "Amend (직전 커밋 수정)", isOn: $amendCommit)
+                InspectorCheckbox(title: L("Amend last commit"), isOn: $amendCommit)
                 Spacer(minLength: 4)
                 if !hasStaged && !amendCommit {
-                    Text("스테이징한 파일이 없습니다")
+                    Text(L("No staged files"))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgQuaternary)
                 }
-                Button(isCommitting ? "커밋 중…" : (amendCommit ? "Amend 커밋" : "커밋")) {
+                Button(isCommitting ? L("Committing…") : (amendCommit ? L("Amend Commit") : L("Commits"))) {
                     submitCommit(projectId: projectId, hasStaged: hasStaged)
                 }
                 .morphPill(.primary)
@@ -1666,7 +1666,7 @@ extension MorphCodeInspectorView {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
                     MorphDropdown(placement: .belowLeading, width: 260, name: "code-branch-diff-base") {
-                        MorphMenuSectionHeader("비교할 base 브랜치")
+                        MorphMenuSectionHeader(L("Compare Base Branch"))
                         ForEach((git?.branches ?? []).filter { $0 != diff.headBranch }, id: \.self) { br in
                             MorphMenuItem(br, isSelected: br == base, id: "diff-base-\(br)") {
                                 branchDiffBase = br
@@ -1681,14 +1681,14 @@ extension MorphCodeInspectorView {
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     AnymorphBadge("↑\(diff.ahead) ↓\(diff.behind)")
-                        .help("base보다 앞선 커밋 \(diff.ahead)개 · 뒤처진 커밋 \(diff.behind)개")
+                        .help(L("%1$@ ahead · %2$@ behind base", diff.ahead, diff.behind))
                 }
                 if diff.files.isEmpty {
-                    Text("\(base) 대비 변경된 파일이 없습니다.")
+                    Text(L("No changed files compared to %@.", base))
                         .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 } else {
                     gitFileGroup(
-                        title: "브랜치 변경 (\(diff.files.count)) · +\(diff.files.reduce(0) { $0 + $1.additions }) −\(diff.files.reduce(0) { $0 + $1.deletions })",
+                        title: L("Branch Changes (%1$@) · +%2$@ −%3$@", diff.files.count, diff.files.reduce(0) { $0 + $1.additions }, diff.files.reduce(0) { $0 + $1.deletions }),
                         files: diff.files,
                         mode: .branch,
                         projectId: projectId,
@@ -1700,7 +1700,7 @@ extension MorphCodeInspectorView {
         } else {
             HStack(spacing: 8) {
                 MorphRunningDots(dotSize: 2.2, spacing: 2.0)
-                Text("브랜치 비교 불러오는 중…")
+                Text(L("Loading branch comparison…"))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
             }
         }
@@ -1715,17 +1715,17 @@ extension MorphCodeInspectorView {
             if state.isLoadingCodeCommitLog {
                 HStack(spacing: 8) {
                     MorphRunningDots(dotSize: 2.2, spacing: 2.0)
-                    Text("커밋 기록 불러오는 중…")
+                    Text(L("Loading commit history…"))
                         .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 }
             } else {
-                Text("커밋 기록이 없습니다.")
+                Text(L("No commit history."))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
             }
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    sectionTitle("최근 커밋 (\(commits.count))")
+                    sectionTitle(L("Recent Commits (%@)", commits.count))
                     Spacer(minLength: 4)
                     if state.isLoadingCodeCommitLog {
                         MorphRunningDots(dotSize: 2.0, spacing: 2.0)
@@ -1796,7 +1796,7 @@ extension MorphCodeInspectorView {
     private func commitFiles(projectId: String, sha: String) -> some View {
         if let diff = state.codeGitCommitDiffByKey["\(projectId)|\(sha)"], let hunksByPath = commitHunks[sha] {
             if diff.files.isEmpty {
-                Text("이 커밋에서 바뀐 파일이 없습니다.")
+                Text(L("No files changed in this commit."))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                     .padding(10)
             } else {
@@ -1810,7 +1810,7 @@ extension MorphCodeInspectorView {
         } else {
             HStack(spacing: 6) {
                 MorphRunningDots(dotSize: 2.0, spacing: 2.0)
-                Text("커밋 diff 불러오는 중…")
+                Text(L("Loading commit diff…"))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
             }
             .padding(10)
@@ -1856,7 +1856,7 @@ extension MorphCodeInspectorView {
             if expanded {
                 AnymorphDivider()
                 if hunks.isEmpty {
-                    Text("표시할 텍스트 diff가 없습니다.")
+                    Text(L("No text diff to display."))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                         .padding(10)
                 } else {
@@ -1900,7 +1900,7 @@ extension MorphCodeInspectorView {
         } else if state.isRunningCodeReview {
             HStack(spacing: 8) {
                 MorphRunningDots(dotSize: 2.2, spacing: 2.0)
-                Text("AI가 변경 내용을 리뷰하는 중…")
+                Text(L("AI is reviewing changes…"))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
             }
         }
@@ -1920,10 +1920,10 @@ extension MorphCodeInspectorView {
                         Image(systemName: "sparkles")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(AnymorphColor.fgSecondary)
-                        Text("AI 리뷰")
+                        Text(L("AI Review"))
                             .anymorphText(.footnote, weight: .strong, color: AnymorphColor.fgPrimary)
-                        AnymorphBadge(result.scope == "branch" ? "브랜치" : "작업 트리")
-                        AnymorphBadge(findings.isEmpty ? "지적 없음" : "\(findings.count)개 항목")
+                        AnymorphBadge(result.scope == "branch" ? L("Branch") : L("Working Tree"))
+                        AnymorphBadge(findings.isEmpty ? L("No Issues") : L("%@ items", findings.count))
                         if state.isRunningCodeReview {
                             MorphRunningDots(dotSize: 2.0, spacing: 2.0)
                         }
@@ -1933,7 +1933,7 @@ extension MorphCodeInspectorView {
                 }
                 .buttonStyle(.morphPlain)
                 if !findings.isEmpty {
-                    Button("전체 수정 지시") {
+                    Button(L("Fix All")) {
                         state.insertCodeTextIntoComposer(Self.reviewFixInstruction(findings))
                     }
                     .anymorphButton(size: .inline, appearance: .light)
@@ -1944,7 +1944,7 @@ extension MorphCodeInspectorView {
                     MorphLucideIcon(.x, size: 11)
                 }
                 .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                .help("리뷰 결과 닫기")
+                .help(L("Close review results"))
             }
 
             if showReviewResult {
@@ -1995,7 +1995,7 @@ extension MorphCodeInspectorView {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.morphPlain)
-                .help("파일 열기")
+                .help(L("Open file"))
             }
             if !finding.detail.isEmpty {
                 Text(finding.detail)
@@ -2013,7 +2013,7 @@ extension MorphCodeInspectorView {
             }
             HStack {
                 Spacer(minLength: 4)
-                Button("수정 지시") {
+                Button(L("Fix")) {
                     state.insertCodeTextIntoComposer(Self.reviewFixInstruction([finding]))
                 }
                 .anymorphButton(size: .inline, appearance: .light)
@@ -2032,10 +2032,10 @@ extension MorphCodeInspectorView {
 
     static func severityLabel(_ severity: String) -> String {
         switch severityRank(severity) {
-        case 0: return "치명"
-        case 1: return "높음"
-        case 2: return "보통"
-        default: return "낮음"
+        case 0: return L("Critical")
+        case 1: return L("High")
+        case 2: return L("Medium")
+        default: return L("Low")
         }
     }
 
@@ -2046,14 +2046,14 @@ extension MorphCodeInspectorView {
     static func reviewFixInstruction(_ findings: [CodeReviewFinding]) -> String {
         let blocks = findings.map { finding -> String in
             var lines = ["[\(severityLabel(finding.severity))] \(finding.title)"]
-            if !finding.file.isEmpty { lines.append("- 위치: `\(findingLocation(finding))`") }
-            if !finding.detail.isEmpty { lines.append("- 내용: \(finding.detail)") }
+            if !finding.file.isEmpty { lines.append(L("- Location: `%@`", findingLocation(finding))) }
+            if !finding.detail.isEmpty { lines.append(L("- Details: %@", finding.detail)) }
             if let suggestion = finding.suggestion?.trimmingCharacters(in: .whitespacesAndNewlines), !suggestion.isEmpty {
-                lines.append("- 제안: \(suggestion)")
+                lines.append(L("- Suggestion: %@", suggestion))
             }
             return lines.joined(separator: "\n")
         }
-        return (["AI 코드 리뷰에서 나온 아래 항목을 수정해 주세요."] + blocks).joined(separator: "\n\n")
+        return ([L("Please fix the following items from the AI code review.")] + blocks).joined(separator: "\n\n")
     }
 
     // MARK: File groups & diffs
@@ -2146,7 +2146,7 @@ extension MorphCodeInspectorView {
                         .font(.system(size: 10, weight: .medium))
                 }
                 .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                .help("파일 열기")
+                .help(L("Open file"))
 
                 switch mode {
                 case .staged:
@@ -2157,7 +2157,7 @@ extension MorphCodeInspectorView {
                             .font(.system(size: 10, weight: .semibold))
                     }
                     .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                    .help("스테이징 해제")
+                    .help(L("Unstage"))
                 case .unstaged:
                     Button {
                         Task { await state.stageCodeGit(projectId: projectId, threadId: tid, path: file.path) }
@@ -2166,7 +2166,7 @@ extension MorphCodeInspectorView {
                             .font(.system(size: 10, weight: .semibold))
                     }
                     .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                    .help("스테이징")
+                    .help(L("Stage"))
 
                     Button {
                         Task { await state.revertCodeFile(projectId: projectId, threadId: tid, path: file.path) }
@@ -2174,7 +2174,7 @@ extension MorphCodeInspectorView {
                         MorphLucideIcon(.undo, size: 11.5)
                     }
                     .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                    .help("파일 변경 되돌리기")
+                    .help(L("Discard file changes"))
                 case .branch:
                     EmptyView()
                 }
@@ -2204,7 +2204,7 @@ extension MorphCodeInspectorView {
     private func workingTreeDiff(projectId: String, path: String, staged: Bool) -> some View {
         if let fileDiff = state.cachedCodeGitFileDiff(projectId: projectId, threadId: activeThread?.id, path: path, staged: staged) {
             if fileDiff.hunks.isEmpty {
-                Text("표시할 텍스트 diff가 없습니다.")
+                Text(L("No text diff to display."))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                     .padding(10)
             } else {
@@ -2214,16 +2214,16 @@ extension MorphCodeInspectorView {
                     guard canAct else { return [] }
                     if staged {
                         return [
-                            InspectorHunkAction(id: "unstage", title: "해제", isProminent: false) {
+                            InspectorHunkAction(id: "unstage", title: L("Unstage__v2"), isProminent: false) {
                                 Task { await state.unstageCodeGit(projectId: projectId, threadId: tid, path: path, hunkIndex: hunk.index) }
                             },
                         ]
                     }
                     return [
-                        InspectorHunkAction(id: "stage", title: "스테이징", isProminent: true) {
+                        InspectorHunkAction(id: "stage", title: L("Stage"), isProminent: true) {
                             Task { await state.stageCodeGit(projectId: projectId, threadId: tid, path: path, hunkIndex: hunk.index) }
                         },
-                        InspectorHunkAction(id: "discard", title: "되돌리기", isProminent: false) {
+                        InspectorHunkAction(id: "discard", title: L("Revert"), isProminent: false) {
                             Task { await state.discardCodeGitHunk(projectId: projectId, threadId: tid, path: path, hunkIndex: hunk.index) }
                         },
                     ]
@@ -2232,7 +2232,7 @@ extension MorphCodeInspectorView {
         } else {
             HStack(spacing: 6) {
                 MorphRunningDots(dotSize: 2.0, spacing: 2.0)
-                Text("Diff 불러오는 중…")
+                Text(L("Loading Diff…"))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
             }
             .padding(10)
@@ -2244,7 +2244,7 @@ extension MorphCodeInspectorView {
         if let hunks = branchHunks[path], !hunks.isEmpty {
             hunkList(path: path, hunks: hunks) { _ in [] }
         } else {
-            Text("표시할 텍스트 diff가 없습니다.")
+            Text(L("No text diff to display."))
                 .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                 .padding(10)
         }
@@ -2317,7 +2317,7 @@ extension MorphCodeInspectorView {
                                 .foregroundStyle(AnymorphColor.fgSecondary)
                         }
                         .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                        .help("파일 목록 새로고침")
+                        .help(L("Refresh file list"))
                     }
                 }
                 .padding(.horizontal, 14)
@@ -2365,20 +2365,20 @@ extension MorphCodeInspectorView {
             case .loading:
                 HStack(spacing: 8) {
                     MorphRunningDots(dotSize: 2.2, spacing: 2.0)
-                    Text("파일 목록 불러오는 중…")
+                    Text(L("Loading files…"))
                         .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             case .failed(let message):
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("파일 목록을 불러오지 못했습니다.")
+                    Text(L("Failed to load files."))
                         .anymorphText(.footnote, weight: .emphasis, color: AnymorphColor.fgSecondary)
                     if let message, !message.isEmpty {
                         Text(message)
                             .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                             .lineLimit(2)
                     }
-                    Button("다시 시도") {
+                    Button(L("Retry")) {
                         Task { await state.loadCodeWorkspaceTree(projectId: pid, threadId: tid, path: "") }
                     }
                     .morphPill(.secondary, height: 24)
@@ -2387,7 +2387,7 @@ extension MorphCodeInspectorView {
             case .loaded:
                 let rows = visibleTreeRows(projectId: pid, threadId: tid)
                 if rows.isEmpty {
-                    Text("이 폴더에 파일이 없습니다.")
+                    Text(L("No files in this folder."))
                         .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
@@ -2399,7 +2399,7 @@ extension MorphCodeInspectorView {
                 }
             }
         } else {
-            Text("프로젝트를 선택하면 파일이 표시됩니다.")
+            Text(L("Select a project to view files."))
                 .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -2481,14 +2481,14 @@ extension MorphCodeInspectorView {
                         .anymorphText(.caption, weight: .strong, color: AnymorphColor.fgSecondary, monospaced: true)
                 }
                 .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                .help("입력창에 @\(entry.path) 추가")
+                .help(L("Add @%@ to composer", entry.path))
             }
             .padding(.vertical, 2)
             .padding(.horizontal, 4)
             .background(RoundedRectangle(cornerRadius: AnymorphRadius.sm, style: .continuous).fill(Color.clear))
             .contextMenu {
                 if !entry.isDir {
-                    Button("파일 열기") {
+                    Button(L("Open file")) {
                         state.openCodeFileInReader(projectId: projectId, threadId: threadId, path: entry.path, line: nil)
                     }
                     #if os(macOS)
@@ -2498,13 +2498,13 @@ extension MorphCodeInspectorView {
                         threadId: threadId,
                         isLocal: state.isLocalCodeProject(projectId)
                     ) {
-                        Button("Finder에서 보기") {
+                        Button(L("Reveal in Finder")) {
                             NSWorkspace.shared.activateFileViewerSelecting([localURL])
                         }
                     }
                     #endif
                 }
-                Button("입력창에 @멘션 추가") { insertMention(entry.path) }
+                Button(L("Add @Mention to Composer")) { insertMention(entry.path) }
             }
         } else {
             let path = row.loadingPath ?? ""
@@ -2518,12 +2518,12 @@ extension MorphCodeInspectorView {
                 switch nodeState {
                 case .loading, .loaded:
                     MorphRunningDots(dotSize: 1.8, spacing: 1.8)
-                    Text("불러오는 중…")
+                    Text(L("Loading…"))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                 case .failed:
-                    Text("폴더를 불러오지 못했습니다.")
+                    Text(L("Failed to load folder."))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
-                    Button("다시 시도") {
+                    Button(L("Retry")) {
                         Task { await state.loadCodeWorkspaceTree(projectId: projectId, threadId: threadId, path: path) }
                     }
                     .morphPill(.secondary, height: 20)
@@ -2586,7 +2586,7 @@ extension MorphCodeInspectorView {
 
     private var artifactsPane: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Documents & Artifacts")
+            Text(L("Documents & Artifacts"))
                 .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
 
             let items = state.codeArtifacts.filter { art in
@@ -2595,7 +2595,7 @@ extension MorphCodeInspectorView {
             }
 
             if items.isEmpty {
-                Text("No artifacts created in this project yet.")
+                Text(L("No artifacts created in this project yet."))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
             } else {
                 ForEach(items) { art in
@@ -2707,7 +2707,7 @@ extension MorphCodeInspectorView {
             terminalActionBar(session: session, sessionKey: activeKey, projectId: pid, threadId: threadId)
 
             if pid.isEmpty {
-                Text("프로젝트를 선택하면 터미널을 열 수 있습니다.")
+                Text(L("Select a project to open Terminal."))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .padding(14)
@@ -2801,7 +2801,7 @@ extension MorphCodeInspectorView {
             #if os(iOS)
             .keyboardShortcut("f", modifiers: .command)
             #endif
-            .help("터미널 검색 (⌘F)")
+            .help(L("Find in Terminal (⌘F)"))
 
             Button {
                 guard !projectId.isEmpty, !activeKey.isEmpty else { return }
@@ -2816,12 +2816,12 @@ extension MorphCodeInspectorView {
                 HStack(spacing: 4) {
                     Image(systemName: isWide ? "rectangle.split.2x1" : "rectangle.split.1x2")
                         .font(.system(size: 10.5, weight: .medium))
-                    Text("Split")
+                    Text(L("Split"))
                 }
             }
             .anymorphButton(size: .inline, appearance: isSplit ? .secondary : .ghost)
             .disabled(projectId.isEmpty)
-            .help(isSplit ? "분할 닫기" : "터미널을 두 개로 나누기")
+            .help(isSplit ? L("Close split") : L("Split Terminal"))
             .accessibilityAddTraits(isSplit ? .isSelected : [])
 
             Button {
@@ -2834,7 +2834,7 @@ extension MorphCodeInspectorView {
             }
             .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
             .disabled(projectId.isEmpty)
-            .help("새 터미널 탭")
+            .help(L("New Terminal tab"))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -2872,7 +2872,7 @@ extension MorphCodeInspectorView {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.morphPlain)
-                .help("탭 닫기")
+                .help(L("Close tab"))
             }
         }
         .padding(.horizontal, 8)
@@ -2898,20 +2898,20 @@ extension MorphCodeInspectorView {
                         .fixedSize()
                 }
                 if let code = session?.exitCode, !running {
-                    AnymorphBadge("exit \(code)")
+                    AnymorphBadge(L("exit %@", code))
                         .fixedSize()
                 }
 
                 if !scripts.isEmpty {
                     MorphDropdown(placement: .belowTrailing, width: 280, name: "code-terminal-scripts") {
-                        MorphMenuSectionHeader("프로젝트 스크립트")
+                        MorphMenuSectionHeader(L("Project Scripts"))
                         ForEach(scripts) { script in
                             MorphMenuItem(script.name, subtitle: script.command, icon: .symbol("play"), isEnabled: running, id: "script-\(script.id)") {
                                 Task { await state.sendCodeTerminalInput(sessionKey: sessionKey, projectId: projectId, data: script.command + "\r") }
                             }
                         }
                     } label: {
-                        toolLabel("스크립트", icon: "play", showsChevron: true)
+                        toolLabel(L("Scripts"), icon: "play", showsChevron: true)
                     }
                     .fixedSize()
                     .disabled(projectId.isEmpty)
@@ -2925,7 +2925,7 @@ extension MorphCodeInspectorView {
                 .buttonStyle(.morphPlain)
                 .fixedSize()
                 .disabled(sessionKey.isEmpty)
-                .help("최근 터미널 출력을 입력창에 넣기")
+                .help(L("Insert recent Terminal output into composer"))
 
                 Button {
                     guard !sessionKey.isEmpty else { return }
@@ -2939,7 +2939,7 @@ extension MorphCodeInspectorView {
                         .foregroundStyle(AnymorphColor.fgSecondary)
                 }
                 .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                .help("지우기 (⌘K)")
+                .help(L("Clear (⌘K)"))
 
                 Button {
                     guard !projectId.isEmpty else { return }
@@ -2959,7 +2959,7 @@ extension MorphCodeInspectorView {
                         .foregroundStyle(AnymorphColor.fgSecondary)
                 }
                 .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                .help("터미널 세션 재시작")
+                .help(L("Restart Terminal session"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -2984,7 +2984,7 @@ extension MorphCodeInspectorView {
                         Image(systemName: showAgentLog ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(AnymorphColor.fgQuaternary)
-                        Text("Agent command history (\(termBlocks.count))")
+                        Text(L("Agent command history (%@)", termBlocks.count))
                             .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
                         Spacer()
                     }
@@ -3005,7 +3005,7 @@ extension MorphCodeInspectorView {
                                             .lineLimit(2)
                                         Spacer()
                                         if let code = blk.exitCode, code != 0 {
-                                            Text("exit \(code)")
+                                            Text(L("exit %@", code))
                                                 .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary, monospaced: true)
                                         }
                                     }
@@ -3105,7 +3105,7 @@ struct InspectorTerminalArea: View {
 
     private func searchBar(matchCount: Int, index: Int) -> some View {
         HStack(spacing: 6) {
-            AnymorphTextField("터미널에서 찾기", text: $query, leadingSystemImage: "magnifyingglass", appearance: .filled, focusOnAppear: true) {
+            AnymorphTextField(L("Find in Terminal"), text: $query, leadingSystemImage: "magnifyingglass", appearance: .filled, focusOnAppear: true) {
                 step(1, count: matchCount, from: index)
             }
             .onKeyPress(.escape) {
@@ -3124,7 +3124,7 @@ struct InspectorTerminalArea: View {
             }
             .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
             .disabled(matchCount == 0)
-            .help("이전 결과")
+            .help(L("Previous match"))
             Button {
                 step(1, count: matchCount, from: index)
             } label: {
@@ -3134,14 +3134,14 @@ struct InspectorTerminalArea: View {
             }
             .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
             .disabled(matchCount == 0)
-            .help("다음 결과")
+            .help(L("Next match"))
             Button {
                 close()
             } label: {
                 MorphLucideIcon(.x, size: 11)
             }
             .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-            .help("검색 닫기 (Esc)")
+            .help(L("Close search (Esc)"))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
@@ -3193,7 +3193,7 @@ struct InspectorCheckbox: View {
         }
         .buttonStyle(.morphPlain)
         .accessibilityLabel(title)
-        .accessibilityValue(isOn ? "켬" : "끔")
+        .accessibilityValue(isOn ? L("On") : L("Off"))
     }
 }
 
@@ -3220,10 +3220,10 @@ struct InspectorCheckSummary {
 
     var label: String {
         var parts: [String] = []
-        if passed > 0 { parts.append("통과 \(passed)") }
-        if failed > 0 { parts.append("실패 \(failed)") }
-        if running > 0 { parts.append("진행 \(running)") }
-        return parts.isEmpty ? "체크 없음" : parts.joined(separator: " · ")
+        if passed > 0 { parts.append(L("%@ passed", passed)) }
+        if failed > 0 { parts.append(L("%@ failed__v2", failed)) }
+        if running > 0 { parts.append(L("%@ running", running)) }
+        return parts.isEmpty ? L("No checks") : parts.joined(separator: " · ")
     }
 
     /// The checks as one state: failed when any failed, running while any runs, passed otherwise.
@@ -3249,9 +3249,9 @@ struct InspectorCheckSummary {
 
     static func label(for check: CodeGitCheckRun) -> String {
         switch outcome(check) {
-        case .passed: return check.conclusion.lowercased() == "skipped" ? "건너뜀" : "통과"
-        case .failed: return "실패"
-        case .running: return check.status.lowercased() == "queued" ? "대기" : "진행 중"
+        case .passed: return check.conclusion.lowercased() == "skipped" ? L("Skipped") : L("Passed")
+        case .failed: return L("Failed")
+        case .running: return check.status.lowercased() == "queued" ? L("Queued") : L("In Progress")
         }
     }
 }
@@ -3641,14 +3641,14 @@ struct InspectorHunkView: View {
                 HStack(spacing: 3) {
                     Image(systemName: "text.bubble")
                         .font(.system(size: 10, weight: .medium))
-                    Text("수정 요청")
+                    Text(L("Request changes"))
                         .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                 }
                 .foregroundStyle(AnymorphColor.fgSecondary)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.morphPlain)
-            .help("이 hunk에 대한 수정 요청을 입력창에 추가")
+            .help(L("Add a change request for this hunk to the composer"))
             ForEach(actions) { action in
                 Button(action.title, action: action.perform)
                     .buttonStyle(.morphPlain)
@@ -3730,7 +3730,7 @@ struct InspectorHunkView: View {
         }
         .contextMenu {
             if row.kind != .meta {
-                Button("이 줄 수정 요청") { openReview(row.id) }
+                Button(L("Request Change on This Line")) { openReview(row.id) }
             }
         }
     }
@@ -3776,7 +3776,7 @@ struct InspectorHunkView: View {
         }
         .contextMenu {
             if let anchor = pair.anchor, anchor.kind != .meta {
-                Button("이 줄 수정 요청") { openReview(anchor.id) }
+                Button(L("Request Change on This Line")) { openReview(anchor.id) }
             }
         }
     }
@@ -3797,20 +3797,20 @@ struct InspectorHunkView: View {
         }
         .buttonStyle(.morphPlain)
         .padding(.trailing, 4)
-        .help("이 줄 수정 요청")
+        .help(L("Request Change on This Line"))
     }
 
     private func reviewBox(lineRange: String?, snippet: String) -> some View {
         let fileName = URL(fileURLWithPath: path).lastPathComponent
         let trimmed = reviewDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: 6) {
-            Text(lineRange.map { "\(fileName):\($0) 수정 요청" } ?? "\(fileName) 수정 요청")
+            Text(lineRange.map { L("Request Change: %1$@:%2$@", fileName, $0) } ?? L("Request Change: %@", fileName))
                 .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary, monospaced: true)
             HStack(spacing: 6) {
-                AnymorphTextField("에이전트에게 요청할 수정 내용…", text: $reviewDraft, appearance: .outlined, focusOnAppear: true) {
+                AnymorphTextField(L("Describe the change to request…"), text: $reviewDraft, appearance: .outlined, focusOnAppear: true) {
                     submitReview(lineRange: lineRange, snippet: snippet)
                 }
-                Button("추가") { submitReview(lineRange: lineRange, snippet: snippet) }
+                Button(L("Add")) { submitReview(lineRange: lineRange, snippet: snippet) }
                     .morphPill(.primary)
                     .disabled(trimmed.isEmpty)
                 Button {
@@ -3820,7 +3820,7 @@ struct InspectorHunkView: View {
                     MorphLucideIcon(.x, size: 11)
                 }
                 .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                .help("취소")
+                .help(L("Cancel"))
             }
         }
         .padding(8)

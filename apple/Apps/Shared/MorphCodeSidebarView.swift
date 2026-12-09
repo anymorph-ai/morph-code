@@ -134,7 +134,7 @@ public struct MorphCodeSidebarView: View {
                     .morphListTextSize()
             } else {
                 HStack(spacing: 6) {
-                    AnymorphTextField("Search threads…", text: $query, leadingSystemImage: "magnifyingglass", appearance: .filled)
+                    AnymorphTextField(L("Search threads…"), text: $query, leadingSystemImage: "magnifyingglass", appearance: .filled)
                     newThreadMenu
                 }
                 .padding(.horizontal, 12)
@@ -161,9 +161,9 @@ public struct MorphCodeSidebarView: View {
         }
         .morphDialog(item: $projectPendingDelete) { project in
             MorphDialogContent(
-                title: "이 프로젝트를 삭제할까요?",
-                message: "‘\(project.name)’의 스레드가 모두 지워집니다. 폴더의 파일은 그대로 남습니다.",
-                confirmTitle: "프로젝트 삭제",
+                title: L("Delete Project?"),
+                message: L("All threads in “%@” will be deleted. Files in the folder will not be affected.", project.name),
+                confirmTitle: L("Delete Project"),
                 isDestructive: true
             ) { _ in
                 await state.deleteCodeProject(id: project.id)
@@ -190,7 +190,7 @@ public struct MorphCodeSidebarView: View {
                 onOpen()
             }
             MorphMenuDivider()
-            MorphMenuItem("Import local CLI session", subtitle: "Claude Code · Codex", icon: .symbol("square.and.arrow.down"), id: "import-cli-session") {
+            MorphMenuItem(L("Import local CLI session"), subtitle: "Claude Code · Codex", icon: .symbol("square.and.arrow.down"), id: "import-cli-session") {
                 state.isCLISessionImportSheetPresented = true
             }
         } label: {
@@ -200,8 +200,8 @@ public struct MorphCodeSidebarView: View {
                 .frame(width: 32, height: 32)
                 .modifier(MorphComposerHoverPlate(cornerRadius: AnymorphRadius.xxxl))
         }
-        .help("New Thread")
-        .accessibilityLabel("New Thread")
+        .help(L("New Thread"))
+        .accessibilityLabel(L("New Thread"))
     }
 
     /// A list, so rows take swipe actions and the phone's list pulls to refresh: the folder projects in fixed user
@@ -216,9 +216,9 @@ public struct MorphCodeSidebarView: View {
         let pinnedSection = CodeThread.pinnedSectionIds(in: state.listedCodeThreads)
         let pinned = pinnedThreads(pinnedSection, hiding: runIds, snippets: snippets, now: now)
         let archivedSearchMatches = matchingArchivedCount(snippets: snippets)
-        return List {
+        let listContent = Group {
             if !pinned.isEmpty {
-                sectionCaption("Pinned")
+                sectionCaption(L("Pinned"))
                     .sidebarListRow(top: 6)
                 ForEach(pinned) { entry in
                     if entry.startsCalmGroup {
@@ -236,7 +236,7 @@ public struct MorphCodeSidebarView: View {
                 }
             }
             if projects.isEmpty {
-                MorphSidebarRow("Add Folder", action: { state.pickCodeFolder() }) {
+                MorphSidebarRow(L("Add Folder"), action: { state.pickCodeFolder() }) {
                     Image(systemName: "folder.badge.plus")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(AnymorphColor.fgSecondary)
@@ -262,7 +262,9 @@ public struct MorphCodeSidebarView: View {
                         Image(systemName: "archivebox")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(AnymorphColor.fgTertiary)
-                        Text("Show \(archivedSearchMatches) archived match\(archivedSearchMatches == 1 ? "" : "es")")
+                        Text(archivedSearchMatches == 1
+                             ? L("Show 1 archived match")
+                             : L("Show %@ archived matches", archivedSearchMatches))
                             .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                         Spacer(minLength: 4)
                         Image(systemName: "chevron.right")
@@ -277,12 +279,24 @@ public struct MorphCodeSidebarView: View {
                 .sidebarListRow(top: 8)
             }
         }
+        #if os(macOS)
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                listContent
+            }
+            .padding(.bottom, 16)
+        }
+        .scrollIndicators(.never)
+        .animation(AnymorphMotion.base, value: state.listedCodeThreads.map(\.id))
+        .animation(AnymorphMotion.fast, value: projects.map(\.id))
+        #else
+        return List {
+            listContent
+        }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.never)
-        #if os(iOS)
         .scrollDismissesKeyboard(.immediately)
-        #endif
         .contentMargins(.bottom, 16, for: .scrollContent)
         .environment(\.defaultMinListRowHeight, 0)
         .animation(AnymorphMotion.base, value: state.listedCodeThreads.map(\.id))
@@ -290,6 +304,7 @@ public struct MorphCodeSidebarView: View {
         .refreshable {
             await state.refreshCodeState()
         }
+        #endif
     }
 
     private var calmGroupDivider: some View {
@@ -312,7 +327,7 @@ public struct MorphCodeSidebarView: View {
         )
         let status = summary.headerStatus(isExpanded: false)
         return MorphSidebarRow(
-            "Scheduled",
+            L("Scheduled"),
             isSelected: state.isCodeScheduledOpen,
             action: { state.openCodeScheduled() },
             leading: {
@@ -342,9 +357,9 @@ public struct MorphCodeSidebarView: View {
                 Image(systemName: "chevron.left")
             }
             .morphRound(diameter: 28)
-            .help("프로젝트로 돌아가기")
-            .accessibilityLabel("프로젝트로 돌아가기")
-            Text("Scheduled")
+            .help(L("Back to Projects"))
+            .accessibilityLabel(L("Back to Projects"))
+            Text(L("Scheduled"))
                 .anymorphText(.headline, weight: .strong, color: AnymorphColor.fgPrimary)
             Spacer(minLength: 0)
         }
@@ -360,8 +375,8 @@ public struct MorphCodeSidebarView: View {
         let schedules = state.codeSchedules
         let active = schedules.filter(\.enabled)
         let paused = schedules.filter { !$0.enabled }
-        return List {
-            MorphSidebarRow("새 작업", action: { state.editCodeSchedule() }) {
+        let listContent = Group {
+            MorphSidebarRow(L("New Thread__v3"), action: { state.editCodeSchedule() }) {
                 Image(systemName: "plus")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(AnymorphColor.fgSecondary)
@@ -371,7 +386,7 @@ public struct MorphCodeSidebarView: View {
             }
             .sidebarListRow()
             if !active.isEmpty {
-                sectionCaption("활성")
+                sectionCaption(L("Active"))
                     .sidebarListRow(top: 10)
                 ForEach(active) { schedule in
                     scheduleRow(schedule)
@@ -379,7 +394,7 @@ public struct MorphCodeSidebarView: View {
                 }
             }
             if !paused.isEmpty {
-                sectionCaption("꺼짐")
+                sectionCaption(L("Off__v2"))
                     .sidebarListRow(top: 10)
                 ForEach(paused) { schedule in
                     scheduleRow(schedule)
@@ -387,17 +402,28 @@ public struct MorphCodeSidebarView: View {
                 }
             }
         }
+        #if os(macOS)
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                listContent
+            }
+            .padding(.bottom, 16)
+        }
+        .scrollIndicators(.never)
+        #else
+        return List {
+            listContent
+        }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.never)
-        #if os(iOS)
         .scrollDismissesKeyboard(.immediately)
-        #endif
         .contentMargins(.bottom, 16, for: .scrollContent)
         .environment(\.defaultMinListRowHeight, 0)
         .refreshable {
             await state.refreshCodeState()
         }
+        #endif
     }
 
     /// A task by its name, with when it runs next and how often, or its full rule once turned off. Shows the
@@ -459,7 +485,7 @@ public struct MorphCodeSidebarView: View {
                 .sidebarListRow(top: 6)
             if expanded {
                 if items.isEmpty {
-                    Text("스레드 없음")
+                    Text(L("No Threads"))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgQuaternary)
                         // In line with the threads' titles.
                         .padding(.leading, 10)
@@ -528,8 +554,8 @@ public struct MorphCodeSidebarView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.morphPlain)
-            .help("\(project.name)에 새 스레드")
-            .accessibilityLabel("\(project.name)에 새 스레드")
+            .help(L("New thread in %@", project.name))
+            .accessibilityLabel(L("New thread in %@", project.name))
         }
         .padding(.horizontal, 8)
         .frame(height: 30)
@@ -587,7 +613,7 @@ public struct MorphCodeSidebarView: View {
             Button {
                 startThread(in: project)
             } label: {
-                Label("새 스레드", systemImage: "square.and.pencil")
+                Label(L("New Thread"), systemImage: "square.and.pencil")
             }
             if let idx = projectIndex, projects.count > 1 {
                 Divider()
@@ -597,7 +623,7 @@ public struct MorphCodeSidebarView: View {
                             state.reorderCodeProject(moving: project.id, to: projects[idx - 1].id)
                         }
                     } label: {
-                        Label("위로 이동", systemImage: "arrow.up")
+                        Label(L("Move Up__v2"), systemImage: "arrow.up")
                     }
                 }
                 if idx + 1 < projects.count {
@@ -606,7 +632,7 @@ public struct MorphCodeSidebarView: View {
                             state.reorderCodeProject(moving: project.id, to: projects[idx + 1].id)
                         }
                     } label: {
-                        Label("아래로 이동", systemImage: "arrow.down")
+                        Label(L("Move Down__v2"), systemImage: "arrow.down")
                     }
                 }
             }
@@ -614,17 +640,19 @@ public struct MorphCodeSidebarView: View {
             Button(role: .destructive) {
                 projectPendingDelete = project
             } label: {
-                Label("프로젝트 삭제", systemImage: "trash")
+                Label(L("Delete Project"), systemImage: "trash")
             }
         }
+        #if os(iOS)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button {
                 projectPendingDelete = project
             } label: {
-                Label("삭제", systemImage: "trash")
+                Label(L("Remove"), systemImage: "trash")
             }
             .tint(AnymorphColor.swipeSecondary)
         }
+        #endif
     }
 
     @ViewBuilder
@@ -647,13 +675,13 @@ public struct MorphCodeSidebarView: View {
     private func folderStatusAccessibilityLabel(status: CodeThreadVisualStatus, count: Int) -> String {
         let kind: String
         switch status {
-        case .awaitingAction: kind = "확인 필요"
-        case .failed: kind = "작업 실패"
-        case .completedUnread: kind = "완료됨"
-        case .running: kind = "실행 중"
+        case .awaitingAction: kind = L("Needs Attention")
+        case .failed: kind = L("Failed__v2")
+        case .completedUnread: kind = L("Completed__v2")
+        case .running: kind = L("Running")
         case .idle: kind = ""
         }
-        return count > 1 ? "\(kind) \(count)개" : kind
+        return count > 1 ? L("sidebar.triageCount", kind, count) : kind
     }
 
     private func startThread(in project: CodeProject) {
@@ -670,7 +698,7 @@ public struct MorphCodeSidebarView: View {
         let unread = thread.unreadCount > 0
         let target = state.codeTarget(of: thread)
         let detailParts = [
-            CodeModelOption.displayName(for: thread.model, dynamic: state.availableCodeModels),
+            CodeModelOption.displayName(for: thread.model, dynamic: state.availableCodeModels(forThreadId: thread.id)),
             thread.branch,
             state.codeTargetLabel(target),
             MorphPalette.listTimeLabel(thread.updatedAt),
@@ -696,7 +724,7 @@ public struct MorphCodeSidebarView: View {
             // Prepare selection & hydrate cached messages synchronously before onOpen() to eliminate blank flashes.
             state.prepareSelectCodeThread(thread)
             onOpen()
-            Task { await state.selectCodeThread(thread) }
+            Task { await state.selectCodeThread(thread, alreadyPrepared: true) }
         }
         .padding(.leading, CGFloat(entry.depth) * 14)
         .contextMenu {
@@ -704,87 +732,88 @@ public struct MorphCodeSidebarView: View {
                 Button {
                     Task { await state.cancelCodeTurn(threadId: thread.id) }
                 } label: {
-                    Label("실행 중지", systemImage: "stop.circle")
+                    Label(L("Stop Run"), systemImage: "stop.circle")
                 }
             }
             Button {
                 Task { await state.toggleCodeThreadPinned(id: thread.id) }
             } label: {
-                Label(thread.isPinned ? "고정 해제" : "고정", systemImage: thread.isPinned ? "pin.slash" : "pin")
+                Label(thread.isPinned ? L("Unpin") : L("Pin"), systemImage: thread.isPinned ? "pin.slash" : "pin")
             }
             Menu {
-                Button("1시간 후") {
+                Button(L("In 1 Hour")) {
                     Task { await state.snoozeCodeThread(id: thread.id, until: MorphAppState.snoozeOneHourISO()) }
                 }
-                Button("내일 오전 9시") {
+                Button(L("Tomorrow at 9:00 AM")) {
                     Task { await state.snoozeCodeThread(id: thread.id, until: MorphAppState.snoozeTomorrowMorningISO()) }
                 }
                 if thread.isSnoozed {
                     Divider()
-                    Button("보류 해제") {
+                    Button(L("Unsnooze")) {
                         Task { await state.snoozeCodeThread(id: thread.id, until: nil) }
                     }
                 }
             } label: {
-                Label("나중에 보기", systemImage: "moon.zzz")
+                Label(L("Snoozed"), systemImage: "moon.zzz")
             }
             #if os(macOS)
             Button {
                 openWindow(id: "code-thread", value: thread.id)
             } label: {
-                Label("새 창에서 열기", systemImage: "macwindow.badge.plus")
+                Label(L("Open in New Window"), systemImage: "macwindow.badge.plus")
             }
             #endif
             Divider()
             Button {
                 state.codeThreadPendingRename = thread
             } label: {
-                Label("이름 변경…", systemImage: "pencil")
+                Label(L("Rename…"), systemImage: "pencil")
             }
             Button {
                 Task { await state.regenerateCodeThreadTitle(id: thread.id) }
             } label: {
-                Label("제목 다시 짓기", systemImage: "sparkles")
+                Label(L("Regenerate Title"), systemImage: "sparkles")
             }
             Button {
                 state.codeThreadPendingDelegate = thread
             } label: {
-                Label("위임 작업 시작…", systemImage: "arrow.triangle.branch")
+                Label(L("Start Delegated Task…"), systemImage: "arrow.triangle.branch")
             }
             Button {
                 Task { await state.setCodeThreadUnread(id: thread.id, unread: !unread) }
             } label: {
-                Label(unread ? "읽음으로 표시" : "안 읽음으로 표시", systemImage: unread ? "envelope.open" : "envelope.badge")
+                Label(unread ? L("Mark as Read") : L("Mark as Unread"), systemImage: unread ? "envelope.open" : "envelope.badge")
             }
             Button {
                 state.editCodeSchedule(threadId: thread.id)
             } label: {
-                Label("이 스레드에서 예약…", systemImage: "clock")
+                Label(L("Schedule in This Thread…"), systemImage: "clock")
             }
             Button {
                 archive(thread)
             } label: {
-                Label(thread.isEffectivelyArchived ? "목록으로 되돌리기" : "보관", systemImage: thread.isEffectivelyArchived ? "tray.and.arrow.up" : "archivebox")
+                Label(thread.isEffectivelyArchived ? L("Unarchive") : L("Archive__v2"), systemImage: thread.isEffectivelyArchived ? "tray.and.arrow.up" : "archivebox")
             }
             Divider()
             Button(role: .destructive) {
                 state.codeThreadPendingDelete = thread
             } label: {
-                Label("삭제", systemImage: "trash")
+                Label(L("Remove"), systemImage: "trash")
             }
         }
+        #if os(iOS)
         // Mail's swipes: a full swipe to the left archives, and delete asks first. A swipe to the right marks it read.
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button {
                 archive(thread)
             } label: {
-                Label("보관", systemImage: "archivebox")
+                Label(L("Archive__v2"), systemImage: "archivebox")
             }
             .tint(AnymorphColor.swipePrimary)
             Button {
                 state.codeThreadPendingDelete = thread
             } label: {
-                Label("삭제", systemImage: "trash")
+                Label(L("Remove"), systemImage: "trash")
             }
             .tint(AnymorphColor.swipeSecondary)
         }
@@ -792,16 +821,17 @@ public struct MorphCodeSidebarView: View {
             Button {
                 Task { await state.setCodeThreadUnread(id: thread.id, unread: !unread) }
             } label: {
-                Label(unread ? "읽음" : "안 읽음", systemImage: unread ? "envelope.open" : "envelope.badge")
+                Label(unread ? L("Read__v2") : L("Unread"), systemImage: unread ? "envelope.open" : "envelope.badge")
             }
             .tint(AnymorphColor.swipeSecondary)
             Button {
                 Task { await state.toggleCodeThreadPinned(id: thread.id) }
             } label: {
-                Label(thread.isPinned ? "고정 해제" : "고정", systemImage: thread.isPinned ? "pin.slash" : "pin")
+                Label(thread.isPinned ? L("Unpin") : L("Pin"), systemImage: thread.isPinned ? "pin.slash" : "pin")
             }
             .tint(AnymorphColor.swipePrimary)
         }
+        #endif
     }
 
     private func archive(_ thread: CodeThread) {
@@ -828,7 +858,7 @@ public struct MorphCodeSidebarView: View {
                     state.openSettings(.general)
                 }
                 MorphMenuItem(
-                    "Archive",
+                    L("Archive"),
                     icon: .symbol("archivebox"),
                     trailing: archiveMenuBadgeCount > 0 ? "\(archiveMenuBadgeCount)" : nil
                 ) {
@@ -837,14 +867,14 @@ public struct MorphCodeSidebarView: View {
                 MorphMenuItem("Providers & Keys", icon: .symbol("key")) {
                     state.openSettings(.providers)
                 }
-                MorphMenuItem("Harness & MCP", icon: .symbol("wrench.and.screwdriver")) {
+                MorphMenuItem(L("Harness & MCP"), icon: .symbol("wrench.and.screwdriver")) {
                     state.openSettings(.harness)
                 }
-                MorphMenuItem("Refresh", icon: .symbol("arrow.triangle.2.circlepath"), trailing: "⌘R") {
+                MorphMenuItem(L("Refresh"), icon: .symbol("arrow.triangle.2.circlepath"), trailing: "⌘R") {
                     Task { await state.syncNow(userInitiated: true) }
                 }
                 MorphMenuDivider()
-                MorphMenuSubmenu("Theme", value: state.themeMode.label, width: 180, id: "theme-mode") {
+                MorphMenuSubmenu(L("Theme"), value: state.themeMode.label, width: 180, id: "theme-mode") {
                     ForEach(MorphThemeMode.allCases) { mode in
                         MorphMenuItem(mode.label, isSelected: state.themeMode == mode, id: "theme-\(mode.rawValue)") {
                             state.themeMode = mode
@@ -858,10 +888,10 @@ public struct MorphCodeSidebarView: View {
                         .foregroundStyle(AnymorphColor.fgSecondary)
                         .frame(width: 24, height: 24)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Settings & Daemon")
+                        Text(L("Settings & Daemon"))
                             .anymorphText(.callout, weight: .emphasis, color: AnymorphColor.fgPrimary)
                             .lineLimit(1)
-                        Text(state.localBridgeOnline ? "\(MacBridgeAgent.activeListenAddress) · Online" : "Local daemon offline")
+                        Text(state.localBridgeOnline ? L("%@ · Online", MacBridgeAgent.activeListenAddress) : L("Local daemon offline"))
                             .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                             .lineLimit(1)
                     }
@@ -874,7 +904,7 @@ public struct MorphCodeSidebarView: View {
                 .frame(height: 40)
                 .modifier(MorphComposerHoverPlate(cornerRadius: AnymorphRadius.lg))
             }
-            .accessibilityLabel("Settings and local daemon")
+            .accessibilityLabel(L("Settings and local daemon"))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 8)
@@ -917,28 +947,28 @@ private struct CodeThreadRow: View {
     /// The status the tooltip and VoiceOver read, such as the running turn's current step.
     private var statusDescription: String? {
         if let run {
-            if run.isCancelling { return "중지하는 중" }
-            if hasPendingQuestion { return "응답 필요" }
+            if run.isCancelling { return L("Stopping") }
+            if hasPendingQuestion { return L("Waiting for Reply") }
             if run.approval != nil || visualStatus == .awaitingAction {
-                return "Approval required"
+                return L("Approval required")
             }
             let activity = run.activity.trimmingCharacters(in: .whitespacesAndNewlines)
             let queueCount = thread.queue?.count ?? 0
-            let base = activity.isEmpty ? "실행 중" : activity
-            return queueCount > 0 ? "\(base) · 대기 \(queueCount)" : base
+            let base = activity.isEmpty ? L("Running") : activity
+            return queueCount > 0 ? L("%1$@ · %2$@ queued", base, queueCount) : base
         }
         switch visualStatus {
         case .awaitingAction:
-            if hasPendingQuestion { return "Input required" }
-            return "Approval required"
+            if hasPendingQuestion { return L("Input required") }
+            return L("Approval required")
         case .failed:
-            return "작업 실패"
+            return L("Failed__v2")
         case .completedUnread:
-            return "완료됨"
+            return L("Completed__v2")
         case .running:
-            return "실행 중"
+            return L("Running")
         case .idle:
-            return thread.status == "error" ? "이전 작업 실패" : nil
+            return thread.status == "error" ? L("Last Run Failed") : nil
         }
     }
 
@@ -960,11 +990,17 @@ private struct CodeThreadRow: View {
             allowsQuickArchive: false
         )
         #endif
+        #if os(macOS)
+        let rowExternalHover: Bool? = isHovered
+        #else
+        let rowExternalHover: Bool? = nil
+        #endif
         MorphSidebarRow(
             thread.title,
             subtitle: subtitle,
             meta: nil,
             isSelected: isSelected,
+            externalHover: rowExternalHover,
             action: action,
             leading: {
                 if isNested {
@@ -982,7 +1018,7 @@ private struct CodeThreadRow: View {
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(AnymorphColor.fgTertiary)
                         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
-                        .accessibilityLabel("보류됨")
+                        .accessibilityLabel(L("Snoozed__v2"))
                 }
                 if showsPin {
                     Self.pinMark
@@ -1005,7 +1041,11 @@ private struct CodeThreadRow: View {
         .accessibilityValue(status ?? "")
         .help(([status].compactMap { $0 } + detailParts).joined(separator: " · "))
         #if os(macOS)
-        .onHover { isHovered = $0 }
+        .onHover { isInside in
+            if isHovered != isInside {
+                isHovered = isInside
+            }
+        }
         #endif
     }
 
@@ -1038,8 +1078,8 @@ private struct CodeThreadRow: View {
             }
             .buttonStyle(.morphPlain)
             .onHover { hovered = $0 }
-            .help("보관 (⌘E)")
-            .accessibilityLabel("보관")
+            .help(L("Archive (⌘E)"))
+            .accessibilityLabel(L("Archive__v2"))
         }
     }
 
@@ -1051,7 +1091,7 @@ private struct CodeThreadRow: View {
             .foregroundStyle(AnymorphColor.fgTertiary)
             .rotationEffect(.degrees(45))
             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
-            .accessibilityLabel("고정됨")
+            .accessibilityLabel(L("Pinned"))
     }
 
     /// The cloud on the title's line of a cloud thread listed under a Mac project.
@@ -1061,7 +1101,7 @@ private struct CodeThreadRow: View {
             .font(.system(size: 10, weight: .medium))
             .foregroundStyle(AnymorphColor.fgTertiary)
             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
-            .accessibilityLabel("Cloud")
+            .accessibilityLabel(L("Cloud"))
     }
 
     /// 2×2 pulsing dot matrix on the title's line while a turn runs.
@@ -1080,17 +1120,17 @@ private struct CodeThreadRow: View {
 }
 
 private extension View {
-    /// A row of the sidebar's list as the sidebar draws it: its own insets, no separator and no system background. A
-    /// Mac list pads each row 8 points on both sides by itself, so the insets there leave those points out.
+    /// A row of the sidebar's list as the sidebar draws it: its own insets, no separator and no system background.
+    /// On macOS the sidebar uses `ScrollView + LazyVStack` directly (avoiding `NSTableView` cell-hosting overhead);
+    /// on iOS it keeps `List` for native swipe actions and pull-to-refresh.
     func sidebarListRow(leading: CGFloat = 8, top: CGFloat = 1) -> some View {
         #if os(macOS)
-        let listPadding: CGFloat = 8
+        return padding(EdgeInsets(top: top, leading: leading, bottom: 1, trailing: 8))
         #else
-        let listPadding: CGFloat = 0
-        #endif
-        return listRowInsets(EdgeInsets(top: top, leading: leading - listPadding, bottom: 1, trailing: 8 - listPadding))
+        return listRowInsets(EdgeInsets(top: top, leading: leading, bottom: 1, trailing: 8))
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
+        #endif
     }
 }
 
@@ -1150,14 +1190,14 @@ struct CodeLinkedPRBadge: View {
 
     private var statusText: String {
         switch (pr.state ?? "open").lowercased() {
-        case "merged": return "머지됨"
-        case "closed": return "닫힘"
+        case "merged": return L("Merged__v2")
+        case "closed": return L("Closed")
         default:
             switch pr.checksState?.lowercased() {
-            case "success", "passing", "passed": return "통과"
-            case "failure", "failed", "error": return "실패"
-            case "pending", "in_progress", "queued": return "진행 중"
-            default: return "열림"
+            case "success", "passing", "passed": return L("Passed")
+            case "failure", "failed", "error": return L("Failed")
+            case "pending", "in_progress", "queued": return L("In Progress")
+            default: return L("Open__v2")
             }
         }
     }
@@ -1192,7 +1232,7 @@ struct CodeLinkedPRBadge: View {
                 .fill(AnymorphColor.bgSurface)
                 .overlay(Capsule().strokeBorder(AnymorphColor.strokeLight, lineWidth: 1))
         )
-        .help("PR #\(pr.number) · \(statusText)")
+        .help(L("PR #%1$@ · %2$@", pr.number, statusText))
     }
 }
 
@@ -1208,9 +1248,9 @@ private struct CodeThreadDelegateSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("위임 작업 시작")
+                Text(L("Start Delegated Task"))
                     .anymorphText(.headline, weight: .strong, color: AnymorphColor.fgPrimary)
-                Text("‘\(parentThread.title)’ 아래에 하위 스레드를 만들어 독립된 작업을 맡깁니다.")
+                Text(L("Creates a child thread under “%@” to run an independent task.", parentThread.title))
                     .anymorphText(.callout, weight: .base, color: AnymorphColor.fgSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1227,16 +1267,16 @@ private struct CodeThreadDelegateSheet: View {
                         .overlay(RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous).strokeBorder(AnymorphColor.strokeBase, lineWidth: 1))
                 )
 
-            Toggle("별도 Git Worktree에서 실행", isOn: $useWorktree)
+            Toggle(L("Run in a separate Git Worktree"), isOn: $useWorktree)
                 .toggleStyle(AnymorphSwitchStyle())
                 .anymorphText(.callout, weight: .base, color: AnymorphColor.fgPrimary)
 
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                Button("취소") { dismiss() }
+                Button(L("Cancel")) { dismiss() }
                     .anymorphButton(size: .md, appearance: .secondary)
                     .keyboardShortcut(.cancelAction)
-                Button(isSubmitting ? "시작하는 중…" : "위임 시작") {
+                Button(isSubmitting ? L("Starting…") : L("Start Delegation")) {
                     guard !isSubmitting else { return }
                     let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return }
@@ -1285,28 +1325,28 @@ private struct CodeThreadWorktreeDeleteSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("이 스레드를 삭제할까요?")
+                Text(L("Delete Thread?"))
                     .anymorphText(.headline, weight: .strong, color: AnymorphColor.fgPrimary)
                 Text(state.codeLiveRuns[thread.id] == nil
-                    ? "‘\(thread.title)’의 대화와 실행 기록이 지워집니다. 되돌릴 수 없습니다."
-                    : "‘\(thread.title)’의 대화와 실행 기록이 지워지고, 실행 중인 작업도 멈춥니다. 되돌릴 수 없습니다.")
+                    ? L("The conversation and run history for “%@” will be deleted. This cannot be undone.", thread.title)
+                    : L("The conversation and run history for “%@” will be deleted, and the active run will be stopped. This cannot be undone.", thread.title))
                     .anymorphText(.callout, weight: .base, color: AnymorphColor.fgSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("연결된 Git Worktree 및 브랜치도 함께 정리")
+                    Text(L("Also remove the linked Git Worktree and branch"))
                         .anymorphText(.callout, weight: .emphasis, color: AnymorphColor.fgPrimary)
                     Text([thread.branch, thread.worktreePath].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                         .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary, monospaced: true)
                         .lineLimit(2)
                         .truncationMode(.middle)
-                    Text("커밋하지 않은 변경이 있으면 정리하지 않고 알려 드립니다.")
+                    Text(L("If there are uncommitted changes, cleanup will be skipped and you’ll be notified."))
                         .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 }
                 Spacer(minLength: 8)
-                Toggle("연결된 Git Worktree 및 브랜치도 함께 정리", isOn: $cleansWorktree)
+                Toggle(L("Also remove the linked Git Worktree and branch"), isOn: $cleansWorktree)
                     .toggleStyle(AnymorphSwitchStyle())
                     .labelsHidden()
             }
@@ -1315,10 +1355,10 @@ private struct CodeThreadWorktreeDeleteSheet: View {
 
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                Button("취소") { dismiss() }
+                Button(L("Cancel")) { dismiss() }
                     .anymorphButton(size: .md, appearance: .secondary)
                     .keyboardShortcut(.cancelAction)
-                Button(cleansWorktree ? "삭제 및 정리" : "삭제") {
+                Button(cleansWorktree ? L("Delete & Clean Up") : L("Remove")) {
                     confirm()
                 }
                 .anymorphButton(size: .md, appearance: .solid)
@@ -1359,18 +1399,18 @@ extension MorphDialogContent {
     @MainActor
     static func renameCodeThread(_ thread: CodeThread, state: MorphAppState) -> MorphDialogContent {
         MorphDialogContent(
-            title: "스레드 이름 변경",
-            message: "짧고 알아보기 쉽게 작성하세요",
-            field: Field(text: thread.title, placeholder: "제목 추가…", accessibilityLabel: "스레드 제목"),
-            confirmTitle: "저장",
+            title: L("Rename Thread"),
+            message: L("Keep it short and clear"),
+            field: Field(text: thread.title, placeholder: L("Add title…"), accessibilityLabel: L("Thread Title")),
+            confirmTitle: L("Save"),
             waitsForCompletion: true,
-            failureMessage: "저장하지 못했습니다.",
+            failureMessage: L("Failed to save."),
             perform: { title in
                 guard title != thread.title else { return }
                 try await state.renameCodeThread(id: thread.id, title: title)
             },
             reportFailure: { error in
-                state.showError("스레드 이름을 바꾸지 못했습니다. \(error.localizedDescription)")
+                state.showError(L("Failed to rename thread. %@", error.localizedDescription))
             }
         )
     }
@@ -1379,11 +1419,11 @@ extension MorphDialogContent {
     @MainActor
     static func deleteCodeThread(_ thread: CodeThread, state: MorphAppState) -> MorphDialogContent {
         MorphDialogContent(
-            title: "이 스레드를 삭제할까요?",
+            title: L("Delete Thread?"),
             message: state.codeLiveRuns[thread.id] == nil
-                ? "‘\(thread.title)’의 대화와 실행 기록이 지워집니다. 되돌릴 수 없습니다."
-                : "‘\(thread.title)’의 대화와 실행 기록이 지워지고, 실행 중인 작업도 멈춥니다. 되돌릴 수 없습니다.",
-            confirmTitle: "삭제",
+                ? L("The conversation and run history for “%@” will be deleted. This cannot be undone.", thread.title)
+                : L("The conversation and run history for “%@” will be deleted, and the active run will be stopped. This cannot be undone.", thread.title),
+            confirmTitle: L("Remove"),
             isDestructive: true
         ) { _ in
             await state.deleteCodeThread(id: thread.id)

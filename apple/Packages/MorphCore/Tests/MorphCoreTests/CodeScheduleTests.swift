@@ -2,6 +2,10 @@ import XCTest
 @testable import MorphCore
 
 final class CodeScheduleTests: XCTestCase {
+    override func invokeTest() {
+        MorphLocalization.withLanguage(.ko) { super.invokeTest() }
+    }
+
     func testLabelsWordRulesLikeTheServer() {
         XCTAssertEqual(CodeScheduleCadence.label(for: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0"), "매일 09:00")
         XCTAssertEqual(CodeScheduleCadence.label(for: "RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=30"), "평일 09:30")

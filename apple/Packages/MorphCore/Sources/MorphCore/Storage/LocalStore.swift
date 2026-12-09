@@ -325,7 +325,7 @@ public final class LocalStore: @unchecked Sendable {
                         thread.branch ?? "",
                         thread.baseBranch ?? "",
                         thread.model,
-                        "Local Mac",
+                        L("Local Mac"),
                     ].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                         .filter { !$0.isEmpty }
                         .joined(separator: " ")

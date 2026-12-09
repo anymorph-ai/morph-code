@@ -20,6 +20,7 @@ import (
 	"github.com/anymorph-ai/morph-code/morphcode/internal/checkpoint"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/gitops"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/router"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/store"
@@ -378,7 +379,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "empty_prompt"})
 		return
 	}
-	lt, ok := s.reserveTurn(id)
+	lt, ok := s.reserveTurn(id, r.Context())
 	if !ok {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "thread_busy"})
 		return
@@ -483,20 +484,20 @@ func (s *Server) startTurn(lt *liveTurn, th model.Thread, memberID string, in mo
 	}
 
 	earlier := s.store.ListMessages(th.ID)
-	notes, notesFrom := pendingNotes(earlier)
+	notes, notesFrom := pendingNotes(lt.ctx, earlier)
 	prompt := in.Prompt
 	if in.Resume {
-		prompt = resumePrompt(in.Prompt)
+		prompt = resumePrompt(lt.ctx, in.Prompt)
 	}
 	if notes != "" {
-		prompt = "[참고] " + notes + "\n\n" + prompt
+		prompt = i18n.T(lt.ctx, "[참고] ", "[Note] ") + notes + "\n\n" + prompt
 	}
 	if in.Resume {
 		// The stored request and its files are already in the thread; the turn picks up where the restart left it.
-		return s.prepareTurn(lt, th, proj, memberID, in, prompt, nil, modelID, target, accessMode, effort, historySummary(compactedHistory(earlier, notesFrom)), model.Message{}), nil
+		return s.prepareTurn(lt, th, proj, memberID, in, prompt, nil, modelID, target, accessMode, effort, historySummary(lt.ctx, compactedHistory(earlier, notesFrom)), model.Message{}), nil
 	}
 	// Files other than images reach every CLI as paths in the request; images go as images.
-	attImages, attNote, attBlocks := s.attachmentInputs(in.Attachments)
+	attImages, attNote, attBlocks := s.attachmentInputs(lt.ctx, in.Attachments)
 	if attNote != "" {
 		prompt = strings.TrimSpace(prompt + "\n\n" + attNote)
 	}
@@ -525,7 +526,7 @@ func (s *Server) startTurn(lt *liveTurn, th model.Thread, memberID string, in mo
 	namedFromPrompt := false
 	if _, err := s.store.MarkThread(th.ID, func(t *model.Thread) {
 		// Name a new tab from its first request right away, so it reads well while it runs.
-		if (t.Title == "" || t.Title == "새 작업") && promptTitle != "" {
+		if (t.Title == "" || isDefaultThreadTitle(t.Title)) && promptTitle != "" {
 			t.Title = promptTitle
 			namedFromPrompt = true
 		}
@@ -534,15 +535,19 @@ func (s *Server) startTurn(lt *liveTurn, th model.Thread, memberID string, in mo
 	}
 	promptForProvider := prompt
 	targetProvider, _ := router.ResolveModelProvider(modelID, prompt)
-	if delta := providerSwitchDeltaSummary(earlier, targetProvider); delta != "" {
+	if delta := providerSwitchDeltaSummary(lt.ctx, earlier, targetProvider); delta != "" {
 		promptForProvider = delta + "\n\n" + promptForProvider
 	}
-	return s.prepareTurn(lt, th, proj, memberID, in, promptForProvider, attImages, modelID, target, accessMode, effort, historySummary(compactedHistory(earlier, notesFrom)), userMsg), nil
+	return s.prepareTurn(lt, th, proj, memberID, in, promptForProvider, attImages, modelID, target, accessMode, effort, historySummary(lt.ctx, compactedHistory(earlier, notesFrom)), userMsg), nil
+}
+
+func isDefaultThreadTitle(title string) bool {
+	return title == "새 작업" || title == "New Thread"
 }
 
 // providerSwitchDeltaSummary builds a concise delta summary of turns executed on another provider B
 // since targetProvider A's last assistant message, so resuming A's session preserves A->B->A continuity.
-func providerSwitchDeltaSummary(msgs []model.Message, targetProvider model.Provider) string {
+func providerSwitchDeltaSummary(ctx context.Context, msgs []model.Message, targetProvider model.Provider) string {
 	if targetProvider == "" || len(msgs) == 0 {
 		return ""
 	}
@@ -578,7 +583,7 @@ func providerSwitchDeltaSummary(msgs []model.Message, targetProvider model.Provi
 		}
 		switch m.Role {
 		case "user":
-			lines = append(lines, "사용자: "+content)
+			lines = append(lines, i18n.T(ctx, "사용자: ", "User: ")+content)
 		case "assistant":
 			label := "Morph"
 			if m.Provider != "" {
@@ -590,7 +595,7 @@ func providerSwitchDeltaSummary(msgs []model.Message, targetProvider model.Provi
 	if len(lines) == 0 {
 		return ""
 	}
-	return "[이전 세션 이후 다른 모델에서 진행된 대화 요약]\n" + strings.Join(lines, "\n")
+	return i18n.T(ctx, "[이전 세션 이후 다른 모델에서 진행된 대화 요약]\n", "[Summary of conversation with another model since the previous session]\n") + strings.Join(lines, "\n")
 }
 
 // prepareTurn marks the thread running with the turn's settings and builds the turn that runs prompt, with the
@@ -677,7 +682,7 @@ func (s *Server) prepareTurn(lt *liveTurn, th model.Thread, proj model.Project, 
 // The thread's title style decides how the title reads.
 func (s *Server) nameThread(th model.Thread, memberID, request, promptTitle string) {
 	threadID := th.ID
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(s.langContext(memberID), 60*time.Second)
 	defer cancel()
 	serviceURL, serviceToken, err := s.titleService(memberID, threadID)
 	title := ""
@@ -734,19 +739,19 @@ func containsHangul(s string) bool {
 }
 
 // reserveTurn claims the thread for a new turn, or reports that one is already running.
-func (s *Server) reserveTurn(threadID string) (*liveTurn, bool) {
+func (s *Server) reserveTurn(threadID string, base context.Context) (*liveTurn, bool) {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
 	if _, busy := s.turns[threadID]; busy || s.stopping {
 		return nil, false
 	}
-	lt := newLiveTurn()
+	lt := newLiveTurn(base)
 	s.turns[threadID] = lt
 	return lt, true
 }
 
-func newLiveTurn() *liveTurn {
-	ctx, cancel := context.WithCancel(context.Background())
+func newLiveTurn(base context.Context) *liveTurn {
+	ctx, cancel := context.WithCancel(i18n.WithLang(context.Background(), i18n.FromContext(base)))
 	return &liveTurn{
 		ctx:       ctx,
 		cancel:    cancel,
@@ -829,7 +834,7 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 			callCtx, interrupt := context.WithCancel(lt.ctx)
 			lt.mu.Lock()
 			if len(lt.pendingInput) > 0 {
-				req = s.withInput(req, request, lt.pendingInput, first)
+				req = s.withInput(lt.ctx, req, request, lt.pendingInput, first)
 				lt.pendingInput = nil
 			}
 			lt.req = req
@@ -876,6 +881,10 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 		}
 		checkpointID, fileChanges = s.recordTurnFilesWithTimeout(th.ID, before, req.WorkspacePath, timeout)
 	}
+	if checkpointID == "" && lt.priorCheckpointID != "" {
+		checkpointID = lt.priorCheckpointID
+	}
+	fileChanges = mergeTurnFileChanges(lt.priorFileChanges, fileChanges)
 	if len(undelivered) > 0 {
 		// Input the agent never got, because the turn was stopped first, waits at the front of the queue.
 		items := make([]model.QueuedPrompt, 0, len(undelivered))
@@ -925,7 +934,10 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 			if clearContextMode == "" || clearContextMode == model.AccessPlan {
 				clearContextMode = model.AccessDefaultPermissions
 			}
-			clearContextPlanPrompt = "승인된 구현 계획에 따라 새 컨텍스트에서 바로 구현을 진행해 주세요:\n\n" + strings.TrimSpace(res.ApprovedPlan)
+			clearContextPlanPrompt = i18n.T(lt.ctx,
+				"승인된 구현 계획에 따라 새 컨텍스트에서 바로 구현을 진행해 주세요:\n\n",
+				"Please proceed with implementing the approved plan in a fresh context:\n\n",
+			) + strings.TrimSpace(res.ApprovedPlan)
 		}
 		s.turnMu.Lock()
 		if s.turns[th.ID] == lt {
@@ -934,6 +946,7 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 		lt.thread, _ = s.store.UpdateThread(th.ID, func(t *model.Thread) {
 			t.Status = model.ThreadIdle
 			t.ResumeCount = 0
+			t.PausedTurn = nil
 			t.Provider = provider
 			t.LastActiveProvider = provider
 			t.RoutedAccountID = routedID
@@ -943,7 +956,7 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 				usage := *res.Usage
 				t.Usage = &usage
 			}
-			if title := strings.TrimSpace(res.SessionTitle); title != "" && (t.Title == promptTitle || t.Title == "새 작업") && sessionTitleFits(title, request) {
+			if title := strings.TrimSpace(res.SessionTitle); title != "" && (t.Title == promptTitle || isDefaultThreadTitle(t.Title)) && sessionTitleFits(title, request) {
 				t.Title = title
 			}
 			if clearContextPlanPrompt != "" {
@@ -960,10 +973,10 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 			}
 		})
 		if clearContextPlanPrompt != "" {
-			next = newLiveTurn()
+			next = newLiveTurn(s.langContext(req.MemberID))
 			s.turns[th.ID] = next
 		} else if queued != nil {
-			next = newLiveTurn()
+			next = newLiveTurn(s.langContext(req.MemberID))
 			s.turns[th.ID] = next
 		}
 		s.turnMu.Unlock()
@@ -994,7 +1007,7 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 		// Providers without native CLI auto-compaction (such as DeepSeek) compact before `done` closes
 		// the stream so clients receive `auto_compacted` and the reduced context size immediately.
 		if runNext == nil && !s.orch.HasNativeAutoCompact(provider) && res.Usage != nil && res.Usage.ContextWindow > 0 {
-			cmpCtx, cmpCancel := context.WithTimeout(context.Background(), 90*time.Second)
+			cmpCtx, cmpCancel := context.WithTimeout(s.langContext(req.MemberID), 90*time.Second)
 			compacted, err := s.MaybeAutoCompact(cmpCtx, req.MemberID, th.ID)
 			cmpCancel()
 			if err != nil {
@@ -1015,7 +1028,7 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 				if provider == model.ProviderClaude {
 					scopeFilter = "project"
 				}
-				go req.HookRunner(context.Background(), harness.HookInvocation{
+				go req.HookRunner(s.langContext(req.MemberID), harness.HookInvocation{
 					Event:         "Stop",
 					Message:       answer,
 					WorkspacePath: req.WorkspacePath,
@@ -1028,19 +1041,30 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 			}
 		}
 	case paused:
-		// The thread stays running, so the app keeps following it and the next daemon resumes the turn.
-		reply.Content = pausedNote
-		reply.Blocks = steps
-		lt.reply, _ = s.store.AppendMessage(reply)
-		lt.thread, _ = s.store.GetThread(th.ID)
-		s.finishTurn(lt, th.ID, model.StreamEvent{Type: "done", ThreadID: th.ID, MessageID: lt.reply.ID, Message: &lt.reply, Thread: &lt.thread, Timestamp: now})
+		// Keep the thread running and persist the work log on the thread itself instead of posting an
+		// interruption message. The next daemon seeds its timeline from PausedTurn and resumes seamlessly.
+		pausedState := &model.PausedTurnState{
+			Blocks:       steps,
+			StartedAt:    lt.startedAt.UTC().Format(time.RFC3339),
+			CheckpointID: checkpointID,
+			FileChanges:  fileChanges,
+		}
+		if updated, err := s.store.MarkThread(th.ID, func(t *model.Thread) {
+			t.PausedTurn = pausedState
+		}); err == nil {
+			lt.thread = updated
+		} else {
+			lt.thread, _ = s.store.GetThread(th.ID)
+		}
+		s.finishPausedTurn(lt, th.ID)
 	case stopped:
-		reply.Content = "Turn stopped."
+		reply.Content = i18n.T(lt.ctx, "작업을 중지했습니다.", "Task stopped.")
 		reply.Blocks = steps
 		lt.reply, _ = s.store.AppendMessage(reply)
 		lt.thread, _ = s.store.UpdateThread(th.ID, func(t *model.Thread) {
 			t.Status = model.ThreadIdle
 			t.ResumeCount = 0
+			t.PausedTurn = nil
 		})
 		s.finishTurn(lt, th.ID, model.StreamEvent{Type: "done", ThreadID: th.ID, MessageID: lt.reply.ID, Message: &lt.reply, Thread: &lt.thread, Timestamp: now})
 	default:
@@ -1048,13 +1072,18 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 		if runes := []rune(errText); len(runes) > 600 {
 			errText = string(runes[:600]) + "…"
 		}
-		reply.Content = "Turn failed.\n\n" + errText
+		if errText == "" {
+			reply.Content = i18n.T(lt.ctx, "작업이 실패했습니다.", "Task failed.")
+		} else {
+			reply.Content = i18n.T(lt.ctx, "작업이 실패했습니다.\n\n", "Task failed.\n\n") + errText
+		}
 		reply.Blocks = steps
 		lt.err = errors.New(errText)
 		lt.reply, _ = s.store.AppendMessage(reply)
 		lt.thread, _ = s.store.UpdateThread(th.ID, func(t *model.Thread) {
 			t.Status = model.ThreadError
 			t.ResumeCount = 0
+			t.PausedTurn = nil
 			t.UnreadCount++
 		})
 		s.finishTurn(lt, th.ID, model.StreamEvent{Type: "error", ThreadID: th.ID, MessageID: lt.reply.ID, Message: &lt.reply, Thread: &lt.thread, Error: errText, Timestamp: now})
@@ -1101,6 +1130,44 @@ func (s *Server) finishTurn(lt *liveTurn, threadID string, ev model.StreamEvent)
 	lt.finished = true
 	s.broadcast(ev)
 	lt.mu.Unlock()
+}
+
+// finishPausedTurn releases a turn paused for a daemon restart and closes open SSE streams without sending a
+// terminal done event, so connected clients keep their live run open and reconnect cleanly after restart.
+func (s *Server) finishPausedTurn(lt *liveTurn, threadID string) {
+	s.turnMu.Lock()
+	if s.turns[threadID] == lt {
+		delete(s.turns, threadID)
+	}
+	s.turnMu.Unlock()
+	lt.mu.Lock()
+	lt.finished = true
+	s.closeSubscribers(threadID)
+	lt.mu.Unlock()
+}
+
+func mergeTurnFileChanges(prior, current []model.GitFileChange) []model.GitFileChange {
+	if len(prior) == 0 {
+		return current
+	}
+	if len(current) == 0 {
+		return append([]model.GitFileChange(nil), prior...)
+	}
+	merged := make([]model.GitFileChange, 0, len(prior)+len(current))
+	index := make(map[string]int, len(prior)+len(current))
+	for _, fc := range prior {
+		index[fc.Path] = len(merged)
+		merged = append(merged, fc)
+	}
+	for _, fc := range current {
+		if pos, ok := index[fc.Path]; ok {
+			merged[pos] = fc
+		} else {
+			index[fc.Path] = len(merged)
+			merged = append(merged, fc)
+		}
+	}
+	return merged
 }
 
 func (s *Server) handleExecCommand(w http.ResponseWriter, r *http.Request) {

@@ -28,17 +28,17 @@ public struct CommandPaletteView: View {
 
         var title: String {
             switch self {
-            case .newThread: return "New Thread"
-            case .openChanges: return "Open Changes (Git Diff)"
-            case .openTerminal: return "Open Interactive Terminal"
-            case .openPreview: return "Open Web Preview"
-            case .forkThread: return "Fork Current Thread"
-            case .cycleMode: return "Cycle Permission Mode (Default / Plan / Full)"
-            case .compact: return "Compact Context (/compact)"
-            case .findInThread: return "Find in Thread"
-            case .harnessSettings: return "Open Harness & MCP Settings"
-            case .importCLISession: return "Import Local CLI Sessions (Claude Code / Codex)"
-            case .openArchive: return "Open Archive"
+            case .newThread: return L("New Thread")
+            case .openChanges: return L("Open Changes (Git Diff)")
+            case .openTerminal: return L("Open Interactive Terminal")
+            case .openPreview: return L("Open Web Preview")
+            case .forkThread: return L("Fork Current Thread")
+            case .cycleMode: return L("Cycle Permission Mode (Default / Plan / Full)")
+            case .compact: return L("Compact Context (/compact)")
+            case .findInThread: return L("Find in Thread")
+            case .harnessSettings: return L("Open Harness & MCP Settings")
+            case .importCLISession: return L("Import Local CLI Sessions (Claude Code / Codex)")
+            case .openArchive: return L("Open Archive")
             }
         }
 
@@ -48,13 +48,13 @@ public struct CommandPaletteView: View {
             case .openChanges: return "⌘⇧G · Diff, staging, and commit"
             case .openTerminal: return "⌘⇧T · Integrated PTY shell"
             case .openPreview: return "⌘⇧P · Live local dev server preview"
-            case .forkThread: return "Branch the current conversation into a new thread"
+            case .forkThread: return L("Branch the current conversation into a new thread")
             case .cycleMode: return "⇧Tab · Switch approval behavior"
-            case .compact: return "Summarize conversation to free context window"
+            case .compact: return L("Summarize conversation to free context window")
             case .findInThread: return "⌘F · Search messages in the active thread"
-            case .harnessSettings: return "MCP servers, AGENTS.md, Skills, and Scripts"
+            case .harnessSettings: return L("MCP servers, AGENTS.md, Skills, and Scripts")
             case .importCLISession: return "⌘⇧I · Import sessions from Claude Code or Codex CLI"
-            case .openArchive: return "View and restore archived or snoozed threads"
+            case .openArchive: return L("View and restore archived or snoozed threads")
             }
         }
 
@@ -160,7 +160,7 @@ public struct CommandPaletteView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(AnymorphColor.fgTertiary)
-                TextField("Search threads, messages, projects, or actions…", text: $query)
+                TextField(L("Search threads, messages, projects, or actions…"), text: $query)
                     .textFieldStyle(.plain)
                     .font(AnymorphFonts.font(.subhead, weight: .base))
                     .foregroundStyle(AnymorphColor.fgPrimary)
@@ -178,7 +178,7 @@ public struct CommandPaletteView: View {
                     LazyVStack(spacing: 2) {
                         ForEach(Array(currentItems.enumerated()), id: \.element.id) { index, item in
                             if item.isCodeMessage, index == currentItems.firstIndex(where: \.isCodeMessage) {
-                                Text("Messages")
+                                Text(L("Messages"))
                                     .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.horizontal, 10)
@@ -339,7 +339,7 @@ public struct CommandPaletteView: View {
                 if let tid = state.selectedCodeThread?.id {
                     Task { await state.compactCodeThread(threadId: tid) }
                 } else {
-                    state.showInfo("Open a thread first to compact its context.")
+                    state.showInfo(L("Open a thread first to compact its context."))
                 }
             case .findInThread:
                 state.isCodeThreadFindPresented = true

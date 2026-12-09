@@ -35,7 +35,7 @@ struct MorphCLISessionImportSheet: View {
                     )
                     .fixedSize()
                     AnymorphTextField(
-                        "세션 제목, 프로젝트, 폴더 검색",
+                        L("Search by session title, project, or folder"),
                         text: $query,
                         leadingSystemImage: "magnifyingglass",
                         appearance: .filled
@@ -51,13 +51,13 @@ struct MorphCLISessionImportSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(AnymorphColor.bgBase)
-            .navigationTitle("로컬 CLI 세션 가져오기")
+            .navigationTitle(L("Import local CLI session"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("닫기") { dismiss() }
+                    Button(L("Close")) { dismiss() }
                         .font(AnymorphFonts.font(.body, weight: .emphasis))
                 }
                 ToolbarItem(placement: .primaryAction) {
@@ -67,8 +67,8 @@ struct MorphCLISessionImportSheet: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     .disabled(state.isLoadingCodeCLISessions)
-                    .help("다시 불러오기")
-                    .accessibilityLabel("다시 불러오기")
+                    .help(L("Reload"))
+                    .accessibilityLabel(L("Reload"))
                 }
             }
         }
@@ -91,17 +91,17 @@ struct MorphCLISessionImportSheet: View {
             VStack(spacing: 10) {
                 ProgressView()
                     .controlSize(.small)
-                Text("이 Mac의 CLI 세션을 찾고 있습니다")
+                Text(L("Searching for CLI sessions on this Mac"))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
             }
         } else if list.isEmpty {
             VStack(spacing: 8) {
                 MorphTileIcon("terminal", size: 40)
-                Text(state.codeCLISessions.isEmpty ? "찾은 CLI 세션이 없습니다" : "검색과 맞는 세션이 없습니다")
+                Text(state.codeCLISessions.isEmpty ? L("No CLI sessions found") : L("No matching sessions"))
                     .anymorphText(.callout, weight: .emphasis, color: AnymorphColor.fgSecondary)
                 Text(state.codeCLISessions.isEmpty
-                    ? "이 Mac에서 Claude Code나 Codex로 작업한 세션이 여기에 나옵니다."
-                    : "다른 검색어나 CLI를 골라 보세요.")
+                    ? L("Claude Code and Codex sessions on this Mac will appear here.")
+                    : L("Try a different search query or CLI filter."))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                     .multilineTextAlignment(.center)
             }
@@ -133,7 +133,7 @@ struct MorphCLISessionImportSheet: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(session.title.isEmpty ? "제목 없는 세션" : session.title)
+                    Text(session.title.isEmpty ? L("Untitled Session") : session.title)
                         .anymorphText(.callout, weight: .emphasis, color: AnymorphColor.fgPrimary)
                         .lineLimit(1)
                     AnymorphBadge(kind?.label ?? session.provider)
@@ -142,12 +142,12 @@ struct MorphCLISessionImportSheet: View {
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                     .lineLimit(1)
                     .truncationMode(.head)
-                Text("메시지 \(session.messageCount)개 · \(MorphPalette.listTimeLabel(session.updatedAt))")
+                Text(L("%1$@ messages · %2$@", session.messageCount, MorphPalette.listTimeLabel(session.updatedAt)))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgQuaternary, tabular: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Button(isImporting ? "가져오는 중…" : "가져오기") {
+            Button(isImporting ? L("Importing…") : L("Import")) {
                 importingSessionId = session.id
                 Task {
                     await state.importCodeCLISession(session)
@@ -181,7 +181,7 @@ private enum CLISessionProviderFilter: String, CaseIterable, Identifiable, Hasha
 
     var label: String {
         switch self {
-        case .all: return "전체"
+        case .all: return L("All")
         case .claude: return "Claude Code"
         case .codex: return "Codex"
         }

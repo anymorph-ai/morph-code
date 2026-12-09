@@ -11,9 +11,9 @@ public enum MorphThemeMode: String, CaseIterable, Identifiable {
 
     public var label: String {
         switch self {
-        case .system: return "System"
-        case .light: return "Light"
-        case .dark: return "Dark"
+        case .system: return L("System")
+        case .light: return L("Light")
+        case .dark: return L("Dark")
         }
     }
 }
@@ -29,10 +29,10 @@ public enum MorphSettingsSection: String, CaseIterable, Identifiable, Hashable {
 
     public var title: String {
         switch self {
-        case .general: return "General"
-        case .notifications: return "Notifications"
-        case .providers: return "Providers & Models"
-        case .harness: return "Harness & MCP"
+        case .general: return L("General")
+        case .notifications: return L("Notifications")
+        case .providers: return L("Providers & Models")
+        case .harness: return L("Harness & MCP")
         }
     }
 
@@ -161,7 +161,7 @@ public final class CodeLiveRun {
     public private(set) var entries: [CodeTurnBlock] = []
     public internal(set) var approval: CodeApproval?
     public private(set) var question: CodeUserQuestion?
-    public private(set) var activity = "Working.."
+    public private(set) var activity = L("Working..")
     public var isCancelling = false
 
     @ObservationIgnored private var timeline = CodeLiveTimeline()

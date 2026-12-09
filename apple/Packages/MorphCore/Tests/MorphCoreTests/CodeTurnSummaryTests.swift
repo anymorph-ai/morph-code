@@ -3,6 +3,10 @@ import XCTest
 @testable import MorphCore
 
 final class CodeTurnSummaryTests: XCTestCase {
+    override func invokeTest() {
+        MorphLocalization.withLanguage(.en) { super.invokeTest() }
+    }
+
     func testStepSummaryCountsFilesCommandsAndFailures() {
         let steps = [
             CodeTurnBlock(id: "r1", kind: "tool_call", toolKind: "read", filePath: "/repo/a.go"),
@@ -333,7 +337,7 @@ final class CodeTurnSummaryTests: XCTestCase {
         let structuredMsg = try decoder.decode(CodeMessage.self, from: Data(structuredJSON.utf8))
         XCTAssertTrue(structuredMsg.isCompactionMarker)
         XCTAssertEqual(structuredMsg.compaction?.trigger, "auto")
-        XCTAssertEqual(CodeTurnSummary.compactionLabel(for: structuredMsg.compaction), "컨텍스트 압축됨 · 182k → 31k")
+        XCTAssertEqual(CodeTurnSummary.compactionLabel(for: structuredMsg.compaction), "Context compacted · 182k → 31k")
 
         // Legacy fallback summary notes and native notes also identify as compaction markers (never shown as raw prose).
         let legacySummary = CodeMessage(id: "m-leg1", threadId: "t1", role: "system", content: "[대화 요약]\n## 요청\n- 로그인 추가", createdAt: "x")
@@ -342,15 +346,21 @@ final class CodeTurnSummaryTests: XCTestCase {
         XCTAssertTrue(legacySummary.isCompactionMarker)
         XCTAssertTrue(legacyNative.isCompactionMarker)
         XCTAssertFalse(revertNote.isCompactionMarker)
-        XCTAssertEqual(CodeTurnSummary.compactionLabel(for: nil), "컨텍스트 압축됨")
-        XCTAssertEqual(CodeTurnSummary.compactionLabel(for: CodeCompactionMeta(preTokens: 1_200_000, postTokens: 42_000)), "컨텍스트 압축됨 · 1.2m → 42k")
+        XCTAssertEqual(CodeTurnSummary.compactionLabel(for: nil), "Context compacted")
+        XCTAssertEqual(CodeTurnSummary.compactionLabel(for: CodeCompactionMeta(preTokens: 1_200_000, postTokens: 42_000)), "Context compacted · 1.2m → 42k")
 
-        // Live timeline updates a compaction block in place and reports "컨텍스트 압축 중" while running.
+        // Live timeline updates a compaction block in place and reports "Compacting context" while running.
         var live = CodeLiveTimeline()
         let runningBlock = CodeTurnBlock(id: "blk-cmp-1", kind: "compaction", title: "컨텍스트 압축 중", status: "running", compaction: CodeCompactionMeta(trigger: "auto", native: true, preTokens: 205_000))
         live.apply(CodeStreamEvent(type: "compaction", block: runningBlock))
-        XCTAssertEqual(CodeTurnSummary.liveStatus(entries: live.entries, approval: nil), "컨텍스트 압축 중")
-        XCTAssertEqual(CodeTurnSummary.activity(live.entries, approval: nil), "컨텍스트 압축 중")
+        XCTAssertEqual(CodeTurnSummary.liveStatus(entries: live.entries, approval: nil), "Compacting context")
+        XCTAssertEqual(CodeTurnSummary.activity(live.entries, approval: nil), "Compacting context")
+
+        MorphLocalization.withLanguage(.ko) {
+            XCTAssertEqual(CodeTurnSummary.compactionLabel(for: structuredMsg.compaction), "컨텍스트 압축됨 · 182k → 31k")
+            XCTAssertEqual(CodeTurnSummary.compactionLabel(for: nil), "컨텍스트 압축됨")
+            XCTAssertEqual(CodeTurnSummary.liveStatus(entries: live.entries, approval: nil), "컨텍스트 압축 중")
+        }
 
         let doneBlock = CodeTurnBlock(id: "blk-cmp-1", kind: "compaction", title: "컨텍스트 압축됨", status: "ok", compaction: CodeCompactionMeta(trigger: "auto", native: true, preTokens: 205_000, postTokens: 33_000))
         live.apply(CodeStreamEvent(type: "compaction", block: doneBlock))

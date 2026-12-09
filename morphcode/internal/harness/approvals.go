@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
@@ -96,10 +97,14 @@ func (r TurnRequest) reportSession(provider model.Provider, sessionID, accountID
 
 // denialMessage is what the agent reads when the member denies a tool call.
 func denialMessage(reason string) string {
+	return denialMessageCtx(context.Background(), reason)
+}
+
+func denialMessageCtx(ctx context.Context, reason string) string {
 	if reason = strings.TrimSpace(reason); reason != "" {
-		return "사용자가 이 작업을 거절했습니다. 사유: " + reason
+		return i18n.Tf(ctx, "사용자가 이 작업을 거절했습니다. 사유: %s", "The user declined this action. Reason: %s", reason)
 	}
-	return "사용자가 이 작업을 거절했습니다."
+	return i18n.T(ctx, "사용자가 이 작업을 거절했습니다.", "The user declined this action.")
 }
 
 // shellMetaChars are characters that chain, substitute or redirect shell commands. A command holding any of them

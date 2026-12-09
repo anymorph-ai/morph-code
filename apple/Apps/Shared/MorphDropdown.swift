@@ -1,4 +1,5 @@
 import SwiftUI
+import MorphCore
 #if os(macOS)
 import AppKit
 #endif
@@ -366,7 +367,7 @@ public struct MorphMenuSubmenu<Content: View>: View {
             }
         }
         #endif
-        .accessibilityHint("하위 메뉴를 엽니다")
+        .accessibilityHint(L("Opens submenu"))
     }
 
     private func open(withHighlight: Bool) {
@@ -809,7 +810,7 @@ private struct MorphDropdownPopover<Content: View>: View {
                     }
                 }
                 .buttonStyle(MorphMenuRowStyle(isHighlighted: false))
-                .accessibilityLabel("뒤로")
+                .accessibilityLabel(L("Back"))
                 MorphMenuDivider()
                 page.content
             } else {

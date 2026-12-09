@@ -18,6 +18,7 @@ import (
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/gitops"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/router"
 )
@@ -213,7 +214,7 @@ func (s *Server) collectTurnImages(projectID, threadID, memberID, workDir, markd
 	return blocks
 }
 
-func (s *Server) buildAvailableModels(memberID string) []model.ModelOption {
+func (s *Server) buildAvailableModels(ctx context.Context, memberID string) []model.ModelOption {
 	cliAvail := harness.DetectNativeCLIAvailability()
 	keyAvail := s.providers.BuiltinKeyStatus()
 	healthy := map[model.Provider]bool{
@@ -336,9 +337,10 @@ func (s *Server) buildAvailableModels(memberID string) []model.ModelOption {
 	}
 	orchOpt := &out[1]
 	matchedBacking := false
+	workerTag := i18n.T(ctx, "병렬 워커", "Parallel Workers")
 	for _, m := range out[2:] {
 		if strings.EqualFold(m.ID, orchModelID) {
-			orchOpt.Detail = m.Name + " · 병렬 워커"
+			orchOpt.Detail = m.Name + " · " + workerTag
 			orchOpt.Available = m.Available
 			orchOpt.UnavailableReason = m.UnavailableReason
 			orchOpt.Efforts = m.Efforts
@@ -348,7 +350,7 @@ func (s *Server) buildAvailableModels(memberID string) []model.ModelOption {
 	}
 	if !matchedBacking {
 		p, _ := router.ResolveModelProvider(orchModelID, "")
-		orchOpt.Detail = orchModelID + " · 병렬 워커"
+		orchOpt.Detail = orchModelID + " · " + workerTag
 		orchOpt.Available = healthy[p]
 		orchOpt.UnavailableReason = reasonFor(p)
 	}
@@ -392,7 +394,7 @@ func prettyAgyModelName(id string) string {
 }
 
 func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"models": s.buildAvailableModels(memberFromReq(r))})
+	writeJSON(w, http.StatusOK, map[string]any{"models": s.buildAvailableModels(r.Context(), memberFromReq(r))})
 }
 
 func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
@@ -998,7 +1000,7 @@ func (s *Server) requestInteractiveQuestion(ctx context.Context, req harness.Use
 	id := fmt.Sprintf("q-%d-%d", time.Now().UnixNano(), s.seq.Add(1))
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
-		title = "확인이 필요합니다"
+		title = i18n.T(ctx, "확인이 필요합니다", "Confirmation Required")
 	}
 	q := model.UserQuestion{
 		ID:        id,

@@ -118,7 +118,7 @@ extension MorphAppState {
             }
             if !failed.isEmpty {
                 let joined = failed.map { "‘\($0)’" }.joined(separator: ", ")
-                showError("파일을 첨부하지 못했습니다: \(joined) (15MB 이하 파일만 지원합니다).")
+                showError(L("Couldn't attach files: %@ (maximum size is 15 MB).", joined))
             }
         }
     }
@@ -162,7 +162,7 @@ extension MorphAppState {
             store.cacheCodeMessagesAsync(current, threadId: threadId)
             store.indexCodeMessagesAsync(threadId: threadId, projectId: res.thread.projectId, threadTitle: res.thread.title, messages: current)
         } catch {
-            showError("이전 메시지를 불러오지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't load earlier messages. %@", error.localizedDescription))
         }
     }
 
@@ -178,7 +178,7 @@ extension MorphAppState {
             applyThreadUpdateInMemory(updated, isLocal: isLocal)
         } catch {
             applyThreadUpdateInMemory(previous, isLocal: isLocal)
-            showError("스레드 고정을 변경하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't update thread pin. %@", error.localizedDescription))
         }
     }
 
@@ -196,9 +196,9 @@ extension MorphAppState {
                 applyThreadUpdateInMemory(thread, isLocal: isLocal)
             }
             await loadCodeMessages(threadId: threadId)
-            showInfo("대화를 압축해 컨텍스트 여유를 확보했습니다.")
+            showInfo(L("Compacted conversation to free up context."))
         } catch {
-            showError("컨텍스트를 압축하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't compact context. %@", error.localizedDescription))
         }
     }
 
@@ -221,14 +221,14 @@ extension MorphAppState {
             await refreshCodeState()
             await selectCodeThread(res.thread)
             if createWorktree, let br = res.thread.branch {
-                showInfo("새 worktree(\(br))로 대화를 분기했습니다.")
+                showInfo(L("Forked conversation into new worktree (%@).", br))
             } else if res.nativeFork == true {
-                showInfo("세션 컨텍스트를 유지한 채 대화를 분기했습니다.")
+                showInfo(L("Forked conversation with session context preserved."))
             } else {
-                showInfo("대화를 새 스레드로 분기했습니다.")
+                showInfo(L("Forked conversation into a new thread."))
             }
         } catch {
-            showError("대화를 분기하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't fork conversation. %@", error.localizedDescription))
         }
     }
 
@@ -236,7 +236,7 @@ extension MorphAppState {
         do {
             return try await codeTransport(local: isLocalCodeThread(threadId)).exportCodeThread(threadId: threadId)
         } catch {
-            showError("Markdown 내보내기에 실패했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't export Markdown. %@", error.localizedDescription))
             return nil
         }
     }
@@ -275,11 +275,11 @@ extension MorphAppState {
             }
             switch decision {
             case "denied":
-                showInfo(reason?.isEmpty == false ? "Denied with feedback." : "Execution denied.")
+                showInfo(reason?.isEmpty == false ? L("Denied with feedback.") : L("Execution denied."))
             case "allow_prefix":
-                showInfo("Added prefix rule and approved execution.")
+                showInfo(L("Added prefix rule and approved execution."))
             default:
-                showInfo("Execution approved.")
+                showInfo(L("Execution approved."))
             }
         } catch {
             if let removedApproval {
@@ -288,7 +288,7 @@ extension MorphAppState {
             if let liveTid, let removedLiveApproval, codeLiveRuns[liveTid]?.approval == nil {
                 codeLiveRuns[liveTid]?.approval = removedLiveApproval
             }
-            showError("Could not process approval: \(error.localizedDescription)")
+            showError(L("Could not process approval: %@", error.localizedDescription))
         }
     }
 
@@ -308,10 +308,10 @@ extension MorphAppState {
                 prefix: clean
             )
             codeApprovalRules.insert(rule, at: 0)
-            showInfo("허용 규칙 ‘\(rule.prefix)’을(를) 추가했습니다.")
+            showInfo(L("Added allow rule “%@”.", rule.prefix))
             return true
         } catch {
-            showError("허용 규칙을 추가하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't add allow rule. %@", error.localizedDescription))
             return false
         }
     }
@@ -321,7 +321,7 @@ extension MorphAppState {
             _ = try? await codeTransport(local: isLocal).deleteCodeApprovalRule(id: id)
         }
         codeApprovalRules.removeAll { $0.id == id }
-        showInfo("허용 규칙을 삭제했습니다.")
+        showInfo(L("Deleted allow rule."))
     }
 
     // MARK: - Git Remote, Branch Diff, PR/CI & Worktree Lifecycle
@@ -340,9 +340,9 @@ extension MorphAppState {
             )
             if let git = res.git { storeCodeGitStatus(git, projectId: projectId, threadId: threadId) }
             await refreshCodeGitPR(projectId: projectId, threadId: threadId)
-            showInfo("원격 저장소로 푸시했습니다.")
+            showInfo(L("Pushed to remote."))
         } catch {
-            showError("푸시하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't push. %@", error.localizedDescription))
         }
     }
 
@@ -356,9 +356,9 @@ extension MorphAppState {
                 rebase: rebase
             )
             if let git = res.git { storeCodeGitStatus(git, projectId: projectId, threadId: threadId) }
-            showInfo(rebase ? "원격 변경을 Rebase로 반영했습니다." : "원격 변경을 가져왔습니다.")
+            showInfo(rebase ? L("Rebased onto remote changes.") : L("Pulled remote changes."))
         } catch {
-            showError("풀하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't pull. %@", error.localizedDescription))
         }
     }
 
@@ -368,9 +368,9 @@ extension MorphAppState {
         do {
             let res = try await codeTransport(local: isLocalCodeProject(projectId)).gitFetch(projectId: projectId, threadId: threadId)
             if let git = res.git { storeCodeGitStatus(git, projectId: projectId, threadId: threadId) }
-            showInfo("원격 브랜치 정보를 새로고침했습니다.")
+            showInfo(L("Fetched remote branches."))
         } catch {
-            showError("Fetch하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't fetch. %@", error.localizedDescription))
         }
     }
 
@@ -388,12 +388,12 @@ extension MorphAppState {
             if let git = res.git { storeCodeGitStatus(git, projectId: projectId, threadId: threadId) }
             if let stashes = res.stashes { codeGitStashesByProject[projectId] = stashes }
             if action == "push" {
-                showInfo("변경사항을 Stash에 임시 보관했습니다.")
+                showInfo(L("Stashed changes."))
             } else if action == "pop" {
-                showInfo("최근 Stash를 꺼내 복원했습니다.")
+                showInfo(L("Popped latest stash."))
             }
         } catch {
-            showError("Stash 작업에 실패했습니다. \(error.localizedDescription)")
+            showError(L("Stash failed. %@", error.localizedDescription))
         }
     }
 
@@ -412,7 +412,7 @@ extension MorphAppState {
             return try await codeTransport(local: isLocalCodeProject(projectId))
                 .generateCodeCommitMessage(projectId: projectId, threadId: threadId, stagedOnly: stagedOnly)
         } catch {
-            showError("커밋 메시지를 생성하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't generate commit message. %@", error.localizedDescription))
             return nil
         }
     }
@@ -426,10 +426,10 @@ extension MorphAppState {
             storeCodeGitStatus(res.git, projectId: projectId, threadId: threadId)
             codeGitFileDiffs = codeGitFileDiffs.filter { !$0.key.hasPrefix("\(projectId)|") }
             let shortSHA = res.commit.map { " (\($0))" } ?? ""
-            showInfo(amend ? "직전 커밋을 수정했습니다\(shortSHA)." : "커밋을 완료했습니다\(shortSHA).")
+            showInfo(amend ? L("Amended last commit%@.", shortSHA) : L("Committed%@.", shortSHA))
             return true
         } catch {
-            showError("커밋하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't commit. %@", error.localizedDescription))
             return false
         }
     }
@@ -452,14 +452,14 @@ extension MorphAppState {
                 .createCodeGitPR(projectId: projectId, threadId: threadId, title: title, body: body, base: base, draft: draft)
             if let pr = res.pr {
                 storeCodeGitPR(CodeGitPRStatusResponse(available: true, pr: pr, error: nil), projectId: projectId, threadId: threadId)
-                showInfo("PR #\(pr.number)을(를) 생성했습니다.")
+                showInfo(L("Created PR #%@.", pr.number))
             } else {
                 await refreshCodeGitPR(projectId: projectId, threadId: threadId)
-                showInfo("Pull Request를 생성했습니다.")
+                showInfo(L("Created Pull Request."))
             }
             return true
         } catch {
-            showError("PR을 생성하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't create PR. %@", error.localizedDescription))
             return false
         }
     }
@@ -476,10 +476,10 @@ extension MorphAppState {
                 await refreshCodeGitPR(projectId: projectId, threadId: threadId)
             }
             await refreshCodeGitStatus(projectId: projectId, threadId: threadId)
-            showInfo("PR 병합을 완료했습니다.")
+            showInfo(L("Merged PR."))
             return true
         } catch {
-            showError("PR을 병합하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't merge PR. %@", error.localizedDescription))
             return false
         }
     }
@@ -492,10 +492,10 @@ extension MorphAppState {
                 .removeCodeWorktree(projectId: projectId, worktreePath: worktreePath, branch: branch, deleteBranch: deleteBranch, force: force)
             if let git = res.git { storeCodeGitStatus(git, projectId: projectId, threadId: nil) }
             await refreshCodeStateQuietly()
-            showInfo(deleteBranch ? "Worktree와 브랜치를 정리했습니다." : "Worktree를 정리했습니다.")
+            showInfo(deleteBranch ? L("Removed worktree and branch.") : L("Removed worktree."))
             return true
         } catch {
-            showError("Worktree를 삭제하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't remove worktree. %@", error.localizedDescription))
             return false
         }
     }
@@ -507,10 +507,10 @@ extension MorphAppState {
             let res = try await codeTransport(local: isLocalCodeProject(projectId))
                 .applyCodeWorktree(projectId: projectId, threadId: threadId, worktreePath: worktreePath, targetBranch: targetBranch, mode: mode)
             if let git = res.git { storeCodeGitStatus(git, projectId: projectId, threadId: threadId) }
-            showInfo("Worktree 변경사항을 메인 체크아웃에 반영했습니다.")
+            showInfo(L("Applied worktree changes to main checkout."))
             return true
         } catch {
-            showError("Worktree 반영에 실패했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't apply worktree changes. %@", error.localizedDescription))
             return false
         }
     }
@@ -559,7 +559,7 @@ extension MorphAppState {
 
     public func insertReviewCommentIntoComposer(path: String, lineRange: String?, diffSnippet: String?, instruction: String) {
         let loc = lineRange.map { "\(path):\($0)" } ?? path
-        var parts = ["`\(loc)` 수정 요청: \(instruction.trimmingCharacters(in: .whitespacesAndNewlines))"]
+        var parts = [L("Change request for `%1$@`: %2$@", loc, instruction.trimmingCharacters(in: .whitespacesAndNewlines))]
         if let snippet = diffSnippet?.trimmingCharacters(in: .whitespacesAndNewlines), !snippet.isEmpty {
             let trimmed = String(snippet.prefix(1200))
             parts.append("```diff\n\(trimmed)\n```")
@@ -570,7 +570,7 @@ extension MorphAppState {
         } else {
             codeComposerText += "\n\n" + block
         }
-        showInfo("리뷰 코멘트를 입력창에 추가했습니다.")
+        showInfo(L("Added review comment to composer."))
     }
 
     // MARK: - Interactive Multi-Tab ANSI Terminal
@@ -580,7 +580,7 @@ extension MorphAppState {
         if let tabs = codeTerminalTabsByScope[scope], !tabs.isEmpty {
             return tabs
         }
-        return [CodeTerminalTab(id: "default", title: "Terminal 1", sessionKey: scope)]
+        return [CodeTerminalTab(id: "default", title: L("Terminal 1"), sessionKey: scope)]
     }
 
     public func activeTerminalSessionKey(projectId: String, threadId: String?) -> String {
@@ -604,7 +604,7 @@ extension MorphAppState {
         let nextIndex = tabs.count + 1
         let tabId = UUID().uuidString
         let sessionKey = "\(scope)#\(tabId)"
-        let tab = CodeTerminalTab(id: tabId, title: "터미널 \(nextIndex)", sessionKey: sessionKey)
+        let tab = CodeTerminalTab(id: tabId, title: L("Terminal %@", nextIndex), sessionKey: sessionKey)
         tabs.append(tab)
         codeTerminalTabsByScope[scope] = tabs
         activeCodeTerminalTabByScope[scope] = tabId
@@ -665,12 +665,12 @@ extension MorphAppState {
                 }
                 s.running = false
                 self.codeTerminalSessions[sessionKey] = s
-                self.codeTerminalScreens[sessionKey]?.write("\r\n터미널 연결이 끊겼습니다. 다시 시작하려면 ↻를 누르세요.\r\n")
+                self.codeTerminalScreens[sessionKey]?.write(L("\r\nTerminal disconnected. Click ↻ to restart.\r\n"))
                 self.publishTerminalSnapshot(forKey: sessionKey)
             }
             codeTerminalStreamTasks[sessionKey] = task
         } catch {
-            let message = "터미널 세션을 열지 못했습니다. \(error.localizedDescription)"
+            let message = L("Couldn't open terminal session. %@", error.localizedDescription)
             codeTerminalOutputs[sessionKey] = message
             showError(message)
         }
@@ -681,7 +681,7 @@ extension MorphAppState {
         do {
             try await codeTransport(local: isLocalCodeProject(projectId)).sendCodeTerminalInput(sessionId: session.id, data: data)
         } catch {
-            showError("터미널 입력을 보내지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't send terminal input. %@", error.localizedDescription))
         }
     }
 
@@ -740,18 +740,18 @@ extension MorphAppState {
     public func sendTerminalOutputToAgent(sessionKey: String) {
         let raw = (codeTerminalOutputs[sessionKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else {
-            showInfo("전달할 터미널 출력이 없습니다.")
+            showInfo(L("No terminal output to send."))
             return
         }
         let lines = raw.split(separator: "\n", omittingEmptySubsequences: false)
         let tail = lines.suffix(60).joined(separator: "\n")
-        let snippet = "터미널 출력을 확인해 주세요:\n```\n\(tail)\n```"
+        let snippet = L("Please check this terminal output:\n```\n%@\n```", tail)
         if codeComposerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             codeComposerText = snippet
         } else {
             codeComposerText += "\n\n" + snippet
         }
-        showInfo("터미널 출력을 입력창에 넣었습니다.")
+        showInfo(L("Added terminal output to composer."))
     }
 
     // MARK: - Skills, Harness Config (MCP / AGENTS.md), Project Scripts & Bridge Health
@@ -770,10 +770,10 @@ extension MorphAppState {
         do {
             _ = try await codeTransport(local: isLocal).saveCodeSkill(name: name, description: description, content: content, projectId: projectId)
             await refreshCodeSkills(projectId: projectId)
-            showInfo("스킬 /\(name)을(를) 저장했습니다.")
+            showInfo(L("Saved skill /%@.", name))
             return true
         } catch {
-            showError("스킬을 저장하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't save skill. %@", error.localizedDescription))
             return false
         }
     }
@@ -783,10 +783,10 @@ extension MorphAppState {
         do {
             try await codeTransport(local: isLocal).deleteCodeSkill(name: name, projectId: projectId)
             await refreshCodeSkills(projectId: projectId)
-            showInfo("스킬 /\(name)을(를) 삭제했습니다.")
+            showInfo(L("Deleted skill /%@.", name))
             return true
         } catch {
-            showError("스킬을 삭제하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't delete skill. %@", error.localizedDescription))
             return false
         }
     }
@@ -825,10 +825,10 @@ extension MorphAppState {
                 autoCompactTokens: autoCompactTokens,
                 networkSandbox: networkSandbox
             )
-            showInfo("Saved harness configuration (AGENTS.md & MCP servers).")
+            showInfo(L("Saved harness configuration (AGENTS.md & MCP servers)."))
             return true
         } catch {
-            showError("Failed to save harness configuration: \(error.localizedDescription)")
+            showError(L("Failed to save harness configuration: %@", error.localizedDescription))
             return false
         }
     }
@@ -850,10 +850,10 @@ extension MorphAppState {
                 .saveCodeProjectScripts(projectId: projectId, scripts: scripts)
             codeProjectScriptsByProject[projectId] = saved
             await refreshCodeStateQuietly()
-            showInfo("프로젝트 스크립트를 저장했습니다.")
+            showInfo(L("Saved project scripts."))
             return true
         } catch {
-            showError("스크립트를 저장하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't save script. %@", error.localizedDescription))
             return false
         }
     }
@@ -875,9 +875,9 @@ extension MorphAppState {
                 )
                 appendCodeMessages([msg], threadId: tid)
             }
-            showInfo(res.exitCode == 0 ? "스크립트 실행을 완료했습니다." : "스크립트가 종료 코드 \(res.exitCode)(으)로 끝났습니다.")
+            showInfo(res.exitCode == 0 ? L("Script finished.") : L("Script exited with code %@.", res.exitCode))
         } catch {
-            showError("스크립트를 실행하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't run script. %@", error.localizedDescription))
         }
     }
 

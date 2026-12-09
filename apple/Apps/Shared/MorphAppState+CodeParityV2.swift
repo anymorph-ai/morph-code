@@ -102,7 +102,7 @@ extension MorphAppState {
                 attachCodeImages([picked])
             }
         }
-        showInfo("프리뷰 정보를 입력창에 넣었습니다.")
+        showInfo(L("Added Preview details to composer."))
     }
 
     /// Sends or steers a prompt directly to a specific thread (used by independent secondary windows
@@ -133,10 +133,10 @@ extension MorphAppState {
         let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
         guard let thread = codeThreads.first(where: { $0.id == threadId }) else {
-            showError("스레드를 찾지 못했습니다.")
+            showError(L("Thread not found."))
             return nil
         }
-        let prompt = trimmed.isEmpty ? "첨부한 이미지를 분석해 주세요." : trimmed
+        let prompt = trimmed.isEmpty ? L("Please analyze the attached image.") : trimmed
         if !trimmed.isEmpty {
             recordCodePromptHistory(trimmed)
         }
@@ -218,7 +218,7 @@ extension MorphAppState {
                 return true
             } catch {
                 endCodeRun(threadId)
-                showError("메시지를 보내지 못했습니다. \(error.localizedDescription)")
+                showError(L("Couldn't send message. %@", error.localizedDescription))
                 return false
             }
         }
@@ -266,7 +266,7 @@ extension MorphAppState {
             _ = try await codeTransport(local: localApproval).decideCodeApproval(
                 id: id,
                 decision: decision,
-                reason: approve ? nil : (trimmedReason.isEmpty ? "계획을 수정해 주세요." : trimmedReason),
+                reason: approve ? nil : (trimmedReason.isEmpty ? L("Please revise the plan.") : trimmedReason),
                 prefix: nil,
                 scope: nil,
                 targetAccessMode: approve ? targetAccessMode : nil,
@@ -279,12 +279,12 @@ extension MorphAppState {
                 await self?.refreshCodeStateQuietly()
             }
             if approve {
-                showInfo(clearContext ? "계획을 승인해 새 컨텍스트에서 구현을 시작합니다." : "계획을 승인하고 구현으로 전환했습니다.")
+                showInfo(clearContext ? L("Plan approved. Starting implementation in a fresh context.") : L("Plan approved. Switched to implementation."))
             } else {
-                showInfo("계획 수정을 요청했습니다.")
+                showInfo(L("Requested plan revisions."))
             }
         } catch {
-            showError("계획 승인 처리에 실패했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't process plan approval. %@", error.localizedDescription))
         }
     }
 
@@ -306,10 +306,10 @@ extension MorphAppState {
         let cleanPlan = planMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
         let prompt: String
         if cleanPlan.isEmpty {
-            prompt = "방금 합의한 구현 계획대로 바로 구현을 진행해 주세요."
+            prompt = L("Proceed with implementing the agreed plan.")
         } else {
             let truncated = cleanPlan.count > 12_000 ? String(cleanPlan.prefix(12_000)) + "\n…" : cleanPlan
-            prompt = "아래 승인된 계획에 따라 구현을 진행해 주세요:\n\n\(truncated)"
+            prompt = L("Implement the approved plan below:\n\n%@", truncated)
         }
         _ = await sendCodePromptForThread(
             threadId: thread.id,
@@ -349,7 +349,7 @@ extension MorphAppState {
             codeGitCILogsByKey[cacheKey] = res
             return res
         } catch {
-            showError("CI 로그를 불러오지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't load CI logs. %@", error.localizedDescription))
             return nil
         }
     }
@@ -374,10 +374,10 @@ extension MorphAppState {
                     resolve: resolve
                 )
             await refreshCodeGitPRDetails(projectId: projectId, threadId: threadId, number: number)
-            showInfo(resolve ? "PR 리뷰 스레드를 해결 처리했습니다." : "PR 답글을 등록했습니다.")
+            showInfo(resolve ? L("Resolved PR review thread.") : L("Posted PR reply."))
             return true
         } catch {
-            showError("PR 응답을 보내지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't send PR reply. %@", error.localizedDescription))
             return false
         }
     }
@@ -405,7 +405,7 @@ extension MorphAppState {
             codeGitCommitDiffByKey[key] = diff
             return diff
         } catch {
-            showError("커밋 diff를 불러오지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't load commit diff. %@", error.localizedDescription))
             return nil
         }
     }
@@ -423,13 +423,13 @@ extension MorphAppState {
                 .runCodeGitReview(projectId: projectId, threadId: threadId, scope: scope, baseBranch: baseBranch)
             codeReviewResultByProject[projectId] = result
             if result.findings.isEmpty {
-                showInfo("코드 리뷰 완료: 지적된 항목이 없습니다.")
+                showInfo(L("Code review complete: no issues found."))
             } else {
-                showInfo("코드 리뷰 완료: \(result.findings.count)개 항목을 확인해 주세요.")
+                showInfo(L("Code review complete: %@ finding(s) to review.", result.findings.count))
             }
             return result
         } catch {
-            showError("AI 코드 리뷰를 실행하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't run AI code review. %@", error.localizedDescription))
             return nil
         }
     }
@@ -460,10 +460,10 @@ extension MorphAppState {
             codeMessagesByThread[res.thread.id] = res.messages
             await selectCodeThread(res.thread)
             isCLISessionImportSheetPresented = false
-            showInfo("\(session.provider.uppercased()) CLI 세션을 가져왔습니다.")
+            showInfo(L("Imported %@ CLI session.", session.provider.uppercased()))
             return res.thread
         } catch {
-            showError("CLI 세션을 가져오지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't import CLI session. %@", error.localizedDescription))
             return nil
         }
     }
@@ -473,7 +473,7 @@ extension MorphAppState {
             return try await codeTransport(local: isLocalCodeThread(threadId))
                 .fetchCodeCLIHandoff(threadId: threadId)
         } catch {
-            showError("터미널 이어가기 명령을 가져오지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't get terminal resume command. %@", error.localizedDescription))
             return nil
         }
     }

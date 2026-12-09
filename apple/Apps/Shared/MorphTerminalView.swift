@@ -408,7 +408,7 @@ struct MorphTerminalSurface: View {
             )
             #endif
             if display.isEmpty {
-                Text(isRunning ? "Waiting for shell output…" : "Starting interactive terminal…")
+                Text(isRunning ? L("Waiting for shell output…") : L("Starting interactive terminal…"))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary, monospaced: true)
                     .padding(12)
                     .allowsHitTesting(false)
@@ -775,7 +775,7 @@ struct MorphInteractiveTerminalRepresentable: NSViewRepresentable {
         textView.textContainer?.lineFragmentPadding = 0
         textView.selectedTextAttributes = [.backgroundColor: MorphTerminalPalette.dynamic(lightHex: 0xA4A4A4, lightAlpha: 0.32, darkHex: 0xA4A4A4, darkAlpha: 0.32)]
         textView.insertionPointColor = .clear
-        textView.setAccessibilityLabel("Terminal")
+        textView.setAccessibilityLabel(L("Terminal"))
 
         scrollView.documentView = textView
         coordinator.scrollView = scrollView
@@ -1196,7 +1196,7 @@ struct MorphTerminalTouchView: View {
                 keyButton("↓") { onInput("\u{1B}[B") }
                 keyButton("←") { onInput("\u{1B}[D") }
                 keyButton("→") { onInput("\u{1B}[C") }
-                keyButton("Clear") { onClear() }
+                keyButton(L("Clear")) { onClear() }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
@@ -1225,7 +1225,7 @@ struct MorphTerminalTouchView: View {
         HStack(spacing: 6) {
             Text("$")
                 .anymorphText(.callout, weight: .strong, color: AnymorphColor.fgTertiary, monospaced: true)
-            TextField("명령어 입력 (Return으로 실행)", text: $draft)
+            TextField(L("Enter command (Return to run)"), text: $draft)
                 .textFieldStyle(.plain)
                 .font(AnymorphFonts.font(.footnote, weight: .base, monospaced: true))
                 .foregroundStyle(AnymorphColor.fgPrimary)

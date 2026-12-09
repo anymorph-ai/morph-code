@@ -57,7 +57,7 @@ public extension CodeAccountView {
     static func compactResetLabel(for raw: String?, now: Date = Date()) -> String? {
         guard let raw, !raw.isEmpty, let date = CodeDateParser.parse(raw) else { return nil }
         let seconds = Int(date.timeIntervalSince(now))
-        if seconds <= 60 { return "Resetting soon" }
+        if seconds <= 60 { return L("Resetting soon") }
         let totalMinutes = seconds / 60
         if totalMinutes < 60 {
             return "\(totalMinutes)m"
@@ -65,11 +65,11 @@ public extension CodeAccountView {
         let totalHours = totalMinutes / 60
         let mins = totalMinutes % 60
         if totalHours < 24 {
-            return mins > 0 ? "\(totalHours)h \(mins)m" : "\(totalHours)h"
+            return mins > 0 ? L("%1$@h %2$@m", totalHours, mins) : "\(totalHours)h"
         }
         let days = totalHours / 24
         let hours = totalHours % 24
-        return hours > 0 ? "\(days)d \(hours)h" : "\(days)d"
+        return hours > 0 ? L("%1$@d %2$@h", days, hours) : "\(days)d"
     }
 
     /// Remaining time until the 5-hour window resets.

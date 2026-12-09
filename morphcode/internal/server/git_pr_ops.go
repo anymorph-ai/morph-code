@@ -20,6 +20,7 @@ import (
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/gitops"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
@@ -313,7 +314,10 @@ func (s *Server) handleGitPRCreate(w http.ResponseWriter, r *http.Request) {
 			"available": false,
 			"relay":     true,
 			"error":     "gh_relay_unsupported",
-			"message":   "origin이 Morph git relay URL이라 gh CLI로 직접 PR을 열 수 없습니다. GitHub 플러그인을 통해 PR을 생성해 주세요.",
+			"message": i18n.T(r.Context(),
+				"origin이 Morph git relay URL이라 gh CLI로 직접 PR을 열 수 없습니다. GitHub 플러그인을 통해 PR을 생성해 주세요.",
+				"Cannot open a PR directly with the gh CLI because origin uses a Morph git relay URL. Please create the PR via the GitHub plugin.",
+			),
 		})
 		return
 	}
@@ -370,7 +374,10 @@ func (s *Server) handleGitPRMerge(w http.ResponseWriter, r *http.Request) {
 			"available": false,
 			"relay":     true,
 			"error":     "gh_relay_unsupported",
-			"message":   "origin이 Morph git relay URL이라 gh CLI로 직접 머지할 수 없습니다. GitHub 플러그인을 통해 머지해 주세요.",
+			"message": i18n.T(r.Context(),
+				"origin이 Morph git relay URL이라 gh CLI로 직접 머지할 수 없습니다. GitHub 플러그인을 통해 머지해 주세요.",
+				"Cannot merge directly with the gh CLI because origin uses a Morph git relay URL. Please merge via the GitHub plugin.",
+			),
 		})
 		return
 	}
@@ -703,12 +710,20 @@ var reviewLLM = func(ctx context.Context, s *Server, req reviewLLMRequest) (stri
 // reviewClaudeBinary is the Claude Code CLI the model review pass runs.
 var reviewClaudeBinary = "claude"
 
-const reviewSystemPrompt = `You review a code diff as a senior engineer. Report only real problems in the added or changed lines:
+const reviewSystemPromptKO = `You review a code diff as a senior engineer. Report only real problems in the added or changed lines:
 bugs, security issues, data loss, race conditions, broken error handling, missing validation, leftover debug code and
 missing tests for risky logic. Skip style nits and praise.
 Reply with a JSON array only, no prose and no markdown fence. Each item:
 {"severity": "critical|high|medium|low", "file": "<path exactly as in the diff header b/...>", "line": <line number in the new file>,
 "title": "<short Korean noun phrase>", "detail": "<one or two Korean sentences on the problem>", "suggestion": "<one Korean sentence on the fix>"}
+Reply [] when the diff has no real problem.`
+
+const reviewSystemPromptEN = `You review a code diff as a senior engineer. Report only real problems in the added or changed lines:
+bugs, security issues, data loss, race conditions, broken error handling, missing validation, leftover debug code and
+missing tests for risky logic. Skip style nits and praise.
+Reply with a JSON array only, no prose and no markdown fence. Each item:
+{"severity": "critical|high|medium|low", "file": "<path exactly as in the diff header b/...>", "line": <line number in the new file>,
+"title": "<short English noun phrase>", "detail": "<one or two English sentences on the problem>", "suggestion": "<one English sentence on the fix>"}
 Reply [] when the diff has no real problem.`
 
 // claudeReview asks the local Claude Code CLI for a review of the diff.
@@ -735,7 +750,7 @@ func (s *Server) claudeReview(ctx context.Context, req reviewLLMRequest) (string
 	cmd := exec.CommandContext(ctx, bin,
 		"-p",
 		"--model", llmReviewModel,
-		"--system-prompt", reviewSystemPrompt,
+		"--system-prompt", i18n.T(ctx, reviewSystemPromptKO, reviewSystemPromptEN),
 		"--tools", "",
 		"--strict-mcp-config",
 		"--setting-sources", "",
@@ -769,10 +784,10 @@ func (s *Server) reviewDiff(ctx context.Context, req reviewLLMRequest) model.Cod
 	files := parseReviewDiff(req.Diff)
 	resp := model.CodeReviewResponse{OK: true, Scope: req.Scope, Findings: []model.CodeReviewFinding{}, Model: staticReviewModel}
 	if len(files) == 0 {
-		resp.Summary = "검토할 변경이 없습니다."
+		resp.Summary = i18n.T(ctx, "검토할 변경이 없습니다.", "No changes to review.")
 		return resp
 	}
-	static := staticReviewFindings(files)
+	static := staticReviewFindings(ctx, files)
 	findings := static
 	if raw, modelName, err := reviewLLM(ctx, s, req); err == nil {
 		if llm, ok := parseLLMFindings(raw, files); ok {
@@ -789,7 +804,7 @@ func (s *Server) reviewDiff(ctx context.Context, req reviewLLMRequest) model.Cod
 		findings = findings[:maxReviewFindings]
 	}
 	resp.Findings = findings
-	resp.Summary = reviewSummary(files, findings, strings.Contains(req.Diff, "[diff truncated"))
+	resp.Summary = reviewSummary(ctx, files, findings, strings.Contains(req.Diff, "[diff truncated"))
 	return resp
 }
 
@@ -884,14 +899,17 @@ func hunkNewStart(header string) int {
 // reviewRule is one built-in check over added lines. exts limits it to files with those extensions; empty means
 // every text file.
 type reviewRule struct {
-	id         string
-	severity   string
-	exts       []string
-	skipTests  bool
-	pattern    *regexp.Regexp
-	title      string
-	detail     string
-	suggestion string
+	id           string
+	severity     string
+	exts         []string
+	skipTests    bool
+	pattern      *regexp.Regexp
+	title        string
+	titleEN      string
+	detail       string
+	detailEN     string
+	suggestion   string
+	suggestionEN string
 	// onCode checks the line with its string literals removed, so text inside quotes cannot trigger the check.
 	onCode bool
 }
@@ -936,41 +954,77 @@ var secretRules = []reviewRule{
 // codeRules are the built-in checks besides secrets.
 var codeRules = []reviewRule{
 	{id: "debug-console", severity: "low", exts: jsExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`\bconsole\.(?:log|debug|trace|dir)\s*\(|^\s*debugger\s*;?\s*$`),
-		title: "디버그 출력 잔존", detail: "console 출력이나 debugger 문이 남아 있습니다.", suggestion: "디버그 코드를 지우거나 로거로 바꾸세요."},
+		title: "디버그 출력 잔존", titleEN: "Leftover debug output",
+		detail: "console 출력이나 debugger 문이 남아 있습니다.", detailEN: "console output or a debugger statement was left behind.",
+		suggestion: "디버그 코드를 지우거나 로거로 바꾸세요.", suggestionEN: "Remove the debug code or replace it with a logger."},
 	{id: "debug-go-print", severity: "low", exts: goExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`\bfmt\.Print(?:ln|f)?\s*\(|^\s*println\s*\(`),
-		title: "디버그 출력 잔존", detail: "fmt.Print 계열 출력이 표준 출력으로 나갑니다.", suggestion: "디버그용이면 지우고, 기록이 필요하면 log 패키지를 쓰세요."},
+		title: "디버그 출력 잔존", titleEN: "Leftover debug output",
+		detail: "fmt.Print 계열 출력이 표준 출력으로 나갑니다.", detailEN: "fmt.Print output writes directly to stdout.",
+		suggestion: "디버그용이면 지우고, 기록이 필요하면 log 패키지를 쓰세요.", suggestionEN: "Remove it if it is for debugging, or use the log package for logging."},
 	{id: "debug-python-print", severity: "low", exts: pyExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`^\s*print\s*\(|\bbreakpoint\s*\(\s*\)|\bpdb\.set_trace\s*\(`),
-		title: "디버그 출력 잔존", detail: "print나 breakpoint 같은 디버그 코드가 남아 있습니다.", suggestion: "디버그 코드를 지우거나 logging으로 바꾸세요."},
+		title: "디버그 출력 잔존", titleEN: "Leftover debug output",
+		detail: "print나 breakpoint 같은 디버그 코드가 남아 있습니다.", detailEN: "Debug code such as print or breakpoint was left behind.",
+		suggestion: "디버그 코드를 지우거나 logging으로 바꾸세요.", suggestionEN: "Remove the debug code or replace it with logging."},
 	{id: "debug-swift-print", severity: "low", exts: swiftExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`^\s*(?:print|debugPrint|dump)\s*\(`),
-		title: "디버그 출력 잔존", detail: "print 계열 디버그 출력이 남아 있습니다.", suggestion: "지우거나 os.Logger로 바꾸세요."},
+		title: "디버그 출력 잔존", titleEN: "Leftover debug output",
+		detail: "print 계열 디버그 출력이 남아 있습니다.", detailEN: "print-family debug output was left behind.",
+		suggestion: "지우거나 os.Logger로 바꾸세요.", suggestionEN: "Remove it or replace it with os.Logger."},
 	{id: "debug-rust-print", severity: "low", exts: rustExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`\bdbg!\s*\(|^\s*println!\s*\(`),
-		title: "디버그 출력 잔존", detail: "dbg!나 println! 디버그 출력이 남아 있습니다.", suggestion: "지우거나 log/tracing 매크로로 바꾸세요."},
+		title: "디버그 출력 잔존", titleEN: "Leftover debug output",
+		detail: "dbg!나 println! 디버그 출력이 남아 있습니다.", detailEN: "dbg! or println! debug output was left behind.",
+		suggestion: "지우거나 log/tracing 매크로로 바꾸세요.", suggestionEN: "Remove it or replace it with log/tracing macros."},
 	{id: "debug-ruby", severity: "low", exts: rubyExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`\bbinding\.pry\b|\bbyebug\b`),
-		title: "디버거 호출 잔존", detail: "binding.pry나 byebug가 남아 있습니다.", suggestion: "디버거 호출을 지우세요."},
+		title: "디버거 호출 잔존", titleEN: "Leftover debugger call",
+		detail: "binding.pry나 byebug가 남아 있습니다.", detailEN: "binding.pry or byebug was left behind.",
+		suggestion: "디버거 호출을 지우세요.", suggestionEN: "Remove the debugger call."},
 	{id: "todo-marker", severity: "low", pattern: regexp.MustCompile(`\b(?:TODO|FIXME|HACK|XXX)\b`),
-		title: "미완료 표시", detail: "TODO, FIXME, HACK 같은 미완료 표시가 새로 추가됐습니다.", suggestion: "병합 전에 처리하거나 이슈로 옮기고 링크를 남기세요."},
+		title: "미완료 표시", titleEN: "Unfinished marker",
+		detail: "TODO, FIXME, HACK 같은 미완료 표시가 새로 추가됐습니다.", detailEN: "A new unfinished marker such as TODO, FIXME, or HACK was added.",
+		suggestion: "병합 전에 처리하거나 이슈로 옮기고 링크를 남기세요.", suggestionEN: "Resolve it before merging or move it to an issue with a link."},
 	{id: "swallowed-error-go", severity: "medium", exts: goExts, onCode: true, pattern: regexp.MustCompile(`if\s+err\s*!=\s*nil\s*\{\s*\}`),
-		title: "오류 무시", detail: "err를 확인하지만 아무 처리도 하지 않습니다.", suggestion: "오류를 반환하거나 기록하세요."},
+		title: "오류 무시", titleEN: "Ignored error",
+		detail: "err를 확인하지만 아무 처리도 하지 않습니다.", detailEN: "err is checked but nothing handles it.",
+		suggestion: "오류를 반환하거나 기록하세요.", suggestionEN: "Return or log the error."},
 	{id: "swallowed-error-js", severity: "medium", exts: jsExts, onCode: true, pattern: regexp.MustCompile(`catch\s*(?:\([^)]*\))?\s*\{\s*\}|\.catch\(\s*\(\s*\w*\s*\)\s*=>\s*(?:\{\s*\}|null|undefined)\s*\)`),
-		title: "오류 무시", detail: "catch 블록이 비어 있어 실패가 조용히 사라집니다.", suggestion: "오류를 기록하거나 호출자에게 다시 던지세요."},
+		title: "오류 무시", titleEN: "Ignored error",
+		detail: "catch 블록이 비어 있어 실패가 조용히 사라집니다.", detailEN: "The catch block is empty, silently swallowing failures.",
+		suggestion: "오류를 기록하거나 호출자에게 다시 던지세요.", suggestionEN: "Log the error or rethrow it to the caller."},
 	{id: "swallowed-error-python", severity: "medium", exts: pyExts, onCode: true, pattern: regexp.MustCompile(`^\s*except(?:\s+[\w.,() ]+)?\s*:\s*pass\b|^\s*except\s*:\s*$`),
-		title: "오류 무시", detail: "except가 모든 오류를 잡거나 pass로 넘깁니다.", suggestion: "잡을 예외를 좁히고 기록하거나 다시 올리세요."},
+		title: "오류 무시", titleEN: "Ignored error",
+		detail: "except가 모든 오류를 잡거나 pass로 넘깁니다.", detailEN: "except catches all errors or silently passes them.",
+		suggestion: "잡을 예외를 좁히고 기록하거나 다시 올리세요.", suggestionEN: "Narrow the caught exception and log or re-raise it."},
 	{id: "swallowed-error-swift", severity: "medium", exts: swiftExts, onCode: true, pattern: regexp.MustCompile(`catch\s*\{\s*\}`),
-		title: "오류 무시", detail: "catch 블록이 비어 있어 실패가 조용히 사라집니다.", suggestion: "오류를 기록하거나 사용자에게 알리세요."},
+		title: "오류 무시", titleEN: "Ignored error",
+		detail: "catch 블록이 비어 있어 실패가 조용히 사라집니다.", detailEN: "The catch block is empty, silently swallowing failures.",
+		suggestion: "오류를 기록하거나 사용자에게 알리세요.", suggestionEN: "Log the error or surface it to the user."},
 	{id: "force-unwrap-swift", severity: "medium", exts: swiftExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`\btry!|\bas!|[\w\)\]]!(?:\.|\)|,|\s*$|\s+[^=\s])`),
-		title: "강제 언래핑", detail: "try!, as! 또는 강제 언래핑(!)은 값이 없을 때 앱을 종료시킵니다.", suggestion: "if let, guard let 또는 do-catch로 처리하세요."},
+		title: "강제 언래핑", titleEN: "Force unwrap",
+		detail: "try!, as! 또는 강제 언래핑(!)은 값이 없을 때 앱을 종료시킵니다.", detailEN: "try!, as!, or force unwrapping (!) crashes the app when a value is missing.",
+		suggestion: "if let, guard let 또는 do-catch로 처리하세요.", suggestionEN: "Handle it safely with if let, guard let, or do-catch."},
 	{id: "unsafe-rust-unwrap", severity: "low", exts: rustExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`\.unwrap\(\)|\.expect\(`),
-		title: "unwrap 사용", detail: "unwrap/expect는 실패 시 panic을 일으킵니다.", suggestion: "? 연산자나 match로 오류를 전달하세요."},
+		title: "unwrap 사용", titleEN: "Use of unwrap",
+		detail: "unwrap/expect는 실패 시 panic을 일으킵니다.", detailEN: "unwrap/expect causes a panic on failure.",
+		suggestion: "? 연산자나 match로 오류를 전달하세요.", suggestionEN: "Propagate the error with ? or handle it with match."},
 	{id: "unsafe-ts-escape", severity: "low", exts: jsExts, skipTests: true, pattern: regexp.MustCompile(`\bas\s+any\b|@ts-ignore|@ts-nocheck|eslint-disable`),
-		title: "타입 검사 우회", detail: "as any, @ts-ignore, eslint-disable은 타입·린트 검사를 끕니다.", suggestion: "정확한 타입을 쓰거나 예외 사유를 주석으로 남기세요."},
+		title: "타입 검사 우회", titleEN: "Type-check bypass",
+		detail: "as any, @ts-ignore, eslint-disable은 타입·린트 검사를 끕니다.", detailEN: "as any, @ts-ignore, or eslint-disable disables type and lint checks.",
+		suggestion: "정확한 타입을 쓰거나 예외 사유를 주석으로 남기세요.", suggestionEN: "Use an accurate type or leave a comment explaining the exception."},
 	{id: "unsafe-eval", severity: "high", exts: append(append([]string{}, jsExts...), pyExts...), onCode: true, pattern: regexp.MustCompile(`(?:^|[^\w.])(?:eval|exec)\s*\(|new\s+Function\s*\(`),
-		title: "동적 코드 실행", detail: "eval/exec는 입력이 섞이면 임의 코드 실행으로 이어집니다.", suggestion: "동적 실행 없이 구현하세요."},
+		title: "동적 코드 실행", titleEN: "Dynamic code execution",
+		detail: "eval/exec는 입력이 섞이면 임의 코드 실행으로 이어집니다.", detailEN: "eval/exec can lead to arbitrary code execution if mixed with external input.",
+		suggestion: "동적 실행 없이 구현하세요.", suggestionEN: "Implement this without dynamic execution."},
 	{id: "unsafe-html", severity: "medium", exts: jsExts, pattern: regexp.MustCompile(`dangerouslySetInnerHTML|\.innerHTML\s*=|v-html=`),
-		title: "HTML 직접 주입", detail: "검증하지 않은 HTML을 넣으면 XSS가 생길 수 있습니다.", suggestion: "텍스트로 렌더링하거나 sanitizer를 거치세요."},
+		title: "HTML 직접 주입", titleEN: "Direct HTML injection",
+		detail: "검증하지 않은 HTML을 넣으면 XSS가 생길 수 있습니다.", detailEN: "Inserting unvalidated HTML can introduce XSS vulnerabilities.",
+		suggestion: "텍스트로 렌더링하거나 sanitizer를 거치세요.", suggestionEN: "Render as plain text or pass it through a sanitizer."},
 	{id: "unsafe-shell", severity: "medium", exts: append(append([]string{}, goExts...), pyExts...), pattern: regexp.MustCompile(`shell\s*=\s*True|exec\.Command(?:Context)?\([^)]*"(?:ba)?sh",\s*"-c"`),
-		title: "셸 경유 실행", detail: "셸을 거친 명령 실행은 입력이 섞이면 명령 주입이 됩니다.", suggestion: "셸 없이 인자 목록으로 실행하세요."},
+		title: "셸 경유 실행", titleEN: "Shell command execution",
+		detail: "셸을 거친 명령 실행은 입력이 섞이면 명령 주입이 됩니다.", detailEN: "Running commands through a shell risks command injection if external input is included.",
+		suggestion: "셸 없이 인자 목록으로 실행하세요.", suggestionEN: "Execute with an argument list directly without a shell."},
 	{id: "unsafe-tls", severity: "high", exts: goExts, pattern: regexp.MustCompile(`InsecureSkipVerify:\s*true`),
-		title: "TLS 검증 해제", detail: "InsecureSkipVerify는 중간자 공격을 허용합니다.", suggestion: "인증서 검증을 켜고 필요한 CA만 추가하세요."},
+		title: "TLS 검증 해제", titleEN: "TLS verification disabled",
+		detail: "InsecureSkipVerify는 중간자 공격을 허용합니다.", detailEN: "InsecureSkipVerify allows man-in-the-middle attacks.",
+		suggestion: "인증서 검증을 켜고 필요한 CA만 추가하세요.", suggestionEN: "Keep certificate verification enabled and add only the required CA."},
 }
 
 func reviewExt(p string) string {
@@ -1012,7 +1066,7 @@ func ruleApplies(rule reviewRule, f *reviewDiffFile) bool {
 }
 
 // staticReviewFindings runs the built-in checks over the diff's added lines.
-func staticReviewFindings(files []*reviewDiffFile) []model.CodeReviewFinding {
+func staticReviewFindings(ctx context.Context, files []*reviewDiffFile) []model.CodeReviewFinding {
 	findings := []model.CodeReviewFinding{}
 	add := func(rule, severity string, f *reviewDiffFile, line int, title, detail, suggestion string) {
 		findings = append(findings, model.CodeReviewFinding{
@@ -1053,9 +1107,18 @@ func staticReviewFindings(files []*reviewDiffFile) []model.CodeReviewFinding {
 						continue
 					}
 					perRule[rule.id]++
-					add(rule.id, rule.severity, f, l.line, "하드코딩된 비밀값 의심",
-						"비밀값으로 보이는 값("+redactSecret(m[0])+")이 코드에 들어갔습니다. 저장소 기록에 남으면 유출됩니다.",
-						"값을 지우고 환경 변수나 비밀 관리 도구에서 읽으세요. 이미 커밋했다면 키를 교체하세요.")
+					add(rule.id, rule.severity, f, l.line,
+						i18n.T(ctx, "하드코딩된 비밀값 의심", "Suspected hardcoded secret"),
+						i18n.Tf(ctx,
+							"비밀값으로 보이는 값(%s)이 코드에 들어갔습니다. 저장소 기록에 남으면 유출됩니다.",
+							"A value that looks like a secret (%s) was added to the code. If committed to repository history, it will be exposed.",
+							redactSecret(m[0]),
+						),
+						i18n.T(ctx,
+							"값을 지우고 환경 변수나 비밀 관리 도구에서 읽으세요. 이미 커밋했다면 키를 교체하세요.",
+							"Remove the value and load it from environment variables or a secret manager. Rotate the key if it has already been committed.",
+						),
+					)
 					break
 				}
 			}
@@ -1082,7 +1145,11 @@ func staticReviewFindings(files []*reviewDiffFile) []model.CodeReviewFinding {
 					continue
 				}
 				perRule[rule.id]++
-				add(rule.id, rule.severity, f, l.line, rule.title, rule.detail, rule.suggestion)
+				add(rule.id, rule.severity, f, l.line,
+					i18n.T(ctx, rule.title, rule.titleEN),
+					i18n.T(ctx, rule.detail, rule.detailEN),
+					i18n.T(ctx, rule.suggestion, rule.suggestionEN),
+				)
 			}
 		}
 		if changed := f.additions + f.deletions; changed > largeFileEditLines && !generated {
@@ -1090,15 +1157,33 @@ func staticReviewFindings(files []*reviewDiffFile) []model.CodeReviewFinding {
 			if len(f.added) > 0 {
 				line = f.added[0].line
 			}
-			add("large-file-edit", "medium", f, line, "큰 단일 파일 변경",
-				fmt.Sprintf("이 파일에서 %d줄(+%d/-%d)이 바뀌어 한 번에 검토하기 어렵습니다.", changed, f.additions, f.deletions),
-				"기능 단위로 나누거나 기계적 변경과 로직 변경을 분리하세요.")
+			add("large-file-edit", "medium", f, line,
+				i18n.T(ctx, "큰 단일 파일 변경", "Large single-file change"),
+				i18n.Tf(ctx,
+					"이 파일에서 %d줄(+%d/-%d)이 바뀌어 한 번에 검토하기 어렵습니다.",
+					"%d lines (+%d/-%d) changed in this file, making it difficult to review at once.",
+					changed, f.additions, f.deletions,
+				),
+				i18n.T(ctx,
+					"기능 단위로 나누거나 기계적 변경과 로직 변경을 분리하세요.",
+					"Split by feature or separate mechanical edits from logic changes.",
+				),
+			)
 		}
 	}
 	if !testsChanged && mostChangedSource != nil && sourceAdded >= untestedSourceLines {
-		add("missing-tests", "low", mostChangedSource, 0, "테스트 변경 없음",
-			fmt.Sprintf("소스 코드가 %d줄 추가됐지만 테스트 파일은 바뀌지 않았습니다.", sourceAdded),
-			"바뀐 동작을 확인하는 테스트를 추가하세요.")
+		add("missing-tests", "low", mostChangedSource, 0,
+			i18n.T(ctx, "테스트 변경 없음", "No test changes"),
+			i18n.Tf(ctx,
+				"소스 코드가 %d줄 추가됐지만 테스트 파일은 바뀌지 않았습니다.",
+				"%d lines of source code were added without any test file changes.",
+				sourceAdded,
+			),
+			i18n.T(ctx,
+				"바뀐 동작을 확인하는 테스트를 추가하세요.",
+				"Add tests covering the changed behavior.",
+			),
+		)
 	}
 	return findings
 }
@@ -1214,8 +1299,8 @@ func sortFindings(findings []model.CodeReviewFinding) {
 	})
 }
 
-// reviewSummary is one Korean line with the diff's size and the findings by severity.
-func reviewSummary(files []*reviewDiffFile, findings []model.CodeReviewFinding, truncated bool) string {
+// reviewSummary is one localized line with the diff's size and the findings by severity.
+func reviewSummary(ctx context.Context, files []*reviewDiffFile, findings []model.CodeReviewFinding, truncated bool) string {
 	additions, deletions := 0, 0
 	for _, f := range files {
 		additions += f.additions
@@ -1224,6 +1309,32 @@ func reviewSummary(files []*reviewDiffFile, findings []model.CodeReviewFinding, 
 	counts := map[string]int{}
 	for _, f := range findings {
 		counts[f.Severity]++
+	}
+	if i18n.FromContext(ctx) == i18n.LangEN {
+		fileWord := "files"
+		if len(files) == 1 {
+			fileWord = "file"
+		}
+		summary := fmt.Sprintf("Reviewed %d %s (+%d/-%d)", len(files), fileWord, additions, deletions)
+		if len(findings) == 0 {
+			summary += ": no issues found."
+		} else {
+			parts := []string{}
+			for _, sev := range []struct{ key, label string }{{"critical", "critical"}, {"high", "high"}, {"medium", "medium"}, {"low", "low"}} {
+				if counts[sev.key] > 0 {
+					parts = append(parts, fmt.Sprintf("%d %s", counts[sev.key], sev.label))
+				}
+			}
+			issueWord := "issues"
+			if len(findings) == 1 {
+				issueWord = "issue"
+			}
+			summary += fmt.Sprintf(": %d %s (%s).", len(findings), issueWord, strings.Join(parts, ", "))
+		}
+		if truncated {
+			summary += " Only part of the diff was reviewed due to size."
+		}
+		return summary
 	}
 	summary := fmt.Sprintf("파일 %d개(+%d/-%d) 검토", len(files), additions, deletions)
 	if len(findings) == 0 {

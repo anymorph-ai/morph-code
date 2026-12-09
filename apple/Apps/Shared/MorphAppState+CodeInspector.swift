@@ -33,7 +33,7 @@ extension MorphAppState {
                 codeMessagesByThread[tid] = current
             }
         } catch {
-            showError("명령을 실행하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't run command. %@", error.localizedDescription))
         }
     }
 
@@ -52,7 +52,7 @@ extension MorphAppState {
             Task { [weak self] in
                 await self?.refreshCodeStateQuietly()
             }
-            showInfo(decision == "denied" ? "Execution denied." : "Execution approved.")
+            showInfo(decision == "denied" ? L("Execution denied.") : L("Execution approved."))
         } catch {
             if let removedApproval {
                 localCodeState = localCodeState?.restoringApproval(removedApproval)
@@ -60,7 +60,7 @@ extension MorphAppState {
             if let liveTid, let removedLiveApproval, codeLiveRuns[liveTid]?.approval == nil {
                 codeLiveRuns[liveTid]?.approval = removedLiveApproval
             }
-            showError("Could not process approval: \(error.localizedDescription)")
+            showError(L("Could not process approval: %@", error.localizedDescription))
         }
     }
 
@@ -126,9 +126,9 @@ extension MorphAppState {
                 await selectCodeThread(th)
             }
             await refreshCodeGitStatus(projectId: projectId, threadId: res.thread?.id)
-            showInfo("Worktree 브랜치 \(res.branch) 스레드를 만들었습니다.")
+            showInfo(L("Created thread on worktree branch %@.", res.branch))
         } catch {
-            showError("Worktree를 만들지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't create worktree. %@", error.localizedDescription))
         }
     }
 
@@ -137,9 +137,9 @@ extension MorphAppState {
             let status = try await codeTransport(local: isLocalCodeProject(projectId))
                 .checkoutCodeBranch(projectId: projectId, threadId: threadId, branch: branch)
             storeCodeGitStatus(status, projectId: projectId, threadId: threadId)
-            showInfo("브랜치를 \(branch)(으)로 전환했습니다.")
+            showInfo(L("Switched branch to %@.", branch))
         } catch {
-            showError("브랜치를 전환하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't switch branch. %@", error.localizedDescription))
         }
     }
 
@@ -148,9 +148,9 @@ extension MorphAppState {
             let status = try await codeTransport(local: isLocalCodeProject(projectId))
                 .revertCodeFile(projectId: projectId, threadId: threadId, path: path)
             storeCodeGitStatus(status, projectId: projectId, threadId: threadId)
-            showInfo("\(path) 변경을 되돌렸습니다.")
+            showInfo(L("Reverted changes in %@.", path))
         } catch {
-            showError("파일을 되돌리지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't revert file. %@", error.localizedDescription))
         }
     }
 
@@ -172,7 +172,7 @@ extension MorphAppState {
             ?? options.first { $0.id == "auto" && $0.available == true }
         return CodeModelIssue(
             modelName: CodeModelMenu.name(current),
-            reason: (reason?.isEmpty == false ? reason! : "가용 계정 없음"),
+            reason: (reason?.isEmpty == false ? reason! : L("No available accounts")),
             fallback: fallback
         )
     }
@@ -180,7 +180,7 @@ extension MorphAppState {
     /// Moves the composer to the next permission mode (bound to Shift+Tab).
     public func cycleCodeAccessMode() {
         selectedCodeAccessMode = selectedCodeAccessMode.next
-        showInfo("권한 모드: \(selectedCodeAccessMode.label)")
+        showInfo(L("Permission mode: %@", selectedCodeAccessMode.label))
     }
 
     @discardableResult
@@ -211,7 +211,7 @@ extension MorphAppState {
             }
             return true
         } catch {
-            showError("질문 응답을 보내지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't send answer. %@", error.localizedDescription))
             return false
         }
     }
@@ -223,9 +223,9 @@ extension MorphAppState {
             codeMessagesByThread[res.thread.id] = res.messages
             await refreshCodeState()
             await selectCodeThread(res.thread)
-            showInfo("대화를 새 스레드로 분기했습니다.")
+            showInfo(L("Forked conversation into a new thread."))
         } catch {
-            showError("대화를 분기하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't fork conversation. %@", error.localizedDescription))
         }
     }
 
@@ -257,7 +257,7 @@ extension MorphAppState {
                 await fetchCodeGitFileDiff(projectId: projectId, threadId: threadId, path: path, staged: true)
             }
         } catch {
-            showError("스테이징하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't stage changes. %@", error.localizedDescription))
         }
     }
 
@@ -271,7 +271,7 @@ extension MorphAppState {
                 await fetchCodeGitFileDiff(projectId: projectId, threadId: threadId, path: path, staged: true)
             }
         } catch {
-            showError("스테이징을 해제하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't unstage changes. %@", error.localizedDescription))
         }
     }
 
@@ -281,9 +281,9 @@ extension MorphAppState {
                 .discardCodeGitHunk(projectId: projectId, threadId: threadId, path: path, hunkIndex: hunkIndex)
             storeCodeGitStatus(status, projectId: projectId, threadId: threadId)
             await fetchCodeGitFileDiff(projectId: projectId, threadId: threadId, path: path, staged: false)
-            showInfo("선택한 변경 블록을 되돌렸습니다.")
+            showInfo(L("Reverted selected hunk."))
         } catch {
-            showError("변경 블록을 되돌리지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't revert hunk. %@", error.localizedDescription))
         }
     }
 
@@ -296,10 +296,10 @@ extension MorphAppState {
             storeCodeGitStatus(res.git, projectId: projectId, threadId: threadId)
             codeGitFileDiffs = codeGitFileDiffs.filter { !$0.key.hasPrefix("\(projectId)|") }
             let shortSHA = res.commit.map { " (\($0))" } ?? ""
-            showInfo("커밋을 완료했습니다\(shortSHA).")
+            showInfo(L("Committed%@.", shortSHA))
             return true
         } catch {
-            showError("커밋하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't commit. %@", error.localizedDescription))
             return false
         }
     }
@@ -352,11 +352,11 @@ extension MorphAppState {
                 }
                 s.running = false
                 self.codeTerminalSessions[key] = s
-                self.codeTerminalOutputs[key, default: ""] += "\n터미널 연결이 끊겼습니다. 다시 시작하려면 ↻를 누르세요.\n"
+                self.codeTerminalOutputs[key, default: ""] += L("\nTerminal disconnected. Click ↻ to restart.\n")
             }
             codeTerminalStreamTasks[key] = task
         } catch {
-            let message = "터미널 세션을 열지 못했습니다. \(error.localizedDescription)"
+            let message = L("Couldn't open terminal session. %@", error.localizedDescription)
             // The pane keeps the reason after the toast fades.
             codeTerminalOutputs[key] = message
             showError(message)
@@ -369,7 +369,7 @@ extension MorphAppState {
         do {
             try await codeTransport(local: isLocalCodeProject(projectId)).sendCodeTerminalInput(sessionId: session.id, data: data)
         } catch {
-            showError("터미널 입력을 보내지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't send terminal input. %@", error.localizedDescription))
         }
     }
 

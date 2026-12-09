@@ -188,7 +188,7 @@ extension MorphAppState {
                 return CodeHeaderInfo(
                     systemImage: "clock",
                     isTargetIcon: false,
-                    title: "Scheduled",
+                    title: L("Scheduled"),
                     contextPrefix: "",
                     targetLabel: ""
                 )
@@ -206,7 +206,7 @@ extension MorphAppState {
                 return CodeHeaderInfo(
                     systemImage: draft.mode.systemImage,
                     isTargetIcon: true,
-                    title: "New Thread",
+                    title: L("New Thread"),
                     contextPrefix: project?.name ?? "",
                     targetLabel: project != nil ? codeNewThreadModeLabel(draft.mode) : ""
                 )
@@ -229,6 +229,11 @@ extension MorphAppState {
     }
 
     public var availableCodeModels: [CodeModelOption] {
+        cachedLocalCodeModels
+    }
+
+    /// Thread-scoped model catalog that avoids observing selection state so warm background panes stay isolated.
+    public func availableCodeModels(forThreadId threadId: String?) -> [CodeModelOption] {
         cachedLocalCodeModels
     }
 
@@ -370,6 +375,8 @@ extension MorphAppState {
             } else {
                 reloadSelectedCodeThreadIfChanged(previousShown: previousShown, in: localSnap)
             }
+            scheduleLocalSQLiteMessagePrewarm()
+            scheduleLocalBridgePrefetch(from: localSnap)
         }
     }
 
@@ -452,6 +459,139 @@ extension MorphAppState {
         reconcileStaleCodeLiveRuns()
         attachRunningCodeThreads()
         reloadSelectedCodeThreadIfChanged(previousShown: previousShown, in: snapshot)
+        scheduleLocalSQLiteMessagePrewarm()
+        scheduleLocalBridgePrefetch(from: snapshot)
+    }
+
+    /// Background-warms up to 6 active local sidebar threads sequentially from the loopback daemon off `@MainActor`
+    /// (decoding, merging, diffing, and prewarming Markdown/syntax caches) so even the first click on any recent
+    /// session opens straight from warm RAM with zero HTTP fetch or main-thread JSON/Markdown work.
+    func scheduleLocalBridgePrefetch(from snapshot: MorphCodeStateSnapshot) {
+        localBridgePrefetchTask?.cancel()
+        guard localBridgeOnline else {
+            localBridgePrefetchTask = nil
+            return
+        }
+        let hiddenProjectIds = Set(snapshot.projects.lazy.filter(\.isConversations).map(\.id))
+        let candidates = snapshot.threads
+            .filter { !$0.isEffectivelyArchived && !$0.isSnoozed && !hiddenProjectIds.contains($0.projectId) }
+            .sorted { a, b in
+                let aPriority = (a.unreadCount > 0 || a.status == "running" || a.status == "awaiting_approval") ? 0 : 1
+                let bPriority = (b.unreadCount > 0 || b.status == "running" || b.status == "awaiting_approval") ? 0 : 1
+                if aPriority != bPriority { return aPriority < bPriority }
+                return CodeThread.newestFirst(a, b)
+            }
+            .prefix(6)
+            .filter { thread in
+                let hasWarm = !(codeMessagesByThread[thread.id]?.isEmpty ?? true)
+                let syncedAt = codeSyncedThreadUpdatedAt[thread.id]
+                return (!hasWarm || syncedAt != thread.updatedAt) && codeLiveRuns[thread.id] == nil
+            }
+        guard !candidates.isEmpty else {
+            localBridgePrefetchTask = nil
+            return
+        }
+        let candidateList = Array(candidates)
+        localBridgePrefetchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            for thread in candidateList {
+                guard !Task.isCancelled, let self, self.localBridgeOnline else { return }
+                if self.codeMessageLoadTasks[thread.id] != nil { continue }
+                if !(self.codeMessagesByThread[thread.id]?.isEmpty ?? true),
+                   self.codeSyncedThreadUpdatedAt[thread.id] == thread.updatedAt {
+                    continue
+                }
+                guard let res = try? await self.codeTransport(local: true).fetchCodeMessagesPage(
+                    threadId: thread.id,
+                    before: nil,
+                    limit: 80
+                ) else {
+                    continue
+                }
+                guard !Task.isCancelled else { return }
+                let existing = self.codeMessagesByThread[thread.id] ?? self.prewarmedCodeMessagesByThread[thread.id] ?? []
+                let existingHasMore = self.codeThreadHasMoreByThread[thread.id]
+                let latest = res.messages
+                let latestHasMore = res.hasMore ?? false
+                let latestTotalCount = res.totalCount
+                let (merged, messagesChanged) = await Task.detached(priority: .utility) {
+                    let merged = CodeMessagePagination.mergeLatestPage(
+                        existing: existing,
+                        existingHasMore: existingHasMore,
+                        latest: latest,
+                        latestHasMore: latestHasMore,
+                        latestTotalCount: latestTotalCount
+                    )
+                    let changed = existing != merged.messages
+                    MorphMarkdownText.prewarm(messages: merged.messages, tailLimit: 12, linkFiles: true)
+                    return (merged, changed)
+                }.value
+                guard !Task.isCancelled else { return }
+                self.codeSyncedThreadUpdatedAt[thread.id] = res.thread.updatedAt
+                self.codeSyncedMessageThreadIds.insert(thread.id)
+                if self.codeThreadHasMoreByThread[thread.id] != merged.hasMore {
+                    self.codeThreadHasMoreByThread[thread.id] = merged.hasMore
+                }
+                if self.codeThreadTotalCountByThread[thread.id] != merged.totalCount {
+                    self.codeThreadTotalCountByThread[thread.id] = merged.totalCount
+                }
+                if self.selectedCodeThreadId == thread.id {
+                    if messagesChanged {
+                        self.codeMessagesByThread[thread.id] = merged.messages
+                    }
+                    self.prewarmedCodeMessagesByThread.removeValue(forKey: thread.id)
+                } else {
+                    self.prewarmedCodeMessagesByThread[thread.id] = merged.messages
+                }
+                if messagesChanged {
+                    self.store.cacheCodeMessagesAsync(merged.messages, threadId: thread.id)
+                    self.store.indexCodeMessagesAsync(
+                        threadId: thread.id,
+                        projectId: res.thread.projectId,
+                        threadTitle: res.thread.title,
+                        messages: merged.messages
+                    )
+                }
+            }
+        }
+    }
+
+    /// Decodes cached SQLite conversations and prewarms Markdown/syntax caches off the main thread for active
+    /// sidebar threads so first-time switches hydrate from RAM and warm render caches with zero synchronous stalls.
+    func scheduleLocalSQLiteMessagePrewarm() {
+        let prioritized = listedCodeThreads.filter { !$0.isSnoozed } + listedCodeThreads.filter(\.isSnoozed)
+        let candidateIds = prioritized
+            .prefix(30)
+            .map(\.id)
+            .filter { id in
+                (codeMessagesByThread[id]?.isEmpty ?? true)
+                    && (prewarmedCodeMessagesByThread[id]?.isEmpty ?? true)
+            }
+        guard !candidateIds.isEmpty else { return }
+        sqliteMessagePrewarmTask?.cancel()
+        let store = self.store
+        sqliteMessagePrewarmTask = Task { [weak self] in
+            let decoded: [String: [CodeMessage]] = await Task.detached(priority: .utility) {
+                var result: [String: [CodeMessage]] = [:]
+                result.reserveCapacity(candidateIds.count)
+                var prewarmedMarkdownCount = 0
+                for id in candidateIds {
+                    if Task.isCancelled { break }
+                    if let cached = try? store.cachedCodeMessages(threadId: id), !cached.isEmpty {
+                        result[id] = cached
+                        if prewarmedMarkdownCount < 10 {
+                            MorphMarkdownText.prewarm(messages: cached, tailLimit: 12, linkFiles: true)
+                            prewarmedMarkdownCount += 1
+                        }
+                    }
+                }
+                return result
+            }.value
+            guard !Task.isCancelled, let self, !decoded.isEmpty else { return }
+            for (id, msgs) in decoded where (self.codeMessagesByThread[id]?.isEmpty ?? true) {
+                self.prewarmedCodeMessagesByThread[id] = msgs
+            }
+        }
     }
 
     /// Synchronously prepares selection state and local-cache hydration before pushing/opening a thread view so
@@ -469,9 +609,13 @@ extension MorphAppState {
         hydrateCachedCodeMessagesIfNeeded(threadId: thread.id)
     }
 
-    public func selectCodeThread(_ thread: CodeThread) async {
-        prepareSelectCodeThread(thread)
+    public func selectCodeThread(_ thread: CodeThread, alreadyPrepared: Bool = false) async {
+        if !alreadyPrepared {
+            prepareSelectCodeThread(thread)
+        }
         let latest = codeThreads.first(where: { $0.id == thread.id }) ?? thread
+        let hasFreshCache = !(codeMessagesByThread[thread.id]?.isEmpty ?? true)
+            && codeSyncedThreadUpdatedAt[thread.id] == latest.updatedAt
         let priorStatus = codeVisualStatus(of: latest)
         if priorStatus == .completedUnread || priorStatus == .failed {
             stickyTriageThreadId = latest.id
@@ -486,10 +630,12 @@ extension MorphAppState {
         selectedCodeAccessMode = thread.accessMode ?? .defaultPermissions
         selectedCodeEffort = thread.reasoningEffort ?? .medium
         markCodeThreadReadIfViewing(thread.id)
-        await loadCodeMessages(threadId: thread.id)
+        if !hasFreshCache || codeMessageLoadErrorByThread[thread.id] != nil {
+            await loadCodeMessages(threadId: thread.id)
+        }
     }
 
-    private static let maxInMemoryCodeMessageThreads = 12
+    private static let maxInMemoryCodeMessageThreads = 20
 
     /// Records a thread as recently viewed and evicts cold inactive threads from RAM (they remain in SQLite WAL).
     func touchCodeMessageCache(threadId: String) {
@@ -511,13 +657,16 @@ extension MorphAppState {
         }
     }
 
-    /// Populates `codeMessagesByThread[threadId]` from the local SQLite cache if memory does not hold messages yet.
+    /// Populates `codeMessagesByThread[threadId]` from prewarmed RAM or local SQLite cache if memory does not hold messages yet.
     public func hydrateCachedCodeMessagesIfNeeded(threadId: String) {
-        if (codeMessagesByThread[threadId]?.isEmpty ?? true),
-           let cached = try? store.cachedCodeMessages(threadId: threadId),
-           !cached.isEmpty {
-            codeMessagesByThread[threadId] = cached
-            codeMessageLoadErrorByThread[threadId] = nil
+        if codeMessagesByThread[threadId]?.isEmpty ?? true {
+            if let prewarmed = prewarmedCodeMessagesByThread.removeValue(forKey: threadId), !prewarmed.isEmpty {
+                codeMessagesByThread[threadId] = prewarmed
+                codeMessageLoadErrorByThread[threadId] = nil
+            } else if let cached = try? store.cachedCodeMessages(threadId: threadId), !cached.isEmpty {
+                codeMessagesByThread[threadId] = cached
+                codeMessageLoadErrorByThread[threadId] = nil
+            }
         }
         if codeMessagesByThread[threadId] != nil {
             touchCodeMessageCache(threadId: threadId)
@@ -549,22 +698,45 @@ extension MorphAppState {
                 let res = try await self.codeTransport(local: true)
                     .fetchCodeMessagesPage(threadId: threadId, before: nil, limit: 80)
                 guard !Task.isCancelled, seq >= (self.codeMessageAppliedSeq[threadId] ?? 0) else { return }
-                let merged = CodeMessagePagination.mergeLatestPage(
-                    existing: self.codeMessagesByThread[threadId] ?? [],
-                    existingHasMore: self.codeThreadHasMoreByThread[threadId],
-                    latest: res.messages,
-                    latestHasMore: res.hasMore ?? false,
-                    latestTotalCount: res.totalCount
-                )
+                let existing = self.codeMessagesByThread[threadId] ?? []
+                let existingHasMore = self.codeThreadHasMoreByThread[threadId]
+                let latest = res.messages
+                let latestHasMore = res.hasMore ?? false
+                let latestTotalCount = res.totalCount
+                let (merged, messagesChanged) = await Task.detached(priority: .utility) {
+                    let merged = CodeMessagePagination.mergeLatestPage(
+                        existing: existing,
+                        existingHasMore: existingHasMore,
+                        latest: latest,
+                        latestHasMore: latestHasMore,
+                        latestTotalCount: latestTotalCount
+                    )
+                    let changed = existing != merged.messages
+                    if changed {
+                        MorphMarkdownText.prewarm(messages: merged.messages, tailLimit: 12, linkFiles: true)
+                    }
+                    return (merged, changed)
+                }.value
+                guard !Task.isCancelled, seq >= (self.codeMessageAppliedSeq[threadId] ?? 0) else { return }
                 self.codeMessageAppliedSeq[threadId] = seq
-                self.codeMessagesByThread[threadId] = merged.messages
+                if messagesChanged {
+                    self.codeMessagesByThread[threadId] = merged.messages
+                }
+                self.prewarmedCodeMessagesByThread.removeValue(forKey: threadId)
                 self.codeSyncedMessageThreadIds.insert(threadId)
+                self.codeSyncedThreadUpdatedAt[threadId] = res.thread.updatedAt
                 self.touchCodeMessageCache(threadId: threadId)
                 self.codeMessageLoadErrorByThread[threadId] = nil
-                self.codeThreadHasMoreByThread[threadId] = merged.hasMore
-                self.codeThreadTotalCountByThread[threadId] = merged.totalCount
-                self.store.cacheCodeMessagesAsync(merged.messages, threadId: threadId)
-                self.store.indexCodeMessagesAsync(threadId: threadId, projectId: res.thread.projectId, threadTitle: res.thread.title, messages: merged.messages)
+                if self.codeThreadHasMoreByThread[threadId] != merged.hasMore {
+                    self.codeThreadHasMoreByThread[threadId] = merged.hasMore
+                }
+                if self.codeThreadTotalCountByThread[threadId] != merged.totalCount {
+                    self.codeThreadTotalCountByThread[threadId] = merged.totalCount
+                }
+                if messagesChanged {
+                    self.store.cacheCodeMessagesAsync(merged.messages, threadId: threadId)
+                    self.store.indexCodeMessagesAsync(threadId: threadId, projectId: res.thread.projectId, threadTitle: res.thread.title, messages: merged.messages)
+                }
             } catch is CancellationError {
                 // Superseded by a newer load for the same thread.
             } catch let urlError as URLError where urlError.code == .cancelled {
@@ -595,7 +767,7 @@ extension MorphAppState {
             await refreshCodeState()
             startNewCodeThread(projectId: project.id)
         } catch {
-            showError("프로젝트를 추가하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't add project. %@", error.localizedDescription))
         }
     }
 
@@ -621,7 +793,7 @@ extension MorphAppState {
             try await codeTransport(local: true).deleteCodeProject(id: id)
         } catch SyncError.httpStatus(404, _) {
         } catch {
-            showError("Failed to remove project: \(error.localizedDescription)")
+            showError(L("Failed to remove project: %@", error.localizedDescription))
             return
         }
         let threadIds = codeThreads.filter { $0.projectId == id }.map(\.id)
@@ -632,7 +804,7 @@ extension MorphAppState {
         if codeNewThread?.projectId == id {
             codeNewThread = nil
         }
-        showInfo("Removed project.")
+        showInfo(L("Removed project."))
         await refreshCodeState()
     }
 
@@ -737,7 +909,7 @@ extension MorphAppState {
     func createDraftedCodeThread(_ draft: CodeNewThreadDraft) async -> CodeThread? {
         guard !isCreatingDraftedThread else { return nil }
         guard let projectId = draft.projectId else {
-            showError("Add a project folder first to start a thread.")
+            showError(L("Add a project folder first to start a thread."))
             return nil
         }
         isCreatingDraftedThread = true
@@ -745,7 +917,7 @@ extension MorphAppState {
         do {
             let thread = try await codeTransport(local: true).createCodeThread(
                 projectId: projectId,
-                title: "New Thread",
+                title: L("New Thread"),
                 model: selectedCodeModel,
                 executionTarget: .local,
                 accessMode: selectedCodeAccessMode,
@@ -762,7 +934,7 @@ extension MorphAppState {
             didUserSelectCodeThread = true
             return thread
         } catch {
-            showError("Failed to start thread: \(error.localizedDescription)")
+            showError(L("Failed to start thread: %@", error.localizedDescription))
             return nil
         }
     }
@@ -774,11 +946,11 @@ extension MorphAppState {
         } catch SyncError.httpStatus(404, _) {
         } catch {
             attachRunningCodeThreads()
-            showError("Failed to delete thread: \(error.localizedDescription)")
+            showError(L("Failed to delete thread: %@", error.localizedDescription))
             return
         }
         removeDeletedCodeThread(id, isLocal: true)
-        showInfo("Deleted thread.")
+        showInfo(L("Deleted thread."))
         await refreshCodeState()
     }
 
@@ -893,10 +1065,10 @@ extension MorphAppState {
             await refreshCodeStateQuietly()
             selectedCodeScheduleId = saved.id
             let when = CodeScheduleCadence.label(for: saved.rrule, timezone: saved.timezone)
-            showInfo(saved.enabled ? "\(when)에 실행합니다." : "예약을 저장했습니다. 꺼져 있어 실행하지 않습니다.")
+            showInfo(saved.enabled ? L("Runs %@.", when) : L("Schedule saved. It's turned off and won't run."))
             return true
         } catch {
-            showError("예약을 저장하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't save schedule. %@", error.localizedDescription))
             return false
         }
     }
@@ -907,7 +1079,9 @@ extension MorphAppState {
             _ = try await transport.updateCodeSchedule(id: schedule.id, CodeScheduleInput(enabled: enabled))
             await refreshCodeStateQuietly()
         } catch {
-            showError("예약을 \(enabled ? "켜지" : "끄지") 못했습니다. \(error.localizedDescription)")
+            showError(enabled
+                ? L("Failed to enable schedule: %@", error.localizedDescription)
+                : L("Failed to disable schedule: %@", error.localizedDescription))
         }
     }
 
@@ -930,12 +1104,12 @@ extension MorphAppState {
             showInfo(message)
         case .stop:
             guard let threadId = thread?.id else {
-                showInfo("중지할 활성 루프가 있는 스레드가 없습니다.")
+                showInfo(L("No thread with an active loop to stop."))
                 return
             }
             let loops = activeCodeLoops(for: threadId)
             guard !loops.isEmpty else {
-                showInfo("이 스레드에 실행 중인 반복 루프가 없습니다.")
+                showInfo(L("No recurring loop is running in this thread."))
                 return
             }
             var stopped = 0
@@ -945,16 +1119,16 @@ extension MorphAppState {
                     _ = try await transport.updateCodeSchedule(id: loop.id, CodeScheduleInput(enabled: false))
                     stopped += 1
                 } catch {
-                    showError("루프를 중지하지 못했습니다. \(error.localizedDescription)")
+                    showError(L("Couldn't stop loop. %@", error.localizedDescription))
                 }
             }
             await refreshCodeStateQuietly()
             if stopped > 0 {
-                showInfo("이 스레드의 반복 루프 \(stopped)개를 중지했습니다.")
+                showInfo(L("Stopped %@ recurring loop(s) in this thread.", stopped))
             }
         case .start(let rrule, let intervalLabel, let prompt):
             guard let projectId = thread?.projectId ?? project?.id else {
-                showError("반복 루프를 시작하려면 먼저 프로젝트 폴더를 선택해 주세요.")
+                showError(L("Select a project folder before starting a recurring loop."))
                 return
             }
             let isLocal = thread.map { isLocalCodeThread($0.id) } ?? isLocalCodeProject(projectId)
@@ -975,9 +1149,9 @@ extension MorphAppState {
                 let transport = try await codeTransport(local: isLocal)
                 _ = try await transport.createCodeSchedule(input)
                 await refreshCodeStateQuietly()
-                showInfo("\(intervalLabel) 반복 루프를 시작했습니다. (/loop stop 으로 중지)")
+                showInfo(L("Started recurring loop (%@). Use /loop stop to stop.", intervalLabel))
             } catch {
-                showError("반복 루프를 시작하지 못했습니다. \(error.localizedDescription)")
+                showError(L("Couldn't start recurring loop. %@", error.localizedDescription))
             }
         }
     }
@@ -987,9 +1161,9 @@ extension MorphAppState {
         do {
             try await codeTransport(local: isLocalCodeSchedule(schedule.id)).deleteCodeSchedule(id: schedule.id)
             await refreshCodeStateQuietly()
-            showInfo("예약을 삭제했습니다.")
+            showInfo(L("Deleted schedule."))
         } catch {
-            showError("예약을 삭제하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't delete schedule. %@", error.localizedDescription))
         }
     }
 
@@ -1004,12 +1178,12 @@ extension MorphAppState {
                     await selectCodeThread(thread)
                 }
             case "skipped":
-                showInfo(res.run.note ?? "이전 실행이 아직 끝나지 않아 건너뛰었습니다.")
+                showInfo(res.run.note ?? L("Skipped because the previous run is still in progress."))
             default:
-                showError("실행하지 못했습니다. \(res.run.note ?? "")")
+                showError(L("Couldn't run. %@", res.run.note ?? ""))
             }
         } catch {
-            showError("실행하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't run. %@", error.localizedDescription))
         }
     }
 
@@ -1039,8 +1213,8 @@ extension MorphAppState {
             if updated.isEffectivelyArchived != archived {
                 // A server from before archiving keeps the thread as it was.
                 showError(isLocal
-                    ? "Mac의 morphcode가 스레드 보관을 지원하지 않습니다. morphcode를 업데이트해 주세요."
-                    : "서버가 스레드 보관을 지원하지 않습니다.")
+                    ? L("morphcode on this Mac doesn't support archiving threads. Please update morphcode.")
+                    : L("Server doesn't support archiving threads."))
                 return
             }
             #if os(iOS)
@@ -1048,7 +1222,9 @@ extension MorphAppState {
             #endif
         } catch {
             applyThreadUpdateInMemory(previous, isLocal: isLocal)
-            showError("\(archived ? "스레드를 보관하지" : "스레드를 목록으로 되돌리지") 못했습니다. \(error.localizedDescription)")
+            showError(archived
+                ? L("Failed to archive thread: %@", error.localizedDescription)
+                : L("Failed to restore thread: %@", error.localizedDescription))
             return
         }
         // The open thread went to the archive: open the next active non-scheduled thread in its place.
@@ -1097,10 +1273,10 @@ extension MorphAppState {
         do {
             let updated = try await codeTransport(local: isLocal).snoozeCodeThread(threadId: id, until: until)
             applyThreadUpdateInMemory(updated, isLocal: isLocal)
-            showInfo(until == nil ? "스레드 보류를 해제했습니다." : "스레드를 나중에 보기로 보류했습니다.")
+            showInfo(until == nil ? L("Unsnoozed thread.") : L("Snoozed thread."))
         } catch {
             applyThreadUpdateInMemory(previous, isLocal: isLocal)
-            showError("스레드 보류를 변경하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't update thread snooze. %@", error.localizedDescription))
             return
         }
         if until != nil, selectedCodeThreadId == id {
@@ -1118,9 +1294,9 @@ extension MorphAppState {
         do {
             let updated = try await codeTransport(local: isLocal).regenerateCodeThreadTitle(threadId: id)
             applyThreadUpdateInMemory(updated, isLocal: isLocal)
-            showInfo("스레드 제목을 다시 지었습니다.")
+            showInfo(L("Regenerated thread title."))
         } catch {
-            showError("제목을 다시 짓지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't regenerate title. %@", error.localizedDescription))
         }
     }
 
@@ -1146,11 +1322,11 @@ extension MorphAppState {
                 accessMode: accessMode
             )
             applyThreadUpdateInMemory(child, isLocal: isLocal)
-            showInfo("위임 작업을 시작했습니다: \(child.title)")
+            showInfo(L("Started delegated task: %@", child.title))
             await selectCodeThread(child)
             attachRunningCodeThreads()
         } catch {
-            showError("위임 작업을 시작하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't start delegated task. %@", error.localizedDescription))
         }
     }
 
@@ -1170,7 +1346,7 @@ extension MorphAppState {
                 return CodeThread.newestFirst(a, b)
             }
         guard !attentionThreads.isEmpty else {
-            showInfo("확인이 필요한 스레드가 없습니다.")
+            showInfo(L("No threads need attention."))
             return
         }
         if let currentId = selectedCodeThreadId,
@@ -1234,7 +1410,7 @@ extension MorphAppState {
             }
         } catch {
             applyThreadUpdateInMemory(previous, isLocal: isLocal)
-            showError("읽음 표시를 바꾸지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't update read status. %@", error.localizedDescription))
         }
     }
 

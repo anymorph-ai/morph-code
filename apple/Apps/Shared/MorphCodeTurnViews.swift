@@ -77,7 +77,7 @@ struct CodeModelSwitchDividerView: View {
                 side(change.to, model: change.toModel)
             }
         }
-        .accessibilityLabel("모델 변경, \(change.from)에서 \(change.to)로")
+        .accessibilityLabel(L("Model changed from %1$@ to %2$@", change.from, change.to))
     }
 
     private func side(_ name: String, model: String) -> some View {
@@ -150,42 +150,89 @@ struct CodeHoverActions<Content: View, Actions: View>: View {
     /// Keeps the actions in view without the pointer, as Codex does under the latest answer.
     var alwaysVisible = false
     var showsOnTouch = false
-    @ViewBuilder let content: Content
-    /// The actions, told whether the pointer is over the content so a part such as the time can wait for it.
-    @ViewBuilder let actions: (_ hovered: Bool) -> Actions
+    let content: Content
+    let actions: Actions
+
+    init(
+        alignment: HorizontalAlignment = .trailing,
+        alwaysVisible: Bool = false,
+        showsOnTouch: Bool = false,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder actions: () -> Actions
+    ) {
+        self.alignment = alignment
+        self.alwaysVisible = alwaysVisible
+        self.showsOnTouch = showsOnTouch
+        self.content = content()
+        self.actions = actions()
+    }
+
+    var body: some View {
+        #if os(macOS)
+        if alwaysVisible {
+            VStack(alignment: alignment, spacing: 4) {
+                content
+                HStack(spacing: 2) {
+                    actions
+                }
+            }
+        } else {
+            CodeHoverRevealContainer(alignment: alignment, content: content, actions: actions)
+        }
+        #else
+        VStack(alignment: alignment, spacing: 4) {
+            content
+            if showsOnTouch {
+                HStack(spacing: 2) {
+                    actions
+                }
+            }
+        }
+        #endif
+    }
+}
+
+#if os(macOS)
+/// Isolates `@State hovered` for non-alwaysVisible turns so pointer movement only fades the action strip without
+/// re-invoking the parent's row builder closures.
+private struct CodeHoverRevealContainer<Content: View, Actions: View>: View {
+    let alignment: HorizontalAlignment
+    let content: Content
+    let actions: Actions
     @State private var hovered = false
 
     var body: some View {
         VStack(alignment: alignment, spacing: 4) {
             content
-            #if os(macOS)
             HStack(spacing: 2) {
-                actions(hovered)
+                actions
             }
-            .opacity(alwaysVisible || hovered ? 1 : 0)
-            .allowsHitTesting(alwaysVisible || hovered)
+            .opacity(hovered ? 1 : 0)
+            .allowsHitTesting(hovered)
             .animation(AnymorphMotion.fast, value: hovered)
-            #else
-            if showsOnTouch {
-                HStack(spacing: 2) {
-                    actions(false)
-                }
-            }
-            #endif
         }
         .contentShape(Rectangle())
-        .onHover { hovered = $0 }
+        .onHover { isInside in
+            if hovered != isInside {
+                hovered = isInside
+            }
+        }
     }
 }
+#endif
 
 /// Codex-style completed work header above an answer:
 /// - Simple replies (no tools/approvals/questions): quiet muted "Worked for 7s" with no raw thinking dump.
 /// - Coding turns with real actions: "Worked for 14s · Read 3 files · Ran 1 command >" opening a single clean rail.
-struct CodeWorkedRow: View {
+struct CodeWorkedRow: View, Equatable {
     let seconds: Int?
     let items: [CodeWorkItem]
     @State private var expanded = false
     @State private var hovered = false
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.seconds == rhs.seconds && lhs.items == rhs.items
+    }
 
     /// Real work entries (tools, approvals, Q&A, intermediate notes) excluding raw thinking dumps.
     private var visibleItems: [CodeWorkItem] {
@@ -195,40 +242,42 @@ struct CodeWorkedRow: View {
         }
     }
 
-    private var allSteps: [CodeTurnBlock] {
+    private static func collectSteps(from visibleItems: [CodeWorkItem]) -> [CodeTurnBlock] {
         visibleItems.flatMap { item -> [CodeTurnBlock] in
             if case .steps(let s) = item { return s }
             return []
         }
     }
 
-    private var summaryTitle: String {
+    private static func summaryTitle(seconds: Int?, allSteps: [CodeTurnBlock]) -> String {
         if let seconds, seconds > 0 {
-            return "Worked for \(CodeTurnSummary.durationLabel(seconds: seconds))"
+            return L("Worked for %@", CodeTurnSummary.durationLabel(seconds: seconds))
         }
-        let allSteps = self.allSteps
         if !allSteps.isEmpty {
             return CodeTurnSummary.groupedSummary(allSteps)
         }
-        return "Work log"
+        return L("Work log")
     }
 
     var body: some View {
-        if visibleItems.isEmpty {
+        let visible = visibleItems
+        if visible.isEmpty {
             if let seconds, seconds > 0 {
-                Text("Worked for \(CodeTurnSummary.durationLabel(seconds: seconds))")
+                Text(L("Worked for %@", CodeTurnSummary.durationLabel(seconds: seconds)))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary, tabular: true)
             }
         } else {
+            let steps = Self.collectSteps(from: visible)
+            let title = Self.summaryTitle(seconds: seconds, allSteps: steps)
             VStack(alignment: .leading, spacing: 8) {
                 Button {
                     withAnimation(AnymorphMotion.base) { expanded.toggle() }
                 } label: {
                     HStack(spacing: 6) {
-                        Text(summaryTitle)
+                        Text(title)
                             .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary, tabular: true)
                             .lineLimit(1)
-                        CodeProviderMarks(providers: CodeTurnSummary.providers(allSteps))
+                        CodeProviderMarks(providers: CodeTurnSummary.providers(steps))
                         CodeDisclosureChevron(expanded: expanded)
                     }
                     .padding(.horizontal, 6)
@@ -241,11 +290,15 @@ struct CodeWorkedRow: View {
                 }
                 .buttonStyle(.morphPlain)
                 .padding(.horizontal, -6)
-                .onHover { hovered = $0 }
+                .onHover { isInside in
+                    if hovered != isInside {
+                        hovered = isInside
+                    }
+                }
 
                 if expanded {
                     CodeScrollableRail(verticalPadding: 2, railInset: 6) {
-                        CodeWorkLogView(items: visibleItems, flattenSteps: false)
+                        CodeWorkLogView(items: visible, flattenSteps: false)
                     }
                     .transition(.opacity)
                 }
@@ -432,7 +485,7 @@ struct CodeLiveTurnView<UserInput: View, ApprovalCard: View, QuestionCard: View>
             if case .steps(let s) = item { return s }
             return []
         }
-        let summary = allSteps.isEmpty ? "Work log" : CodeTurnSummary.groupedSummary(allSteps)
+        let summary = allSteps.isEmpty ? L("Work log") : CodeTurnSummary.groupedSummary(allSteps)
         return Button {
             withAnimation(AnymorphMotion.base) { showWorkLog = true }
         } label: {
@@ -658,7 +711,7 @@ private struct CodeStepRow: View {
                     }
                     .buttonStyle(.morphPlain)
                     .onHover { pathHovered = $0 }
-                    .help("Open \(path)")
+                    .help(L("Open %@", path))
                 } else {
                     Text(detail)
                         .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgSecondary)
@@ -668,7 +721,7 @@ private struct CodeStepRow: View {
                 if step.isRunning {
                     MorphRunningDots(dotSize: 1.8, spacing: 1.6)
                 } else if step.isFailed {
-                    Text("Failed")
+                    Text(L("Failed"))
                         .anymorphText(.footnote, weight: .emphasis, color: AnymorphColor.fgTertiary)
                         .fixedSize()
                 }
@@ -854,7 +907,7 @@ struct CodeSubagentCard: View {
 
     private var roleLabel: String {
         let role = parent.subagentRole?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return role.isEmpty ? "Subagent" : role
+        return role.isEmpty ? L("Subagent") : role
     }
 
     private var taskLabel: String {
@@ -863,8 +916,8 @@ struct CodeSubagentCard: View {
     }
 
     private func statusLabel(isRunning: Bool, isFailed: Bool, steps: Int) -> String {
-        let state = isRunning ? "Running" : (isFailed ? "Failed" : "Done")
-        let stepCount = steps == 1 ? "1 step" : "\(steps) steps"
+        let state = isRunning ? L("Running") : (isFailed ? L("Failed") : L("Done"))
+        let stepCount = steps == 1 ? L("1 step") : L("%@ steps", steps)
         return steps > 0 ? "\(state) · \(stepCount)" : state
     }
 }
@@ -913,7 +966,7 @@ private struct CodeQuestionLine: View {
 
     private var summary: String {
         if block.status == "declined" {
-            return "Skipped question"
+            return L("Skipped question")
         }
         guard let answers = block.questionAnswers, !answers.isEmpty else {
             return block.title ?? "Answered question"
@@ -945,7 +998,7 @@ private struct CodeQuestionLine: View {
                 .font(.system(size: 11, weight: .regular))
                 .foregroundStyle(AnymorphColor.fgTertiary)
                 .frame(width: 14)
-            Text(block.status == "declined" ? "Skipped" : "Answered")
+            Text(block.status == "declined" ? L("Skipped") : L("Answered"))
                 .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 .fixedSize()
             Text(summary)
@@ -1024,7 +1077,7 @@ public struct CodeSecretRequestCard: View {
 
     private var labelText: String {
         let raw = (block.secretLabel ?? block.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? "비공개 값 입력" : raw
+        return raw.isEmpty ? L("Enter Secret Value") : raw
     }
 
     private var reasonText: String {
@@ -1053,7 +1106,7 @@ public struct CodeSecretRequestCard: View {
                     .anymorphText(.callout, weight: .strong, color: AnymorphColor.fgPrimary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                AnymorphBadge(isResolved ? (isDeclined ? "건너뜀" : (localState == .syncedFromMac ? "Mac 동기화됨" : "전달됨")) : (isCLIAuthSyncOnly ? "인증 동기화" : "암호화 입력"))
+                AnymorphBadge(isResolved ? (isDeclined ? L("Skipped") : (localState == .syncedFromMac ? L("Synced from Mac") : L("Submitted"))) : (isCLIAuthSyncOnly ? L("Auth Sync") : L("Encrypted Input")))
             }
 
             if !reasonText.isEmpty {
@@ -1069,10 +1122,10 @@ public struct CodeSecretRequestCard: View {
                         .foregroundStyle(AnymorphColor.fgTertiary)
                     Text(
                         isDeclined
-                            ? "입력을 건너뛰었습니다."
+                            ? L("Input skipped.")
                             : (localState == .syncedFromMac
-                                ? "Mac에서 클라우드 환경으로 안전하게 동기화되었습니다."
-                                : "비공개 값이 안전하게 전달되었습니다 · ••••••••")
+                                ? L("Securely synced from your Mac to the cloud environment.")
+                                : L("Secret value securely submitted · ••••••••"))
                     )
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 }
@@ -1103,7 +1156,7 @@ public struct CodeSecretRequestCard: View {
                                     Image(systemName: "laptopcomputer.and.arrow.down")
                                         .font(.system(size: 11, weight: .medium))
                                 }
-                                Text(isSyncingFromMac ? "Mac에서 동기화 중..." : syncLabel)
+                                Text(isSyncingFromMac ? L("Syncing from Mac…") : syncLabel)
                             }
                         }
                         .morphPill(isCLIAuthSyncOnly ? .primary : .plain)
@@ -1111,7 +1164,7 @@ public struct CodeSecretRequestCard: View {
 
                         if isCLIAuthSyncOnly, let onDecline {
                             Spacer()
-                            Button("건너뛰기") {
+                            Button(L("Skip")) {
                                 guard !isSubmitting, !isSyncingFromMac else { return }
                                 isSubmitting = true
                                 Task {
@@ -1126,12 +1179,12 @@ public struct CodeSecretRequestCard: View {
                     }
                 } else if isCLIAuthSyncOnly {
                     HStack(spacing: 8) {
-                        Text("Mac 앱에서 한 번 클릭해 클라우드 인증을 동기화할 수 있습니다.")
+                        Text(L("Sync cloud authentication in one click from the Mac app."))
                             .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         if let onDecline {
-                            Button("건너뛰기") {
+                            Button(L("Skip")) {
                                 guard !isSubmitting else { return }
                                 isSubmitting = true
                                 Task {
@@ -1156,7 +1209,7 @@ public struct CodeSecretRequestCard: View {
                     HStack(spacing: 6) {
                         Group {
                             if isRevealed {
-                                TextField("비공개 값을 입력하세요", text: $secretDraft)
+                                TextField(L("Enter secret value"), text: $secretDraft)
                             } else {
                                 SecureField("••••••••", text: $secretDraft)
                             }
@@ -1183,14 +1236,14 @@ public struct CodeSecretRequestCard: View {
                                 .foregroundStyle(AnymorphColor.fgSecondary)
                         }
                         .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                        .help(isRevealed ? "값 숨기기" : "값 보기")
-                        .accessibilityLabel(isRevealed ? "값 숨기기" : "값 보기")
+                        .help(isRevealed ? L("Hide Value") : L("Show Value"))
+                        .accessibilityLabel(isRevealed ? L("Hide Value") : L("Show Value"))
                     }
 
                     if onSubmit != nil || onDecline != nil {
                         HStack(spacing: 8) {
                             if let onDecline {
-                                Button("건너뛰기") {
+                                Button(L("Skip")) {
                                     guard !isSubmitting, !isSyncingFromMac else { return }
                                     isSubmitting = true
                                     Task {
@@ -1205,7 +1258,7 @@ public struct CodeSecretRequestCard: View {
                             }
                             Spacer()
                             if let onSubmit {
-                                Button("안전하게 전달") {
+                                Button(L("Submit Securely")) {
                                     let trimmed = secretDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                                     guard !trimmed.isEmpty, !isSubmitting, !isSyncingFromMac else { return }
                                     isSubmitting = true
@@ -1224,7 +1277,7 @@ public struct CodeSecretRequestCard: View {
                             }
                         }
                     } else {
-                        Text("입력값은 대화 기록에 평문으로 남지 않습니다.")
+                        Text(L("Entered values are never saved as plain text in the conversation history."))
                             .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                     }
                 }
@@ -1287,10 +1340,10 @@ struct CodeQuestionCard: View {
                 Image(systemName: "questionmark.circle")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(AnymorphColor.fgPrimary)
-                Text(question.title?.isEmpty == false ? question.title! : "확인이 필요합니다")
+                Text(question.title?.isEmpty == false ? question.title! : L("Input Needed"))
                     .anymorphText(.callout, weight: .strong, color: AnymorphColor.fgPrimary)
                 Spacer(minLength: 8)
-                Text("\(question.questions.count)개 질문")
+                Text(L("Questions: %@", question.questions.count))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary, tabular: true)
             }
 
@@ -1331,7 +1384,7 @@ struct CodeQuestionCard: View {
                             set: { otherText[item.id] = $0 }
                         )
                         AnymorphTextField(
-                            (item.options?.isEmpty ?? true) ? "답변을 입력하세요…" : "기타 직접 입력…",
+                            (item.options?.isEmpty ?? true) ? L("Enter your answer…") : L("Type another answer…"),
                             text: binding,
                             appearance: .outlined,
                             isSecure: item.isSecret == true
@@ -1425,7 +1478,7 @@ struct CodeQuestionCard: View {
 
     @ViewBuilder
     private var declineButton: some View {
-        let btn = Button("건너뛰기") {
+        let btn = Button(L("Skip")) {
             submitAction("decline", answers: [:])
         }
         .morphPill(.plain)
@@ -1447,10 +1500,10 @@ struct CodeQuestionCard: View {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.mini)
-                    Text("보내는 중…")
+                    Text(L("Sending…"))
                 }
             } else {
-                Text("답변 보내기")
+                Text(L("Send Answer"))
             }
         }
         .morphPill(.primary)
@@ -1621,7 +1674,7 @@ struct CodePlanApprovalCard: View {
     private var header: some View {
         HStack(alignment: .center, spacing: 8) {
             CodeApprovalIcon(actionKind: "plan_approval", size: 13, weight: .semibold, color: AnymorphColor.fgPrimary)
-            Text(approval.title.isEmpty ? "구현 계획" : approval.title)
+            Text(approval.title.isEmpty ? L("Implementation Plan") : approval.title)
                 .anymorphText(.footnote, weight: .strong, color: AnymorphColor.fgPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -1677,11 +1730,11 @@ struct CodePlanApprovalCard: View {
     }
 
     private var primaryButton: some View {
-        Button("Start implementing") {
+        Button(L("Start implementing")) {
             decide(.implement(accessMode: .defaultPermissions, clearContext: false))
         }
         .anymorphButton(size: .md, appearance: .solid)
-        .help("Approve the plan and implement with default permissions")
+        .help(L("Approve the plan and implement with default permissions"))
     }
 
     private var fullAccessButton: some View {
@@ -1692,23 +1745,23 @@ struct CodePlanApprovalCard: View {
                 Image(systemName: "bolt")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(AnymorphColor.accessFull)
-                Text("Full access")
+                Text(L("Full access"))
             }
         }
         .anymorphButton(size: .md, appearance: .secondary)
-        .help("Approve the plan and implement with full workspace access")
+        .help(L("Approve the plan and implement with full workspace access"))
     }
 
     private var freshContextButton: some View {
-        Button("Fresh context") {
+        Button(L("Fresh context")) {
             decide(.implement(accessMode: .defaultPermissions, clearContext: true))
         }
         .anymorphButton(size: .md, appearance: .secondary)
-        .help("Compact conversation and implement this plan in a fresh context")
+        .help(L("Compact conversation and implement this plan in a fresh context"))
     }
 
     private var reviseToggle: some View {
-        Button(isRevising ? "Cancel" : "Request changes") {
+        Button(isRevising ? L("Cancel") : L("Request changes")) {
             isRevising.toggle()
         }
         .anymorphButton(size: .md, appearance: .ghost)
@@ -1716,7 +1769,7 @@ struct CodePlanApprovalCard: View {
 
     private var revisionField: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField("Describe what to change in the plan", text: $revisionDraft, axis: .vertical)
+            TextField(L("Describe what to change in the plan"), text: $revisionDraft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(AnymorphFonts.font(.callout, weight: .base))
                 .foregroundStyle(AnymorphColor.fgPrimary)
@@ -1730,7 +1783,7 @@ struct CodePlanApprovalCard: View {
                 )
                 .onSubmit(sendRevision)
                 .onAppear { isRevisionFocused = true }
-            Button("Send revision", action: sendRevision)
+            Button(L("Send revision"), action: sendRevision)
                 .anymorphButton(size: .md, appearance: .solid)
                 .disabled(trimmedRevision.isEmpty || isSubmitting)
         }
@@ -1756,10 +1809,10 @@ struct CodePlanApprovalCard: View {
     static func statusLabel(_ approval: CodeApproval) -> String {
         switch approval.status {
         case "denied":
-            return "Changes requested"
+            return L("Changes requested")
         case "allow_once", "allow_thread", "approved":
-            if approval.clearContext == true { return "Implemented in fresh context" }
-            return approval.targetAccessMode == .fullAccess ? "Implemented (Full access)" : "Plan approved"
+            if approval.clearContext == true { return L("Implemented in fresh context") }
+            return approval.targetAccessMode == .fullAccess ? L("Implemented (Full access)") : L("Plan approved")
         default:
             return CodeApprovalStatus.label(approval.status)
         }
@@ -1770,10 +1823,10 @@ struct CodePlanApprovalCard: View {
 enum CodeApprovalStatus {
     static func label(_ status: String?) -> String {
         switch status {
-        case "allow_once": return "Allowed"
-        case "allow_thread": return "Allowed in thread"
-        case "denied": return "Denied"
-        default: return "Pending approval"
+        case "allow_once": return L("Allowed")
+        case "allow_thread": return L("Allowed in thread")
+        case "denied": return L("Denied")
+        default: return L("Pending approval")
         }
     }
 }
@@ -1822,11 +1875,49 @@ private struct CodeNoteText: View, Equatable {
 
     var body: some View {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        MorphMarkdownText(
-            isStreaming ? MorphStreamingMarkdown.stabilize(trimmed) : trimmed,
-            scale: .reading,
-            preserveLineBreaks: false
-        )
+        Group {
+            if isStreaming {
+                let parts = MorphStreamingMarkdown.splitStablePrefix(trimmed)
+                if parts.stable.isEmpty {
+                    MorphMarkdownText(
+                        MorphStreamingMarkdown.stabilize(parts.liveTail),
+                        scale: .reading,
+                        preserveLineBreaks: false,
+                        cacheParse: false
+                    )
+                } else {
+                    VStack(alignment: .leading, spacing: 13) {
+                        MorphMarkdownText(
+                            parts.stable,
+                            scale: .reading,
+                            preserveLineBreaks: false,
+                            cacheParse: true
+                        )
+                        .equatable()
+                        let stabilizedTail = MorphStreamingMarkdown.stabilize(parts.liveTail)
+                        if !stabilizedTail.isEmpty {
+                            MorphMarkdownText(
+                                stabilizedTail,
+                                scale: .reading,
+                                preserveLineBreaks: false,
+                                cacheParse: false
+                            )
+                        }
+                    }
+                }
+            } else {
+                // A finished note selects across its paragraphs and list items like the answer; a streaming one
+                // keeps the SwiftUI blocks that redraw only its live tail.
+                MorphMarkdownText(
+                    trimmed,
+                    scale: .reading,
+                    preserveLineBreaks: false,
+                    cacheParse: true,
+                    selectableText: true
+                )
+                .equatable()
+            }
+        }
         .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(Self.noteOpacity)
     }

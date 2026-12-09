@@ -32,13 +32,13 @@ extension MorphAppState {
             await loadCustomProviders()
             await refreshCodeState()
             if let warn = res.discoverWarning, !warn.isEmpty {
-                showInfo("Saved \(res.provider.name) (model discovery warning: \(warn))")
+                showInfo(L("Saved %1$@ (model discovery warning: %2$@)", res.provider.name, warn))
             } else {
-                showInfo("Saved provider \(res.provider.name).")
+                showInfo(L("Saved provider %@.", res.provider.name))
             }
             return true
         } catch {
-            showError("Failed to save provider: \(error.localizedDescription)")
+            showError(L("Failed to save provider: %@", error.localizedDescription))
             return false
         }
     }
@@ -52,9 +52,9 @@ extension MorphAppState {
             try await transport.deleteCustomProvider(id: id)
             await loadCustomProviders()
             await refreshCodeState()
-            showInfo("Removed provider \(id).")
+            showInfo(L("Removed provider %@.", id))
         } catch {
-            showError("Failed to remove provider: \(error.localizedDescription)")
+            showError(L("Failed to remove provider: %@", error.localizedDescription))
         }
     }
 
@@ -67,9 +67,9 @@ extension MorphAppState {
             let res = try await transport.discoverCustomProviderModels(id: id, save: true)
             await loadCustomProviders()
             await refreshCodeState()
-            showInfo("Loaded \(res.models.count) models for \(res.provider.name).")
+            showInfo(L("Loaded %1$@ models for %2$@.", res.models.count, res.provider.name))
         } catch {
-            showError("Failed to discover models: \(error.localizedDescription)")
+            showError(L("Failed to discover models: %@", error.localizedDescription))
         }
     }
 
@@ -132,10 +132,10 @@ extension MorphAppState {
             }
             await refreshCodeState()
             let label = CodeModelMenu.name(of: orchestratorModel, in: availableCodeModels)
-            showInfo("Orchestrator model set to \(label).")
+            showInfo(L("Orchestrator model set to %@.", label))
         } catch {
             orchestratorModel = prev
-            showError("Failed to save orchestrator model: \(error.localizedDescription)")
+            showError(L("Failed to save orchestrator model: %@", error.localizedDescription))
         }
     }
 
@@ -180,10 +180,10 @@ extension MorphAppState {
             let label = workerDefaultModel.isEmpty
                 ? "Same as Orchestrator"
                 : CodeModelMenu.name(of: workerDefaultModel, in: availableCodeModels)
-            showInfo("Default worker model set to \(label).")
+            showInfo(L("Default worker model set to %@.", label))
         } catch {
             workerDefaultModel = prev
-            showError("Failed to save default worker model: \(error.localizedDescription)")
+            showError(L("Failed to save default worker model: %@", error.localizedDescription))
         }
     }
 
@@ -211,10 +211,10 @@ extension MorphAppState {
                 nativeCliAvailable = avail
             }
             let label = CodeReasoningEffort(rawValue: workerEffort)?.label ?? "Same as Orchestrator"
-            showInfo("Worker effort set to \(label).")
+            showInfo(L("Worker effort set to %@.", label))
         } catch {
             workerEffort = prev
-            showError("Failed to save worker effort: \(error.localizedDescription)")
+            showError(L("Failed to save worker effort: %@", error.localizedDescription))
         }
     }
 
@@ -243,10 +243,10 @@ extension MorphAppState {
             if let avail = cfg.nativeCliAvailable {
                 nativeCliAvailable = avail
             }
-            showInfo("\(provider.capitalized) worker harness switched to \(mode.label).")
+            showInfo(L("%1$@ worker harness switched to %2$@.", provider.capitalized, mode.label))
         } catch {
             workerHarnesses = prev
-            showError("Failed to save worker harness: \(error.localizedDescription)")
+            showError(L("Failed to save worker harness: %@", error.localizedDescription))
         }
     }
 
@@ -270,10 +270,10 @@ extension MorphAppState {
             if let avail = cfg.nativeCliAvailable {
                 nativeCliAvailable = avail
             }
-            showInfo("\(provider.capitalized) harness switched to \(mode.label).")
+            showInfo(L("%1$@ harness switched to %2$@.", provider.capitalized, mode.label))
         } catch {
             providerHarnesses = prev
-            showError("Failed to save execution harness: \(error.localizedDescription)")
+            showError(L("Failed to save execution harness: %@", error.localizedDescription))
         }
     }
 
@@ -300,7 +300,7 @@ extension MorphAppState {
         let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBase = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanKey.isEmpty || (cleanBase != nil && !cleanBase!.isEmpty) else {
-            showError("Enter an API key.")
+            showError(L("Enter an API key."))
             return false
         }
         guard let transport = await localBridgeTransport(startIfNeeded: true) else {
@@ -317,10 +317,10 @@ extension MorphAppState {
             nativeCliAvailable = res.cliAvailable
             await loadProviderKeys()
             await refreshCodeState()
-            showInfo("Saved \(provider.capitalized) provider settings.")
+            showInfo(L("Saved %@ provider settings.", provider.capitalized))
             return true
         } catch {
-            showError("Failed to save provider settings: \(error.localizedDescription)")
+            showError(L("Failed to save provider settings: %@", error.localizedDescription))
             return false
         }
     }
@@ -335,9 +335,9 @@ extension MorphAppState {
             providerKeyStatus = res.providerKeys
             nativeCliAvailable = res.cliAvailable
             await refreshCodeState()
-            showInfo("Cleared \(provider.capitalized) API key.")
+            showInfo(L("Cleared %@ API key.", provider.capitalized))
         } catch {
-            showError("Failed to clear API key: \(error.localizedDescription)")
+            showError(L("Failed to clear API key: %@", error.localizedDescription))
         }
     }
 }

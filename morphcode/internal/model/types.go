@@ -361,6 +361,9 @@ type Thread struct {
 	// ResumeCount is how many times the daemon restarted during the thread's running turn and picked it up again.
 	// A turn that ends clears it.
 	ResumeCount int `json:"resumeCount,omitempty"`
+	// PausedTurn holds in-progress work from a turn paused by a daemon restart so the next daemon continues the
+	// same timeline seamlessly without writing an interruption message into the chat.
+	PausedTurn *PausedTurnState `json:"pausedTurn,omitempty"`
 	// ArchivedAt is when the member put the thread away. It is empty for a thread in the list.
 	ArchivedAt   string              `json:"archivedAt,omitempty"`
 	SettledAt    string              `json:"settledAt,omitempty"`
@@ -370,6 +373,15 @@ type Thread struct {
 	PRGuide      *ThreadPRGuide      `json:"prGuide,omitempty"`
 	CreatedAt    string              `json:"createdAt"`
 	UpdatedAt    string              `json:"updatedAt"`
+}
+
+// PausedTurnState keeps the accumulated work of a turn paused by a graceful daemon restart so the resumed turn
+// merges its timeline and file changes into one continuous reply.
+type PausedTurnState struct {
+	Blocks       []TurnBlock     `json:"blocks,omitempty"`
+	StartedAt    string          `json:"startedAt,omitempty"`
+	CheckpointID string          `json:"checkpointId,omitempty"`
+	FileChanges  []GitFileChange `json:"fileChanges,omitempty"`
 }
 
 // PromptInput is a request a member sends to a thread, with the settings to run it with. Settings left

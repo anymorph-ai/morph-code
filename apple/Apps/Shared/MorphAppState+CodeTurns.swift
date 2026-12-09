@@ -29,7 +29,7 @@ extension MorphAppState {
             }
             if !unreadable.isEmpty {
                 let names = unreadable.map { "‘\($0)’" }.joined(separator: ", ")
-                showError("이미지를 첨부하지 못했습니다: \(names). PNG, JPEG, HEIC 같은 이미지 파일인지 확인해 주세요.")
+                showError(L("Couldn't attach image: %@. Make sure it's a valid image file such as PNG, JPEG, or HEIC.", names))
             }
         }
     }
@@ -52,7 +52,7 @@ extension MorphAppState {
             originalName = name
         }
         guard let data, let image = try? CodeImageNormalizer.normalize(data) else {
-            return .failure(CodeImageReadFailure(name: originalName ?? "이미지"))
+            return .failure(CodeImageReadFailure(name: originalName ?? L("Image")))
         }
         return .success(CodeImageAttachment(
             id: UUID().uuidString,
@@ -108,7 +108,7 @@ extension MorphAppState {
         guard !rawPrompt.isEmpty || !pendingAttachments.isEmpty else { return nil }
         // An image still being read would be left behind; the send button waits for it.
         guard codeComposerProcessingImages == 0 else { return nil }
-        let prompt = rawPrompt.isEmpty ? "첨부한 이미지를 분석해 주세요." : rawPrompt
+        let prompt = rawPrompt.isEmpty ? L("Please analyze the attached image.") : rawPrompt
         if !rawPrompt.isEmpty {
             recordCodePromptHistory(rawPrompt)
         }
@@ -308,7 +308,7 @@ extension MorphAppState {
                     codeComposerAttachments = pendingAttachments
                 }
             }
-            showError("작업을 보내지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't send task. %@", error.localizedDescription))
         }
     }
 
@@ -367,7 +367,7 @@ extension MorphAppState {
         let underlying: Error
 
         var errorDescription: String? {
-            "‘\(name)’ 이미지를 올리지 못했습니다. \(underlying.localizedDescription)"
+            L("Couldn't upload image “%1$@”. %2$@", name, underlying.localizedDescription)
         }
     }
 
@@ -470,7 +470,7 @@ extension MorphAppState {
                     codeComposerAttachments = attachments
                 }
             }
-            showError("메시지를 보내지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't send message. %@", error.localizedDescription))
         }
     }
 
@@ -521,7 +521,7 @@ extension MorphAppState {
         guard !text.isEmpty else { return }
         await changeCodeQueue(
             threadId: threadId,
-            failure: "대기 중인 메시지를 고치지 못했습니다.",
+            failure: L("Couldn't edit queued message."),
             optimistic: { queue in
                 queue.map { item in
                     item.id == itemId
@@ -537,7 +537,7 @@ extension MorphAppState {
     public func deleteCodeQueueItem(threadId: String, itemId: String) async {
         await changeCodeQueue(
             threadId: threadId,
-            failure: "대기 중인 메시지를 지우지 못했습니다.",
+            failure: L("Couldn't delete queued message."),
             optimistic: { queue in queue.filter { $0.id != itemId } }
         ) {
             try await $0.deleteCodeQueueItem(threadId: threadId, itemId: itemId)
@@ -552,7 +552,7 @@ extension MorphAppState {
         let targetIndex = from + offset
         await changeCodeQueue(
             threadId: threadId,
-            failure: "대기열 순서를 바꾸지 못했습니다.",
+            failure: L("Couldn't reorder queue."),
             optimistic: { queue in
                 var copy = queue
                 if copy.indices.contains(from), copy.indices.contains(targetIndex) {
@@ -580,7 +580,7 @@ extension MorphAppState {
             if let previousThread {
                 applyThreadUpdateInMemory(previousThread, isLocal: isLocal)
             }
-            showError("메시지를 보내지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't send message. %@", error.localizedDescription))
         }
     }
 
@@ -613,10 +613,10 @@ extension MorphAppState {
                 followCodeThread(threadId)
             }
             if let conflicts = res.conflicts, !conflicts.isEmpty {
-                showInfo("그 뒤에 다시 바뀐 파일 \(conflicts.count)개는 그대로 두었습니다.")
+                showInfo(L("Kept %@ file(s) modified after that point.", conflicts.count))
             }
         } catch {
-            showError("요청을 고치지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't edit request. %@", error.localizedDescription))
         }
     }
 
@@ -628,14 +628,14 @@ extension MorphAppState {
             let res = try await codeTransport(local: isLocal).revertCodeTurn(threadId: threadId, messageId: messageId)
             appendCodeMessages([res.message], threadId: threadId)
             if let conflicts = res.conflicts, !conflicts.isEmpty {
-                showInfo("그 뒤에 다시 바뀐 파일 \(conflicts.count)개는 그대로 두었습니다.")
+                showInfo(L("Kept %@ file(s) modified after that point.", conflicts.count))
             }
         } catch let SyncError.httpStatus(code, reason) where code == 409 && reason == "nothing_to_revert" {
-            showInfo("되돌릴 변경이 없습니다. 파일이 이미 그 상태이거나 그 뒤에 다시 바뀌었습니다.")
+            showInfo(L("No changes to revert. Files are already in that state or were modified afterward."))
         } catch let SyncError.httpStatus(code, reason) where code == 409 && reason == "thread_busy" {
-            showInfo("작업이 끝난 뒤에 되돌릴 수 있습니다.")
+            showInfo(L("You can revert after the task finishes."))
         } catch {
-            showError("되돌리지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't revert. %@", error.localizedDescription))
         }
     }
 
@@ -691,34 +691,34 @@ extension MorphAppState {
             }
             let resolvedThread = event.thread ?? codeThreads.first(where: { $0.id == threadId })
             let rawThreadTitle = resolvedThread?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let threadTitle = (rawThreadTitle.isEmpty || rawThreadTitle == "새 작업") ? "Morph Code" : rawThreadTitle
+            let threadTitle = (rawThreadTitle.isEmpty || rawThreadTitle == "새 작업" || rawThreadTitle == "New Thread") ? "Morph Code" : rawThreadTitle
             let projectName = resolvedThread.flatMap { th in
                 codeProjects.first(where: { $0.id == th.projectId })?.name
             }?.trimmingCharacters(in: .whitespacesAndNewlines)
             if event.type == "error", let errMsg = event.error, !errMsg.isEmpty {
                 codeTurnErrorBanner = (threadId: threadId, message: errMsg)
                 showError(errMsg)
-                let subtitle = [projectName, "작업 실패"].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                let subtitle = [projectName, L("Failed__v2")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                 let cleanError = MorphNotificationText.excerpt(errMsg, limit: 160)
                 emitCodeNotificationIfBackground(
                     kind: .turnFailed,
                     threadId: threadId,
                     title: threadTitle,
                     subtitle: subtitle,
-                    body: cleanError.isEmpty ? "오류가 발생해 작업이 중단되었습니다." : cleanError
+                    body: cleanError.isEmpty ? L("The task stopped due to an error.") : cleanError
                 )
             } else {
                 if codeTurnErrorBanner?.threadId == threadId {
                     codeTurnErrorBanner = nil
                 }
-                let subtitle = [projectName, "작업 완료"].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                let subtitle = [projectName, L("Completed")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                 let cleanSummary = MorphNotificationText.excerpt(event.message?.content ?? "", limit: 160)
                 emitCodeNotificationIfBackground(
                     kind: .turnCompleted,
                     threadId: threadId,
                     title: threadTitle,
                     subtitle: subtitle,
-                    body: cleanSummary.isEmpty ? "응답이 도착했습니다." : cleanSummary
+                    body: cleanSummary.isEmpty ? L("Response received.") : cleanSummary
                 )
             }
             endCodeRun(threadId)
@@ -770,13 +770,13 @@ extension MorphAppState {
             }
         case "gone":
             removeDeletedCodeThread(threadId, isLocal: isLocal)
-            showInfo("다른 기기에서 스레드를 삭제했습니다.")
+            showInfo(L("Thread was deleted on another device."))
         default:
             run.apply(event)
             if event.type == "approval_required", let apr = event.approval {
                 let thread = codeThreads.first(where: { $0.id == threadId })
                 let rawTitle = thread?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let threadTitle = (rawTitle.isEmpty || rawTitle == "새 작업") ? "Morph Code" : rawTitle
+                let threadTitle = (rawTitle.isEmpty || rawTitle == "새 작업" || rawTitle == "New Thread") ? "Morph Code" : rawTitle
                 let projectName = thread.flatMap { th in codeProjects.first(where: { $0.id == th.projectId })?.name }
                 let subtitle = [projectName, threadTitle].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " · ")
                 let primary = MorphNotificationText.cleanInline(apr.title, limit: 80)
@@ -785,19 +785,19 @@ extension MorphAppState {
                 if !primary.isEmpty && !detail.isEmpty && primary.lowercased() != detail.lowercased() {
                     bodyText = "\(primary)\n\(detail)"
                 } else {
-                    bodyText = primary.isEmpty ? (detail.isEmpty ? "에이전트가 실행 승인을 기다립니다." : detail) : primary
+                    bodyText = primary.isEmpty ? (detail.isEmpty ? L("Agent is waiting for approval.") : detail) : primary
                 }
                 emitCodeNotificationIfBackground(
                     kind: .approvalRequired,
                     threadId: threadId,
-                    title: "승인 필요",
+                    title: L("Approval required"),
                     subtitle: subtitle,
                     body: bodyText
                 )
             } else if event.type == "question_required", let q = event.question {
                 let thread = codeThreads.first(where: { $0.id == threadId })
                 let rawTitle = thread?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let threadTitle = (rawTitle.isEmpty || rawTitle == "새 작업") ? "Morph Code" : rawTitle
+                let threadTitle = (rawTitle.isEmpty || rawTitle == "새 작업" || rawTitle == "New Thread") ? "Morph Code" : rawTitle
                 let projectName = thread.flatMap { th in codeProjects.first(where: { $0.id == th.projectId })?.name }
                 let subtitle = [projectName, threadTitle].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " · ")
                 let primary = MorphNotificationText.cleanInline(q.title ?? "", limit: 80)
@@ -806,12 +806,12 @@ extension MorphAppState {
                 if !primary.isEmpty && !detail.isEmpty && primary.lowercased() != detail.lowercased() {
                     bodyText = "\(primary)\n\(detail)"
                 } else {
-                    bodyText = primary.isEmpty ? (detail.isEmpty ? "에이전트가 응답을 기다립니다." : detail) : primary
+                    bodyText = primary.isEmpty ? (detail.isEmpty ? L("Agent is waiting for your reply.") : detail) : primary
                 }
                 emitCodeNotificationIfBackground(
                     kind: .questionRequired,
                     threadId: threadId,
-                    title: "답변 필요",
+                    title: L("Reply Needed"),
                     subtitle: subtitle,
                     body: bodyText
                 )
@@ -975,7 +975,7 @@ extension MorphAppState {
             }
         } catch {
             codeLiveRuns[tid]?.isCancelling = false
-            showError("작업을 중지하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't stop task. %@", error.localizedDescription))
         }
     }
 
@@ -1263,7 +1263,7 @@ extension MorphAppState {
     static func systemMacDeviceName() -> String {
         let raw = (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? ""
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Local Mac" : trimmed
+        return trimmed.isEmpty ? L("Local Mac") : trimmed
     }
     #endif
 }

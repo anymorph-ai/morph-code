@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -11,10 +12,59 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
+
+// FileReadTracker tracks content hashes of files read or written during a session so `edit`
+// detects external modifications (stale reads) before overwriting concurrent user or git changes.
+type FileReadTracker struct {
+	mu     sync.RWMutex
+	hashes map[string][32]byte
+}
+
+func NewFileReadTracker() *FileReadTracker {
+	return &FileReadTracker{hashes: make(map[string][32]byte)}
+}
+
+// Record stores the SHA-256 content hash of absPath as last observed by the agent.
+func (t *FileReadTracker) Record(absPath string, data []byte) {
+	if t == nil || absPath == "" {
+		return
+	}
+	sum := sha256.Sum256(data)
+	t.mu.Lock()
+	t.hashes[filepath.Clean(absPath)] = sum
+	t.mu.Unlock()
+}
+
+// CheckStale returns true if absPath was previously read/written in this session and its current
+// content differs from the last observed hash (indicating an external modification).
+func (t *FileReadTracker) CheckStale(absPath string, currentData []byte) bool {
+	if t == nil || absPath == "" {
+		return false
+	}
+	t.mu.RLock()
+	prev, ok := t.hashes[filepath.Clean(absPath)]
+	t.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	return sha256.Sum256(currentData) != prev
+}
+
+// Forget removes absPath from the tracker after deletion or rename so recreating the path later
+// does not trigger a false stale-file warning.
+func (t *FileReadTracker) Forget(absPath string) {
+	if t == nil || absPath == "" {
+		return
+	}
+	t.mu.Lock()
+	delete(t.hashes, filepath.Clean(absPath))
+	t.mu.Unlock()
+}
 
 const (
 	defaultReadLineLimit = 300
@@ -215,6 +265,7 @@ func execReadTool(_ context.Context, env ToolEnv, rawArgs json.RawMessage) ToolO
 	if isBinaryData(raw) {
 		return toolErr("%s appears to be a binary file (%d bytes)", args.Path, len(raw))
 	}
+	env.FileTracker.Record(absPath, raw)
 
 	lines, _ := splitFileLines(string(raw))
 	totalLines := len(lines)
@@ -273,6 +324,9 @@ func execEditTool(_ context.Context, env ToolEnv, rawArgs json.RawMessage) ToolO
 	if err != nil {
 		return toolErr("read %s: %v", args.Path, err)
 	}
+	if env.FileTracker.CheckStale(absPath, raw) {
+		return toolErr("file %s was modified externally since you last read it; call 'read' to inspect the latest contents before editing", displayRelPath(env.WorkspacePath, absPath))
+	}
 	before := string(raw)
 
 	var after string
@@ -293,6 +347,7 @@ func execEditTool(_ context.Context, env ToolEnv, rawArgs json.RawMessage) ToolO
 	if err := atomicWriteFile(absPath, []byte(after)); err != nil {
 		return toolErr("write %s: %v", args.Path, err)
 	}
+	env.FileTracker.Record(absPath, []byte(after))
 	rel := displayRelPath(env.WorkspacePath, absPath)
 	diff := UnifiedDiffPreview(rel, before, after)
 	if diff == "" {
@@ -326,6 +381,7 @@ func execWriteTool(_ context.Context, env ToolEnv, rawArgs json.RawMessage) Tool
 	if err := atomicWriteFile(absPath, []byte(args.Content)); err != nil {
 		return toolErr("write %s: %v", args.Path, err)
 	}
+	env.FileTracker.Record(absPath, []byte(args.Content))
 	rel := displayRelPath(env.WorkspacePath, absPath)
 	diff := UnifiedDiffPreview(rel, before, args.Content)
 	lines, _ := splitFileLines(args.Content)
@@ -362,6 +418,7 @@ func execDeleteFileTool(_ context.Context, env ToolEnv, rawArgs json.RawMessage)
 	if err := os.Remove(absPath); err != nil {
 		return toolErr("delete %s: %v", args.Path, err)
 	}
+	env.FileTracker.Forget(absPath)
 	rel := displayRelPath(env.WorkspacePath, absPath)
 	diff := UnifiedDiffPreview(rel, before, "")
 	return ToolOutput{
@@ -391,6 +448,10 @@ func execMoveFileTool(_ context.Context, env ToolEnv, rawArgs json.RawMessage) T
 	}
 	if err := os.Rename(absFrom, absTo); err != nil {
 		return toolErr("move %s -> %s: %v", args.From, args.To, err)
+	}
+	env.FileTracker.Forget(absFrom)
+	if movedData, rErr := os.ReadFile(absTo); rErr == nil {
+		env.FileTracker.Record(absTo, movedData)
 	}
 	return toolOK(fmt.Sprintf("Moved %s -> %s", displayRelPath(env.WorkspacePath, absFrom), displayRelPath(env.WorkspacePath, absTo)))
 }

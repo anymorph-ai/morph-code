@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/store"
 )
@@ -207,9 +208,9 @@ func (s *Server) createInteractiveQuestionHTTP(w http.ResponseWriter, r *http.Re
 	title := firstNonEmpty(body.Title, body.Label)
 	if title == "" {
 		if isSecret {
-			title = "시크릿 입력 요청"
+			title = i18n.T(r.Context(), "시크릿 입력 요청", "Secret Input Required")
 		} else {
-			title = "확인이 필요합니다"
+			title = i18n.T(r.Context(), "확인이 필요합니다", "Confirmation Required")
 		}
 	}
 	message := firstNonEmpty(body.Reason, body.Message, body.Question)

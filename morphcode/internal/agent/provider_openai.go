@@ -36,7 +36,7 @@ func (c *ProviderClient) streamOpenAICompat(ctx context.Context, req LLMRequest,
 	}
 	endpoint := baseURL + "/chat/completions"
 
-	wireMessages := buildOpenAICompatMessages(req.SystemPrompt, req.Messages)
+	wireMessages := buildOpenAICompatMessages(req.SystemPrompt, req.DynamicContext, req.Messages)
 
 	payload := map[string]any{
 		"model":          wireModel,
@@ -98,19 +98,19 @@ func (c *ProviderClient) streamOpenAICompat(ctx context.Context, req LLMRequest,
 	}
 	defer resp.Body.Close()
 
+	prov := req.Provider
+	if prov == "" {
+		prov = model.ProviderDeepSeek
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		prov := req.Provider
-		if prov == "" {
-			prov = model.ProviderDeepSeek
-		}
 		pErr := classifyHTTPError(prov, resp)
 		return &LLMResponse{RateLimited: pErr.RateLimited, ActualModel: wireModel}, pErr
 	}
 
-	return parseOpenAICompatSSE(resp.Body, wireModel, cb)
+	return parseOpenAICompatSSE(resp.Body, prov, wireModel, cb)
 }
 
-func buildOpenAICompatMessages(systemPrompt string, msgs []Message) []map[string]any {
+func buildOpenAICompatMessages(systemPrompt, dynamicContext string, msgs []Message) []map[string]any {
 	out := make([]map[string]any, 0, len(msgs)+1)
 	if sp := strings.TrimSpace(systemPrompt); sp != "" {
 		out = append(out, map[string]any{"role": "system", "content": sp})
@@ -208,17 +208,40 @@ func buildOpenAICompatMessages(systemPrompt string, msgs []Message) []map[string
 			})
 		}
 	}
+	if dc := strings.TrimSpace(dynamicContext); dc != "" {
+		appendDynamicContextToLastUser(out, dc)
+	}
 	return out
 }
 
-func parseOpenAICompatSSE(body interface{ Read([]byte) (int, error) }, defaultModel string, cb StreamCallbacks) (*LLMResponse, error) {
+// appendDynamicContextToLastUser attaches volatile runtime state to the tail user message so
+// the leading system prompt and earlier conversation stay prefix-cached on DeepSeek/OpenAI-compat
+// servers without breaking strict assistant(tool_calls) -> tool ordering.
+func appendDynamicContextToLastUser(wireMsgs []map[string]any, dynamicCtx string) {
+	block := "\n\n<runtime_context>\n" + dynamicCtx + "\n</runtime_context>"
+	for i := len(wireMsgs) - 1; i >= 0; i-- {
+		if wireMsgs[i]["role"] != "user" {
+			continue
+		}
+		switch c := wireMsgs[i]["content"].(type) {
+		case string:
+			wireMsgs[i]["content"] = c + block
+			return
+		case []map[string]any:
+			wireMsgs[i]["content"] = append(c, map[string]any{"type": "text", "text": strings.TrimPrefix(block, "\n\n")})
+			return
+		}
+	}
+}
+
+func parseOpenAICompatSSE(body interface{ Read([]byte) (int, error) }, provider model.Provider, defaultModel string, cb StreamCallbacks) (*LLMResponse, error) {
 	sc := bufio.NewScanner(body)
 	bufPtr := getSSEBuf()
 	defer putSSEBuf(bufPtr)
 	sc.Buffer(*bufPtr, 8*1024*1024)
 
 	res := &LLMResponse{
-		Message:     Message{Role: RoleAssistant, Provider: model.ProviderDeepSeek, ModelID: defaultModel},
+		Message:     Message{Role: RoleAssistant, Provider: provider, ModelID: defaultModel},
 		ActualModel: defaultModel,
 		StopReason:  StopEndTurn,
 	}
@@ -233,8 +256,14 @@ func parseOpenAICompatSSE(body interface{ Read([]byte) (int, error) }, defaultMo
 	}
 	calls := make(map[int]*accCall, 4)
 
+	var sawTerminal bool
 	for sc.Scan() {
-		dataBytes, ok := extractSSEDataBytes(sc.Bytes())
+		lineBytes := sc.Bytes()
+		if isSSEDoneLine(lineBytes) {
+			sawTerminal = true
+			continue
+		}
+		dataBytes, ok := extractSSEDataBytes(lineBytes)
 		if !ok {
 			continue
 		}
@@ -322,6 +351,9 @@ func parseOpenAICompatSSE(body interface{ Read([]byte) (int, error) }, defaultMo
 					ac.args.WriteString(tc.Function.Arguments)
 				}
 			}
+			if ch.FinishReason != "" {
+				sawTerminal = true
+			}
 			if ch.FinishReason == "length" {
 				res.StopReason = StopMaxTokens
 			} else if ch.FinishReason == "tool_calls" {
@@ -331,6 +363,14 @@ func parseOpenAICompatSSE(body interface{ Read([]byte) (int, error) }, defaultMo
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("read deepseek stream: %w", err)
+	}
+	if !sawTerminal {
+		return nil, &ProviderError{
+			Provider:   provider,
+			StatusCode: 502,
+			Message:    "openai-compat stream terminated before completion",
+			Retryable:  true,
+		}
 	}
 
 	if thinkBuf.Len() > 0 {
@@ -345,13 +385,15 @@ func parseOpenAICompatSSE(body interface{ Read([]byte) (int, error) }, defaultMo
 			Text: textBuf.String(),
 		})
 	}
+	hitMaxTokens := res.StopReason == StopMaxTokens
+	hasToolCalls := false
 	if len(calls) > 0 {
 		idxs := make([]int, 0, len(calls))
 		for idx := range calls {
 			idxs = append(idxs, idx)
 		}
 		sort.Ints(idxs)
-		for _, idx := range idxs {
+		for i, idx := range idxs {
 			ac := calls[idx]
 			if ac.name == "" {
 				continue
@@ -361,6 +403,11 @@ func parseOpenAICompatSSE(body interface{ Read([]byte) (int, error) }, defaultMo
 				cid = fmt.Sprintf("ds_call_%d", idx)
 			}
 			argsStr := strings.TrimSpace(ac.args.String())
+			invalidJSON := argsStr != "" && !json.Valid([]byte(argsStr))
+			if invalidJSON || (hitMaxTokens && i == len(idxs)-1) {
+				res.TruncatedToolCalls = append(res.TruncatedToolCalls, ac.name)
+				continue
+			}
 			if argsStr == "" {
 				argsStr = "{}"
 			}
@@ -371,10 +418,22 @@ func parseOpenAICompatSSE(body interface{ Read([]byte) (int, error) }, defaultMo
 				Arguments: json.RawMessage(argsStr),
 			}
 			res.Message.Content = append(res.Message.Content, tc)
+			hasToolCalls = true
 			if cb.OnToolCall != nil {
 				cb.OnToolCall(tc)
 			}
 		}
+	}
+	if hitMaxTokens {
+		res.StopReason = StopMaxTokens
+	} else if len(res.TruncatedToolCalls) > 0 && !hasToolCalls {
+		return nil, &ProviderError{
+			Provider:   provider,
+			StatusCode: 502,
+			Message:    fmt.Sprintf("openai-compat stream returned incomplete tool call (%s)", strings.Join(res.TruncatedToolCalls, ", ")),
+			Retryable:  true,
+		}
+	} else if hasToolCalls {
 		res.StopReason = StopToolUse
 	}
 	return res, nil

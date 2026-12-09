@@ -38,8 +38,8 @@ struct MorphProviderHarnessesSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             MorphSettingsGroup(
-                "Orchestrator",
-                footnote: "When you pick Orchestrator in the model menu, the selected model decomposes and verifies tasks and dispatches worker subagents."
+                L("Orchestrator"),
+                footnote: L("When you pick Orchestrator in the model menu, the selected model decomposes and verifies tasks and dispatches worker subagents.")
             ) {
                 let isAgyOrch = state.orchestratorModel.lowercased().hasPrefix("agy/")
                 MorphSettingsRow(
@@ -97,7 +97,7 @@ struct MorphProviderHarnessesSection: View {
                     ) {
                         MorphMenuItem(
                             "Same as Orchestrator",
-                            subtitle: "Use \(CodeModelMenu.name(of: state.orchestratorModel, in: state.availableCodeModels))",
+                            subtitle: L("Use %@", CodeModelMenu.name(of: state.orchestratorModel, in: state.availableCodeModels)),
                             isSelected: current.isEmpty,
                             id: "worker-inherit"
                         ) {
@@ -138,7 +138,7 @@ struct MorphProviderHarnessesSection: View {
                         ) {
                             MorphMenuItem(
                                 "Same as Orchestrator",
-                                subtitle: "Inherit effort from the thread composer",
+                                subtitle: L("Inherit effort from the thread composer"),
                                 isSelected: selectedWorkerEffort == nil,
                                 id: "worker-effort-inherit"
                             ) {
@@ -149,7 +149,7 @@ struct MorphProviderHarnessesSection: View {
                             ForEach(workerEfforts) { level in
                                 MorphMenuItem(
                                     level.label,
-                                    tag: level == .medium ? MorphMenuTag("Recommended") : nil,
+                                    tag: level == .medium ? MorphMenuTag(L("Recommended")) : nil,
                                     isSelected: selectedWorkerEffort == level,
                                     id: "worker-effort-\(level.rawValue)"
                                 ) {
@@ -170,9 +170,9 @@ struct MorphProviderHarnessesSection: View {
                     let cliInstalled = state.nativeCliAvailable[spec.id]
                     let cliLabel: String = {
                         if let installed = cliInstalled {
-                            return installed ? "\(spec.cliName) CLI installed" : "\(spec.cliName) CLI not found"
+                            return installed ? L("%@ CLI installed", spec.cliName) : L("%@ CLI not found", spec.cliName)
                         }
-                        return "Checking \(spec.cliName) CLI"
+                        return L("Checking %@ CLI", spec.cliName)
                     }()
                     let detail = spec.nativeOnly
                         ? "Worker: official \(spec.cliName) CLI (ACP) · \(cliLabel)"
@@ -180,11 +180,11 @@ struct MorphProviderHarnessesSection: View {
                             ? "Worker: built-in morphcode Go harness · \(cliLabel)"
                             : "Worker: official \(spec.cliName) CLI · \(cliLabel)")
 
-                    MorphSettingsRow("\(spec.title) Worker", detail: detail) {
+                    MorphSettingsRow(L("%@ Worker", spec.title), detail: detail) {
                         MorphServiceIcon(brand: spec.brand)
                     } trailing: {
                         if spec.nativeOnly {
-                            AnymorphBadge("Native CLI")
+                            AnymorphBadge(L("Native CLI"))
                         } else {
                             AnymorphSegmentControl(
                                 items: CodeProviderHarnessMode.allCases,
@@ -218,9 +218,9 @@ struct MorphProviderHarnessesSection: View {
                     let cliInstalled = state.nativeCliAvailable[spec.id]
                     let cliState: String = {
                         if let installed = cliInstalled {
-                            return installed ? "\(spec.cliName) CLI installed" : "\(spec.cliName) CLI not found"
+                            return installed ? L("%@ CLI installed", spec.cliName) : L("%@ CLI not found", spec.cliName)
                         }
-                        return "Checking \(spec.cliName) CLI"
+                        return L("Checking %@ CLI", spec.cliName)
                     }()
                     let statusDetail = spec.nativeOnly
                         ? "Official \(spec.cliName) CLI (ACP) · \(cliState)"
@@ -232,7 +232,7 @@ struct MorphProviderHarnessesSection: View {
                         MorphServiceIcon(brand: spec.brand)
                     } trailing: {
                         if spec.nativeOnly {
-                            AnymorphBadge("Native CLI")
+                            AnymorphBadge(L("Native CLI"))
                         } else {
                             AnymorphSegmentControl(
                                 items: CodeProviderHarnessMode.allCases,
@@ -277,7 +277,7 @@ struct MorphCustomProvidersSection: View {
             "Custom Model Providers",
             footnote: "Add any OpenAI- or Anthropic-compatible endpoint (OpenRouter, Ollama, Groq, xAI, Venice, or self-hosted gateways) to use with morphcode's full toolset."
         ) {
-            Button(showsAddForm ? "Close" : "Add Provider") {
+            Button(showsAddForm ? L("Close") : L("Add Provider")) {
                 withAnimation(AnymorphMotion.base) {
                     showsAddForm.toggle()
                 }
@@ -291,7 +291,7 @@ struct MorphCustomProvidersSection: View {
             if state.customProviders.isEmpty {
                 MorphSettingsRow(
                     "No custom providers configured",
-                    detail: "Add OpenRouter, Ollama, xAI, Groq, or any OpenAI/Anthropic-compatible endpoint."
+                    detail: L("Add OpenRouter, Ollama, xAI, Groq, or any OpenAI/Anthropic-compatible endpoint.")
                 ) {
                     MorphServiceIcon("cpu")
                 } trailing: {
@@ -301,7 +301,7 @@ struct MorphCustomProvidersSection: View {
                 ForEach(state.customProviders) { provider in
                     MorphSettingsRow(
                         provider.name,
-                        detail: "\(provider.id) · \(provider.protocolKind.label) · \(provider.models?.count ?? 0) models · \(provider.baseUrl)"
+                        detail: L("%1$@ · %2$@ · %3$@ models · %4$@", provider.id, provider.protocolKind.label, provider.models?.count ?? 0, provider.baseUrl)
                     ) {
                         if let brand = MorphBrand(provider: provider.id) {
                             MorphServiceIcon(brand: brand)
@@ -310,12 +310,12 @@ struct MorphCustomProvidersSection: View {
                         }
                     } trailing: {
                         HStack(spacing: 6) {
-                            Button("Discover Models") {
+                            Button(L("Discover Models")) {
                                 Task { await state.discoverCustomProviderModels(id: provider.id) }
                             }
                             .anymorphButton(size: .inline, appearance: .secondary)
 
-                            Button("Remove") {
+                            Button(L("Remove")) {
                                 Task { await state.deleteCustomProvider(id: provider.id) }
                             }
                             .anymorphButton(size: .inline, appearance: .ghost)
@@ -346,23 +346,23 @@ struct MorphCustomProvidersSection: View {
 
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Provider ID")
+                    Text(L("Provider ID"))
                         .anymorphText(.caption, color: AnymorphColor.fgSecondary)
-                    TextField("e.g. openrouter, ollama", text: $providerId)
+                    TextField(L("e.g. openrouter, ollama"), text: $providerId)
                         .textFieldStyle(.plain)
                         .anymorphInputSurface()
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Display Name")
+                    Text(L("Display Name"))
                         .anymorphText(.caption, color: AnymorphColor.fgSecondary)
-                    TextField("e.g. OpenRouter", text: $providerName)
+                    TextField(L("e.g. OpenRouter"), text: $providerName)
                         .textFieldStyle(.plain)
                         .anymorphInputSurface()
                 }
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Protocol")
+                Text(L("Protocol"))
                     .anymorphText(.caption, color: AnymorphColor.fgSecondary)
                 AnymorphSegmentControl(
                     items: CustomProviderProtocol.allCases,
@@ -372,7 +372,7 @@ struct MorphCustomProvidersSection: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Base URL")
+                Text(L("Base URL"))
                     .anymorphText(.caption, color: AnymorphColor.fgSecondary)
                 TextField("https://openrouter.ai/api/v1", text: $baseURL)
                     .textFieldStyle(.plain)
@@ -380,7 +380,7 @@ struct MorphCustomProvidersSection: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("API Key (optional for local Ollama)")
+                Text(L("API Key (optional for local Ollama)"))
                     .anymorphText(.caption, color: AnymorphColor.fgSecondary)
                 SecureField("sk-...", text: $apiKey)
                     .textFieldStyle(.plain)
@@ -388,16 +388,16 @@ struct MorphCustomProvidersSection: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Model IDs (comma-separated · leave empty to auto-discover via /models)")
+                Text(L("Model IDs (comma-separated · leave empty to auto-discover via /models)"))
                     .anymorphText(.caption, color: AnymorphColor.fgSecondary)
-                TextField("e.g. anthropic/claude-sonnet-4, google/gemini-2.5-pro", text: $modelsCSV)
+                TextField(L("e.g. anthropic/claude-sonnet-4, google/gemini-2.5-pro"), text: $modelsCSV)
                     .textFieldStyle(.plain)
                     .anymorphInputSurface()
             }
 
             HStack {
                 Spacer()
-                Button(isSaving ? "Saving…" : "Save") {
+                Button(isSaving ? L("Saving…") : L("Save")) {
                     Task { await submitForm() }
                 }
                 .anymorphButton(size: .md, appearance: .solid)

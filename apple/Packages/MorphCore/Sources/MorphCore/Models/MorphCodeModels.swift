@@ -25,8 +25,8 @@ public enum CodeExecutionTarget: String, CaseIterable, Codable, Sendable, Identi
 
     public var label: String {
         switch self {
-        case .local: return "Local Mac"
-        case .cloud: return "Remote"
+        case .local: return L("Local Mac")
+        case .cloud: return L("Remote")
         }
     }
 
@@ -60,8 +60,8 @@ public enum CodeNewThreadMode: String, CaseIterable, Sendable, Identifiable {
 
     public var label: String {
         switch self {
-        case .local: return "Local folder"
-        case .worktree: return "New worktree"
+        case .local: return L("Local folder")
+        case .worktree: return L("New worktree")
         }
     }
 
@@ -101,25 +101,25 @@ public enum CodeAccessMode: String, CaseIterable, Codable, Sendable, Identifiabl
 
     public var label: String {
         switch self {
-        case .defaultPermissions: return "Default permissions"
-        case .fullAccess: return "Full access"
-        case .plan: return "Plan"
+        case .defaultPermissions: return L("Default permissions")
+        case .fullAccess: return L("Full access")
+        case .plan: return L("Plan")
         }
     }
 
     public var shortLabel: String {
         switch self {
-        case .defaultPermissions: return "Default"
-        case .fullAccess: return "Full access"
-        case .plan: return "Plan"
+        case .defaultPermissions: return L("Default")
+        case .fullAccess: return L("Full access")
+        case .plan: return L("Plan")
         }
     }
 
     public var detail: String {
         switch self {
-        case .defaultPermissions: return "Run workspace reads automatically and ask before risky commands"
-        case .fullAccess: return "Run commands and tools without approval prompts"
-        case .plan: return "Read-only analysis and implementation planning"
+        case .defaultPermissions: return L("Run workspace reads automatically and ask before risky commands")
+        case .fullAccess: return L("Run commands and tools without approval prompts")
+        case .plan: return L("Read-only analysis and implementation planning")
         }
     }
 
@@ -147,21 +147,21 @@ public enum CodeReasoningEffort: String, CaseIterable, Codable, Sendable, Identi
 
     public var label: String {
         switch self {
-        case .low: return "Low"
-        case .medium: return "Medium"
-        case .high: return "High"
-        case .xhigh: return "Extra high"
-        case .max: return "Max"
+        case .low: return L("Low")
+        case .medium: return L("Medium")
+        case .high: return L("High")
+        case .xhigh: return L("Extra high")
+        case .max: return L("Max")
         }
     }
 
     public var shortLabel: String {
         switch self {
-        case .low: return "Low"
-        case .medium: return "Med"
-        case .high: return "High"
-        case .xhigh: return "XHigh"
-        case .max: return "Max"
+        case .low: return L("Low")
+        case .medium: return L("Med")
+        case .high: return L("High")
+        case .xhigh: return L("XHigh")
+        case .max: return L("Max")
         }
     }
 
@@ -217,16 +217,18 @@ public struct CodeModelOption: Identifiable, Codable, Sendable, Hashable {
     /// Claude and Codex support every effort level; DeepSeek supports low, high, and max.
     private static let allEfforts = CodeReasoningEffort.allCases.map(\.rawValue)
 
-    public static let catalog: [CodeModelOption] = [
-        CodeModelOption(id: "auto", name: "Auto", provider: "auto", detail: "Automatic routing across configured engines", efforts: allEfforts),
-        CodeModelOption(id: "orchestrator", name: "Orchestrator", provider: "orchestrator", detail: "Decomposes tasks and delegates to parallel workers", efforts: allEfforts),
-        CodeModelOption(id: "claude/claude-opus-5-5", name: "Claude Opus 5.5", provider: "claude", detail: "Complex debugging and deep reasoning", efforts: allEfforts),
-        CodeModelOption(id: "claude/claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "claude", detail: "Fast everyday coding and reviews", efforts: allEfforts),
-        CodeModelOption(id: "claude/claude-fable-5-2", name: "Claude Fable 5.2", provider: "claude", detail: "Architecture and long autonomous runs", efforts: allEfforts),
-        CodeModelOption(id: "codex/gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "codex", detail: "Deep research and multi-step coding", efforts: allEfforts),
-        CodeModelOption(id: "codex/gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "codex", detail: "Balanced coding and fast edits", efforts: allEfforts),
-        CodeModelOption(id: "deepseek/deepseek-v4.1-flash-eco", name: "DeepSeek 4.1 Flash Eco", provider: "deepseek", detail: "Lightweight edits via low-cost API", efforts: ["low", "high", "max"]),
-    ]
+    public static var catalog: [CodeModelOption] {
+        [
+            CodeModelOption(id: "auto", name: L("Auto"), provider: "auto", detail: L("Automatic routing across configured engines"), efforts: allEfforts),
+            CodeModelOption(id: "orchestrator", name: L("Orchestrator"), provider: "orchestrator", detail: L("Decomposes tasks and delegates to parallel workers"), efforts: allEfforts),
+            CodeModelOption(id: "claude/claude-opus-5-5", name: "Claude Opus 5.5", provider: "claude", detail: L("Complex debugging and deep reasoning"), efforts: allEfforts),
+            CodeModelOption(id: "claude/claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "claude", detail: L("Fast everyday coding and reviews"), efforts: allEfforts),
+            CodeModelOption(id: "claude/claude-fable-5-2", name: "Claude Fable 5.2", provider: "claude", detail: L("Architecture and long autonomous runs"), efforts: allEfforts),
+            CodeModelOption(id: "codex/gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "codex", detail: L("Deep research and multi-step coding"), efforts: allEfforts),
+            CodeModelOption(id: "codex/gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "codex", detail: L("Balanced coding and fast edits"), efforts: allEfforts),
+            CodeModelOption(id: "deepseek/deepseek-v4.1-flash-eco", name: "DeepSeek 4.1 Flash Eco", provider: "deepseek", detail: L("Lightweight edits via low-cost API"), efforts: ["low", "high", "max"]),
+        ]
+    }
 
     public static func displayName(for id: String, dynamic: [CodeModelOption] = []) -> String {
         if let found = dynamic.first(where: { $0.id == id }) { return found.name }
@@ -947,20 +949,20 @@ public enum CodeTitleStyle: String, Codable, CaseIterable, Identifiable, Sendabl
 
     public var label: String {
         switch self {
-        case .summary: return "Summary"
-        case .bracket: return "[Tag] Summary"
-        case .custom: return "Custom"
-        case .request: return "First Message"
+        case .summary: return L("Summary")
+        case .bracket: return L("[Tag] Summary")
+        case .custom: return L("Custom")
+        case .request: return L("First Message")
         }
     }
 
     /// What a title in this style looks like, for the settings row.
     public var example: String {
         switch self {
-        case .summary: return "e.g. Fix OAuth callback race condition"
-        case .bracket: return "e.g. [Billing] Add webhook retries"
-        case .custom: return "Follows your custom format pattern"
-        case .request: return "Uses the opening words of the first prompt"
+        case .summary: return L("e.g. Fix OAuth callback race condition")
+        case .bracket: return L("e.g. [Billing] Add webhook retries")
+        case .custom: return L("Follows your custom format pattern")
+        case .request: return L("Uses the opening words of the first prompt")
         }
     }
 }
@@ -975,8 +977,8 @@ public enum CodeFollowUpMode: String, Codable, CaseIterable, Identifiable, Senda
 
     public var label: String {
         switch self {
-        case .steer: return "Steer"
-        case .queue: return "Queue"
+        case .steer: return L("Steer")
+        case .queue: return L("Queue")
         }
     }
 
@@ -1277,8 +1279,11 @@ public struct CodeMessage: Codable, Sendable, Identifiable, Equatable {
         guard role == "system" else { return false }
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.hasPrefix("[대화 요약]")
+            || trimmed.hasPrefix("[Conversation Summary]")
             || trimmed == "대화 컨텍스트를 압축했습니다."
+            || trimmed == "Conversation context has been compacted."
             || trimmed == "컨텍스트 압축됨"
+            || trimmed == "Context compacted"
     }
 
     public init(
@@ -1566,8 +1571,8 @@ public enum CodeAccountPoolScope: String, CaseIterable, Identifiable, Hashable, 
 
     public var label: String {
         switch self {
-        case .cloud: return "클라우드 공용"
-        case .local: return "이 Mac 로컬"
+        case .cloud: return L("Shared Cloud")
+        case .local: return L("This Mac (Local)")
         }
     }
 }
@@ -2226,7 +2231,7 @@ public enum CodeProviderHarnessMode: String, Codable, CaseIterable, Identifiable
     public var label: String {
         switch self {
         case .morphcode: return "morphcode"
-        case .native: return "Native CLI"
+        case .native: return L("Native CLI")
         }
     }
 }

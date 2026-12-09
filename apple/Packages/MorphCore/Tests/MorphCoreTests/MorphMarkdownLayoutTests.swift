@@ -52,6 +52,10 @@ final class MorphMarkdownLayoutTests: XCTestCase {
             "\\~250ms"
         )
         XCTAssertEqual(
+            MorphMarkdownLayout.escapeSingleTildeStrikethrough("2~5~"),
+            "2\\~5\\~"
+        )
+        XCTAssertEqual(
             MorphMarkdownLayout.escapeSingleTildeStrikethrough("약 ~70~80ms (기존 ~~250ms~~)"),
             "약 \\~70\\~80ms (기존 ~~250ms~~)"
         )
@@ -64,6 +68,215 @@ final class MorphMarkdownLayoutTests: XCTestCase {
             MorphMarkdownLayout.escapeSingleTildeStrikethrough("``~a`~b~`` vs ~1~2"),
             "``~a`~b~`` vs \\~1\\~2"
         )
+        // An unmatched backtick must not swallow subsequent tildes.
+        XCTAssertEqual(
+            MorphMarkdownLayout.escapeSingleTildeStrikethrough("don`t range 2~5~"),
+            "don`t range 2\\~5\\~"
+        )
+        // Double tilde directly between digits (range typo) must not trigger strikethrough.
+        XCTAssertEqual(
+            MorphMarkdownLayout.escapeSingleTildeStrikethrough("1~~2 및 3~~4"),
+            "1\\~\\~2 및 3\\~\\~4"
+        )
+    }
+
+    func testParsedInlineMarkdownNeverStrikesNumericRanges() throws {
+        let cases = [
+            "2~5~",
+            "온사이트 10~50 / 오프사이트 300~1,000",
+            "약 ~70~80ms 소요",
+            "don`t range 2~5~",
+            "1~~2 및 3~~4",
+        ]
+        for sample in cases {
+            let parsed = try XCTUnwrap(MorphMarkdownLayout.parseInlineAttributedString(sample))
+            XCTAssertEqual(String(parsed.characters), sample)
+            for run in parsed.runs {
+                XCTAssertFalse(
+                    run.inlinePresentationIntent?.contains(.strikethrough) == true,
+                    "Unexpected strikethrough in: \(sample)"
+                )
+            }
+        }
+
+        // Explicit ~~strikethrough~~ still works.
+        let explicit = try XCTUnwrap(MorphMarkdownLayout.parseInlineAttributedString("기존 ~~삭제됨~~ 유지"))
+        XCTAssertEqual(String(explicit.characters), "기존 삭제됨 유지")
+        let struckRuns = explicit.runs.filter { $0.inlinePresentationIntent?.contains(.strikethrough) == true }
+        XCTAssertEqual(struckRuns.count, 1)
+        XCTAssertEqual(String(explicit[struckRuns[0].range].characters), "삭제됨")
+    }
+
+    func testParsedInlineMarkdownRendersBoldAroundKoreanAndPunctuation() throws {
+        let sentence = "11/25 중간 sync-up 미팅 결과와 **Linear 기록(GTM-203, GTM-207)**을 정리했습니다."
+        let parsed = try XCTUnwrap(MorphMarkdownLayout.parseInlineAttributedString(sentence))
+        XCTAssertEqual(
+            String(parsed.characters),
+            "11/25 중간 sync-up 미팅 결과와 Linear 기록(GTM-203, GTM-207)을 정리했습니다."
+        )
+        let boldRuns = parsed.runs.filter { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
+        XCTAssertEqual(boldRuns.count, 1)
+        XCTAssertEqual(String(parsed[boldRuns[0].range].characters), "Linear 기록(GTM-203, GTM-207)")
+
+        // Opening punctuation after Hangul and closing punctuation before Hangul.
+        let bothSides = try XCTUnwrap(MorphMarkdownLayout.parseInlineAttributedString("우리**(핵심 전략)**은 **100%**의 성과입니다."))
+        XCTAssertEqual(String(bothSides.characters), "우리(핵심 전략)은 100%의 성과입니다.")
+        let bothBold = bothSides.runs
+            .filter { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
+            .map { String(bothSides[$0.range].characters) }
+        XCTAssertEqual(bothBold, ["(핵심 전략)", "100%"])
+
+        // Inline code inside bold followed by Korean particle.
+        let codeInsideBold = try XCTUnwrap(MorphMarkdownLayout.parseInlineAttributedString("상태 **`In Review`**로 변경"))
+        XCTAssertEqual(String(codeInsideBold.characters), "상태 In Review로 변경")
+        let codeBoldRuns = codeInsideBold.runs.filter {
+            $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+                && $0.inlinePresentationIntent?.contains(.code) == true
+        }
+        XCTAssertEqual(codeBoldRuns.count, 1)
+        XCTAssertEqual(String(codeInsideBold[codeBoldRuns[0].range].characters), "In Review")
+
+        // Bold wrapping multiple inline code spans and parenthesized text followed by Korean particle.
+        let multiCodeBold = try XCTUnwrap(
+            MorphMarkdownLayout.parseInlineAttributedString(
+                "**`gemini-4-hydrogen` (`thinking: medium`)**으로 변경해 프로덕션 반영 및 라이브 검증까지 완료했습니다."
+            )
+        )
+        XCTAssertEqual(
+            String(multiCodeBold.characters),
+            "gemini-4-hydrogen (thinking: medium)으로 변경해 프로덕션 반영 및 라이브 검증까지 완료했습니다."
+        )
+        let multiCodeBoldText = multiCodeBold.runs
+            .filter { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
+            .map { String(multiCodeBold[$0.range].characters) }
+            .joined()
+        XCTAssertEqual(multiCodeBoldText, "gemini-4-hydrogen (thinking: medium)")
+
+        // Symbols/emoji immediately before opening `**(` (CommonMark 0.30 treats Sm/So as non-punctuation).
+        let symbolPrefix = try XCTUnwrap(MorphMarkdownLayout.parseInlineAttributedString("✅**(중요)** 및 →**(핵심)** 확인"))
+        XCTAssertEqual(String(symbolPrefix.characters), "✅(중요) 및 →(핵심) 확인")
+        let symbolBold = symbolPrefix.runs
+            .filter { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
+            .map { String(symbolPrefix[$0.range].characters) }
+        XCTAssertEqual(symbolBold, ["(중요)", "(핵심)"])
+
+        // Strikethrough and underscore bold around punctuation + Korean particles, without breaking snake_case.
+        let strikeAndUnderscore = try XCTUnwrap(
+            MorphMarkdownLayout.parseInlineAttributedString("~~취소(괄호)~~을, ~~`old_fn`~~을, __굵게(괄호)__을, foo__bar__baz 유지")
+        )
+        XCTAssertEqual(String(strikeAndUnderscore.characters), "취소(괄호)을, old_fn을, 굵게(괄호)을, foo__bar__baz 유지")
+        let struckTexts = strikeAndUnderscore.runs
+            .filter { $0.inlinePresentationIntent?.contains(.strikethrough) == true }
+            .map { String(strikeAndUnderscore[$0.range].characters) }
+        XCTAssertEqual(struckTexts, ["취소(괄호)", "old_fn"])
+        let underscoreBoldTexts = strikeAndUnderscore.runs
+            .filter { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
+            .map { String(strikeAndUnderscore[$0.range].characters) }
+        XCTAssertEqual(underscoreBoldTexts, ["굵게(괄호)"])
+
+        // Bare URLs containing tildes must keep clean URLs without escaped backslashes.
+        let urlWithTilde = try XCTUnwrap(MorphMarkdownLayout.parseInlineAttributedString("참고: https://example.com/~user/a~b 확인"))
+        XCTAssertEqual(String(urlWithTilde.characters), "참고: https://example.com/~user/a~b 확인")
+        XCTAssertEqual(urlWithTilde.runs.compactMap(\.link).first?.absoluteString, "https://example.com/~user/a~b")
+    }
+
+    func testHeadingParsingSupportsAllSixLevels() {
+        XCTAssertEqual(MorphMarkdownLayout.parseHeading("# 제목")?.level, 1)
+        XCTAssertEqual(MorphMarkdownLayout.parseHeading("## 2. Linear 기록 현황")?.level, 2)
+        XCTAssertEqual(MorphMarkdownLayout.parseHeading("### 소제목")?.level, 3)
+        let h4 = MorphMarkdownLayout.parseHeading("#### ① GTM-203 — 11/25 sync-up 답변")
+        XCTAssertEqual(h4?.level, 4)
+        XCTAssertEqual(h4?.text, "① GTM-203 — 11/25 sync-up 답변")
+        XCTAssertEqual(MorphMarkdownLayout.parseHeading("##### 5단계")?.level, 5)
+        XCTAssertEqual(MorphMarkdownLayout.parseHeading("###### 6단계")?.level, 6)
+        XCTAssertEqual(MorphMarkdownLayout.parseHeading("####\u{00A0}NBSP 제목")?.text, "NBSP 제목")
+        XCTAssertEqual(MorphMarkdownLayout.parseHeading("**#### 볼드 감싼 제목**")?.level, 4)
+        XCTAssertEqual(MorphMarkdownLayout.parseHeading("**#### 볼드 감싼 제목**")?.text, "볼드 감싼 제목")
+        XCTAssertEqual(MorphMarkdownLayout.parseHeading("####공백없는제목")?.level, 4)
+        XCTAssertEqual(MorphMarkdownLayout.parseHeading("####공백없는제목")?.text, "공백없는제목")
+        XCTAssertNil(MorphMarkdownLayout.parseHeading("####### 너무 많음"))
+        XCTAssertNil(MorphMarkdownLayout.parseHeading("#해시태그"))
+    }
+
+    func testLooseBoldNestedEmphasisAndMultilineEmphasisRenderWithoutLiteralAsterisks() throws {
+        // Accidental spaces inside `** ... **` outside code spans should render as bold.
+        let loose = try XCTUnwrap(MorphMarkdownLayout.parseInlineAttributedString("** 주의 ** 사항과 `** raw **` 보존"))
+        XCTAssertEqual(String(loose.characters), "주의 사항과 ** raw ** 보존")
+        let looseBold = loose.runs
+            .filter { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
+            .map { String(loose[$0.range].characters) }
+        XCTAssertEqual(looseBold, ["주의"])
+
+        // Two normal bold spans separated by plain text must NEVER be misread as a loose `** ... **` span.
+        let adjacentBold = try XCTUnwrap(
+            MorphMarkdownLayout.parseInlineAttributedString(
+                "**텍스트:** 설명과 **다른(것)**을 확인하고 **`A`** 및 **`B`**를 비교"
+            )
+        )
+        XCTAssertEqual(String(adjacentBold.characters), "텍스트: 설명과 다른(것)을 확인하고 A 및 B를 비교")
+        let adjacentBoldRuns = adjacentBold.runs
+            .filter { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
+            .map { String(adjacentBold[$0.range].characters) }
+        XCTAssertEqual(adjacentBoldRuns, ["텍스트:", "다른(것)", "A", "B"])
+
+        // Unmatched leading `** ` must not steal the opener of a subsequent `**normal**` span.
+        let unmatchedLoose = try XCTUnwrap(MorphMarkdownLayout.parseInlineAttributedString("** 미완성 **정상** 끝"))
+        XCTAssertEqual(String(unmatchedLoose.characters), "** 미완성 정상 끝")
+        let unmatchedBoldRuns = unmatchedLoose.runs
+            .filter { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
+            .map { String(unmatchedLoose[$0.range].characters) }
+        XCTAssertEqual(unmatchedBoldRuns, ["정상"])
+
+        // Nested `**... *...***` followed by Korean particle.
+        let nested = try XCTUnwrap(MorphMarkdownLayout.parseInlineAttributedString("**핵심 *항목(1)***을 확인"))
+        XCTAssertEqual(String(nested.characters), "핵심 항목(1)을 확인")
+        XCTAssertFalse(String(nested.characters).contains("*"))
+
+        // Bold spanning a single newline (preserveLineBreaks mode).
+        let multiline = try XCTUnwrap(MorphMarkdownLayout.parseInlineAttributedString("**첫 줄\n둘째 줄(설명)**을 참고"))
+        XCTAssertEqual(String(multiline.characters), "첫 줄\n둘째 줄(설명)을 참고")
+        XCTAssertFalse(String(multiline.characters).contains("*"))
+    }
+
+    func testListAndTableMarkersHandleTabsEscapedPipesAndSeparatorValidation() {
+        XCTAssertEqual(MorphMarkdownLayout.parseBulletMarker("*\t탭 불릿"), "탭 불릿")
+        XCTAssertEqual(MorphMarkdownLayout.parseBulletMarker("-\u{00A0}NBSP 불릿"), "NBSP 불릿")
+        XCTAssertEqual(MorphMarkdownLayout.parseNumberedMarker("1.\t탭 번호")?.rest, "탭 번호")
+        XCTAssertEqual(MorphMarkdownLayout.parseTaskMarker("*\t[x] 완료")?.checked, true)
+        XCTAssertEqual(MorphMarkdownLayout.parseTaskMarker("*\t[x] 완료")?.rest, "완료")
+
+        XCTAssertTrue(MorphMarkdownLayout.isTableSeparatorRow("| --- | :---: | ---: |"))
+        XCTAssertFalse(MorphMarkdownLayout.isTableSeparatorRow("| 일반 | 데이터 | 행 |"))
+        XCTAssertEqual(MorphMarkdownLayout.splitTableRow("| A \\| B | C |"), ["A | B", "C"])
+    }
+
+    func testListDepthTrackingHandlesTwoAndFourSpaceIndentation() {
+        var stack: [Int] = []
+        XCTAssertEqual(MorphMarkdownLayout.resolveListDepth(columns: 0, indentStack: &stack), 0)
+        XCTAssertEqual(MorphMarkdownLayout.resolveListDepth(columns: 2, indentStack: &stack), 1)
+        XCTAssertEqual(MorphMarkdownLayout.resolveListDepth(columns: 4, indentStack: &stack), 2)
+        XCTAssertEqual(MorphMarkdownLayout.resolveListDepth(columns: 2, indentStack: &stack), 1)
+        XCTAssertEqual(MorphMarkdownLayout.resolveListDepth(columns: 0, indentStack: &stack), 0)
+
+        // 4-space nested lists should map to depth 1, not depth 2.
+        stack = []
+        XCTAssertEqual(MorphMarkdownLayout.resolveListDepth(columns: 0, indentStack: &stack), 0)
+        XCTAssertEqual(MorphMarkdownLayout.resolveListDepth(columns: 4, indentStack: &stack), 1)
+        XCTAssertEqual(MorphMarkdownLayout.resolveListDepth(columns: 8, indentStack: &stack), 2)
+        XCTAssertEqual(MorphMarkdownLayout.resolveListDepth(columns: 0, indentStack: &stack), 0)
+    }
+
+    func testNestedListSpacingTightensChildrenAndSeparatesReturnToParent() {
+        let enterChild = MorphMarkdownLayout.topSpacing(previous: .bullet(depth: 0), current: .numbered(depth: 1))
+        let siblingChild = MorphMarkdownLayout.topSpacing(previous: .numbered(depth: 1), current: .numbered(depth: 1))
+        let exitToParent = MorphMarkdownLayout.topSpacing(previous: .numbered(depth: 1), current: .bullet(depth: 0))
+        let topSibling = MorphMarkdownLayout.topSpacing(previous: .bullet(depth: 0), current: .bullet(depth: 0))
+        let headingToSubheading = MorphMarkdownLayout.topSpacing(previous: .heading(2), current: .heading(4))
+
+        XCTAssertLessThan(enterChild, topSibling)
+        XCTAssertEqual(enterChild, siblingChild)
+        XCTAssertGreaterThan(exitToParent, topSibling)
+        XCTAssertLessThan(headingToSubheading, MorphMarkdownLayout.topSpacing(previous: .paragraph(isStandaloneEmphasis: false), current: .heading(4)))
     }
 
     func testPictureTableStacksRowsWhenItsColumnsGetTooNarrowForPictures() {

@@ -57,8 +57,8 @@ public struct SettingsView: View {
             .morphRound(diameter: 30)
             .keyboardShortcut(editingProviderKey != nil ? nil : .cancelAction)
             .padding(12)
-            .help("Close")
-            .accessibilityLabel("Close Settings")
+            .help(L("Close"))
+            .accessibilityLabel(L("Close Settings"))
         }
         .focusEffectDisabled()
         .onKeyPress(.escape) {
@@ -104,8 +104,8 @@ public struct SettingsView: View {
 
     private var generalSection: some View {
         VStack(alignment: .leading, spacing: 24) {
-            MorphSettingsGroup("Appearance") {
-                MorphSettingsRow("Theme", detail: "Match macOS or lock light/dark appearance") {
+            MorphSettingsGroup(L("Appearance")) {
+                MorphSettingsRow(L("Theme"), detail: L("Match macOS or lock light/dark appearance")) {
                     EmptyView()
                 } trailing: {
                     AnymorphSegmentControl(
@@ -114,10 +114,20 @@ public struct SettingsView: View {
                         label: { $0.label }
                     )
                 }
+
+                MorphSettingsRow(L("Language"), detail: L("Follow macOS system language or choose Korean / English")) {
+                    EmptyView()
+                } trailing: {
+                    AnymorphSegmentControl(
+                        items: MorphAppLanguage.allCases,
+                        selection: $state.appLanguage,
+                        label: { $0.pickerLabel }
+                    )
+                }
             }
 
             MorphSettingsGroup("Morph Code") {
-                MorphSettingsRow("Follow-up Messages", detail: "Steer the active run immediately or queue behind it") {
+                MorphSettingsRow(L("Follow-up Messages"), detail: L("Steer the active run immediately or queue behind it")) {
                     EmptyView()
                 } trailing: {
                     AnymorphSegmentControl(
@@ -127,7 +137,7 @@ public struct SettingsView: View {
                     )
                 }
 
-                MorphSettingsRow("New Thread Title", detail: state.codeTitleStyle.example) {
+                MorphSettingsRow(L("New Thread Title"), detail: state.codeTitleStyle.example) {
                     EmptyView()
                 } trailing: {
                     AnymorphSegmentControl(
@@ -138,7 +148,7 @@ public struct SettingsView: View {
                 }
 
                 if state.codeTitleStyle == .custom {
-                    MorphSettingsRow("Title Format", detail: "Keep brackets and separators as-is; the remaining slot fills from your prompt") {
+                    MorphSettingsRow(L("Title Format"), detail: L("Keep brackets and separators as-is; the remaining slot fills from your prompt")) {
                         EmptyView()
                     } trailing: {
                         AnymorphTextField(
@@ -156,14 +166,14 @@ public struct SettingsView: View {
             ) {
                 let version = state.localBridgeHealth?.version ?? state.localCodeDaemonVersion
                 MorphSettingsRow(
-                    state.localBridgeOnline ? "Connected" : "Offline",
+                    state.localBridgeOnline ? L("Connected") : L("Offline"),
                     detail: version.map { "http://\(MacBridgeAgent.activeListenAddress) · v\($0)" } ?? "http://\(MacBridgeAgent.activeListenAddress)"
                 ) {
                     MorphServiceIcon(state.localBridgeOnline ? "bolt.horizontal.circle" : "bolt.slash")
                 } trailing: {
                     HStack(spacing: 8) {
-                        AnymorphBadge(state.localBridgeOnline ? "Online" : "Offline")
-                        Button("Restart Daemon") {
+                        AnymorphBadge(state.localBridgeOnline ? L("Online") : L("Offline"))
+                        Button(L("Restart Daemon")) {
                             Task { await state.restartLocalDaemon() }
                         }
                         .anymorphButton(size: .md, appearance: .secondary)
@@ -171,9 +181,9 @@ public struct SettingsView: View {
                 }
             }
 
-            MorphSettingsGroup("About") {
+            MorphSettingsGroup(L("About")) {
                 let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "4.0.0"
-                MorphSettingsRow("Morph Code", detail: "Local-first macOS coding client · Version \(appVersion)") {
+                MorphSettingsRow("Morph Code", detail: L("Local-first macOS coding client · Version %@", appVersion)) {
                     MorphAssistantMark(width: 22)
                 } trailing: {
                     AnymorphBadge("v\(appVersion)")
@@ -187,14 +197,14 @@ public struct SettingsView: View {
     private var notificationsSection: some View {
         VStack(alignment: .leading, spacing: 24) {
             MorphSettingsGroup(
-                "Code Notifications",
-                footnote: "Only notifies when you are viewing another thread or Morph Code is in the background. Clicking a notification jumps directly to that thread."
+                L("Code Notifications"),
+                footnote: L("Only notifies when you are viewing another thread or Morph Code is in the background. Clicking a notification jumps directly to that thread.")
             ) {
-                MorphSettingsRow("Code Notifications", detail: "Alerts for completed turns, failures, approvals, and questions") {
+                MorphSettingsRow(L("Code Notifications"), detail: L("Alerts for completed turns, failures, approvals, and questions")) {
                     EmptyView()
                 } trailing: {
                     Toggle(
-                        "Code Notifications",
+                        L("Code Notifications"),
                         isOn: Binding(
                             get: { state.codeNotificationsEnabled },
                             set: { enabled in
@@ -209,37 +219,37 @@ public struct SettingsView: View {
                     .labelsHidden()
                 }
 
-                MorphSettingsRow("Turn Completed", detail: "Notify when an agent finishes responding") {
+                MorphSettingsRow(L("Turn Completed"), detail: L("Notify when an agent finishes responding")) {
                     EmptyView()
                 } trailing: {
-                    Toggle("Turn Completed", isOn: $state.codeNotifyTurnDone)
+                    Toggle(L("Turn Completed"), isOn: $state.codeNotifyTurnDone)
                         .toggleStyle(AnymorphSwitchStyle())
                         .labelsHidden()
                         .disabled(!state.codeNotificationsEnabled)
                 }
 
-                MorphSettingsRow("Turn Failed", detail: "Notify if a run exits with an error") {
+                MorphSettingsRow(L("Turn Failed"), detail: L("Notify if a run exits with an error")) {
                     EmptyView()
                 } trailing: {
-                    Toggle("Turn Failed", isOn: $state.codeNotifyTurnFailed)
+                    Toggle(L("Turn Failed"), isOn: $state.codeNotifyTurnFailed)
                         .toggleStyle(AnymorphSwitchStyle())
                         .labelsHidden()
                         .disabled(!state.codeNotificationsEnabled)
                 }
 
-                MorphSettingsRow("Approvals & Questions", detail: "Notify when a tool run or question needs your input") {
+                MorphSettingsRow(L("Approvals & Questions"), detail: L("Notify when a tool run or question needs your input")) {
                     EmptyView()
                 } trailing: {
-                    Toggle("Approvals & Questions", isOn: $state.codeNotifyAttention)
+                    Toggle(L("Approvals & Questions"), isOn: $state.codeNotifyAttention)
                         .toggleStyle(AnymorphSwitchStyle())
                         .labelsHidden()
                         .disabled(!state.codeNotificationsEnabled)
                 }
 
-                MorphSettingsRow("Notification Sound", detail: "Play the default alert sound") {
+                MorphSettingsRow(L("Notification Sound"), detail: L("Play the default alert sound")) {
                     EmptyView()
                 } trailing: {
-                    Toggle("Notification Sound", isOn: $state.codeNotificationSoundEnabled)
+                    Toggle(L("Notification Sound"), isOn: $state.codeNotificationSoundEnabled)
                         .toggleStyle(AnymorphSwitchStyle())
                         .labelsHidden()
                         .disabled(!state.codeNotificationsEnabled)
@@ -254,7 +264,7 @@ public struct SettingsView: View {
         VStack(alignment: .leading, spacing: 24) {
             MorphSettingsGroup(
                 "Built-In Providers & Local CLIs",
-                footnote: "Morph Code automatically uses your locally installed Antigravity (agy), Claude Code, or Codex CLI authentication. You can also configure API keys stored locally in ~/.morph-code/providers.json (0600) or via standard environment variables."
+                footnote: L("Morph Code automatically uses your locally installed Antigravity (agy), Claude Code, or Codex CLI authentication. You can also configure API keys stored locally in ~/.morph-code/providers.json (0600) or via standard environment variables.")
             ) {
                 Button {
                     Task {
@@ -266,7 +276,7 @@ public struct SettingsView: View {
                     Image(systemName: "arrow.clockwise")
                 }
                 .morphRound(diameter: 26)
-                .help("Refresh provider status")
+                .help(L("Refresh provider status"))
             } content: {
                 ForEach(LocalProviderChoice.allCases) { choice in
                     builtinProviderRow(choice)
@@ -291,10 +301,10 @@ public struct SettingsView: View {
         let detail: String = {
             var parts: [String] = []
             if choice.supportsLocalCLI {
-                parts.append(hasCLI ? "Local \(choice.cliBinaryName) CLI detected" : "\(choice.cliBinaryName) CLI not found")
+                parts.append(hasCLI ? L("Local %@ CLI detected", choice.cliBinaryName) : L("%@ CLI not found", choice.cliBinaryName))
             }
             if choice.supportsAPIKey {
-                parts.append(hasKey ? "API key configured" : "Env: \(choice.envKeyName)")
+                parts.append(hasKey ? L("API key configured") : L("Env: %@", choice.envKeyName))
             } else {
                 parts.append("Official \(choice.cliBinaryName) CLI (ACP)")
             }
@@ -306,10 +316,10 @@ public struct SettingsView: View {
         } trailing: {
             HStack(spacing: 8) {
                 if hasCLI || hasKey {
-                    AnymorphBadge(hasKey ? "API Key" : "Local CLI")
+                    AnymorphBadge(hasKey ? L("API Key") : L("Local CLI"))
                 }
                 if choice.supportsAPIKey {
-                    Button(hasKey ? "Update Key" : "Set API Key") {
+                    Button(hasKey ? L("Update Key") : L("Set API Key")) {
                         editingProviderKey = choice
                     }
                     .anymorphButton(size: .inline, appearance: .secondary)
@@ -320,10 +330,10 @@ public struct SettingsView: View {
                             Image(systemName: "trash")
                         }
                         .morphRound(diameter: 24)
-                        .help("Clear saved API key")
+                        .help(L("Clear saved API key"))
                     }
                 } else if !hasCLI {
-                    AnymorphBadge("Not Installed")
+                    AnymorphBadge(L("Not Installed"))
                 }
             }
         }
@@ -438,7 +448,7 @@ private struct ConfigureProviderKeySheet: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 8) {
                 MorphBrandMark(provider.brand, size: 17)
-                Text("Configure \(provider.title)")
+                Text(L("Configure %@", provider.title))
                     .anymorphText(.subhead, weight: .strong, color: AnymorphColor.fgPrimary)
                 Spacer()
                 Button {
@@ -450,7 +460,7 @@ private struct ConfigureProviderKeySheet: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("API Key (\(provider.envKeyName))")
+                Text(L("API Key (%@)", provider.envKeyName))
                     .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                 SecureField("sk-...", text: $apiKey)
                     .textFieldStyle(.plain)
@@ -466,12 +476,12 @@ private struct ConfigureProviderKeySheet: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Base URL (optional)")
+                Text(L("Base URL (optional)"))
                     .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
-                AnymorphTextField("Default official endpoint", text: $baseURL)
+                AnymorphTextField(L("Default official endpoint"), text: $baseURL)
             }
 
-            Text("Stored locally in ~/.morph-code/providers.json with 0600 permissions. Leave empty to use your local CLI login or environment variable.")
+            Text(L("Stored locally in ~/.morph-code/providers.json with 0600 permissions. Leave empty to use your local CLI login or environment variable."))
                 .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -483,9 +493,9 @@ private struct ConfigureProviderKeySheet: View {
 
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }
+                Button(L("Cancel")) { dismiss() }
                     .anymorphButton(size: .md, appearance: .secondary)
-                Button(isBusy ? "Saving…" : "Save") {
+                Button(isBusy ? L("Saving…") : L("Save")) {
                     Task { await save() }
                 }
                 .anymorphButton(size: .md, appearance: .solid)
@@ -620,7 +630,7 @@ private struct CodeHarnessSettingsSection: View {
     }
 
     private var projectGroup: some View {
-        MorphSettingsGroup("Target Project", footnote: "Project AGENTS.md, skills, and scripts apply to the selected repository.") {
+        MorphSettingsGroup(L("Target Project"), footnote: L("Project AGENTS.md, skills, and scripts apply to the selected repository.")) {
             MorphSettingsRow(
                 selectedProject?.name ?? "Global Only",
                 detail: selectedProject?.workspacePath ?? "Select a project to also edit repository-scoped settings"
@@ -654,15 +664,15 @@ private struct CodeHarnessSettingsSection: View {
             "MCP Servers",
             footnote: "Configured MCP servers are synced to morphcode, Claude Code, and Codex. Secret header and env values are hidden after saving."
         ) {
-            Button(showsMCPForm ? "Close" : "Add MCP Server") {
+            Button(showsMCPForm ? L("Close") : L("Add MCP Server")) {
                 withAnimation(AnymorphMotion.base) { showsMCPForm.toggle() }
             }
             .anymorphButton(size: .inline, appearance: .ghost)
         } content: {
             if state.isLoadingCodeHarnessConfig && state.codeHarnessConfig == nil {
-                MorphSettingsRow("Loading…", detail: "Reading harness configuration")
+                MorphSettingsRow(L("Loading…"), detail: L("Reading harness configuration"))
             } else if servers.isEmpty && !showsMCPForm {
-                MorphSettingsRow("No MCP servers configured", detail: "Add stdio or HTTP MCP servers to expose extra tools to your agents")
+                MorphSettingsRow(L("No MCP servers configured"), detail: L("Add stdio or HTTP MCP servers to expose extra tools to your agents"))
             }
             ForEach(servers) { server in
                 mcpRow(server)
@@ -714,8 +724,8 @@ private struct CodeHarnessSettingsSection: View {
                         Image(systemName: "trash")
                     }
                     .morphRound(diameter: 26)
-                    .help("Remove")
-                    .accessibilityLabel("Remove \(server.name)")
+                    .help(L("Remove"))
+                    .accessibilityLabel(L("Remove %@", server.name))
                 }
             }
         }
@@ -723,25 +733,25 @@ private struct CodeHarnessSettingsSection: View {
 
     private var mcpForm: some View {
         VStack(alignment: .leading, spacing: 10) {
-            AnymorphTextField("Name (e.g. github, postgres)", text: $mcpName)
+            AnymorphTextField(L("Name (e.g. github, postgres)"), text: $mcpName)
             AnymorphSegmentControl(items: HarnessMCPTransport.allCases, selection: $mcpTransport, label: { $0.label })
             if mcpTransport == .stdio {
-                AnymorphTextField("Command (e.g. npx)", text: $mcpCommand)
-                AnymorphTextField("Arguments (space-separated, e.g. -y @modelcontextprotocol/server-github)", text: $mcpArgs)
-                Text("Environment variables (optional, one KEY=VALUE per line)")
+                AnymorphTextField(L("Command (e.g. npx)"), text: $mcpCommand)
+                AnymorphTextField(L("Arguments (space-separated, e.g. -y @modelcontextprotocol/server-github)"), text: $mcpArgs)
+                Text(L("Environment variables (optional, one KEY=VALUE per line)"))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 HarnessCodeEditor(text: $mcpEnv, minHeight: 64, maxHeight: 120)
             } else {
                 AnymorphTextField("URL (e.g. https://mcp.example.com/mcp)", text: $mcpURL)
-                Text("HTTP headers (optional, one KEY: VALUE per line)")
+                Text(L("HTTP headers (optional, one KEY: VALUE per line)"))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 HarnessCodeEditor(text: $mcpHeaders, minHeight: 64, maxHeight: 120)
             }
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                Button("Cancel") { resetMCPForm() }
+                Button(L("Cancel")) { resetMCPForm() }
                     .anymorphButton(size: .md, appearance: .secondary)
-                Button("Save") { addMCPServer() }
+                Button(L("Save")) { addMCPServer() }
                     .anymorphButton(size: .md, appearance: .solid)
                     .disabled(!canSaveMCPServer)
             }
@@ -840,13 +850,13 @@ private struct CodeHarnessSettingsSection: View {
                 .padding(16)
             }
             HStack(spacing: 8) {
-                Text(agentsDirty ? "Unsaved changes" : "Synced")
+                Text(agentsDirty ? L("Unsaved changes") : L("Synced"))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 Spacer(minLength: 8)
-                Button("Revert") { syncAgentsDrafts() }
+                Button(L("Revert")) { syncAgentsDrafts() }
                     .anymorphButton(size: .md, appearance: .secondary)
                     .disabled(!agentsDirty || isSavingAgents)
-                Button(isSavingAgents ? "Saving…" : "Save & Sync") { saveAgents() }
+                Button(isSavingAgents ? L("Saving…") : L("Save & Sync")) { saveAgents() }
                     .anymorphButton(size: .md, appearance: .solid)
                     .disabled(!agentsDirty || isSavingAgents)
             }
@@ -892,8 +902,8 @@ private struct CodeHarnessSettingsSection: View {
     // MARK: Skills
 
     private var skillsGroup: some View {
-        MorphSettingsGroup("Skills (/skill)", footnote: "Invoke skills from the composer using /name. Project skills appear only in the selected project.") {
-            Button(skillDraft?.isNew == true ? "Close" : "New Skill") {
+        MorphSettingsGroup(L("Skills (/skill)"), footnote: L("Invoke skills from the composer using /name. Project skills appear only in the selected project.")) {
+            Button(skillDraft?.isNew == true ? L("Close") : L("New Skill")) {
                 withAnimation(AnymorphMotion.base) {
                     skillDraft = skillDraft?.isNew == true ? nil : HarnessSkillDraft(isProject: selectedProjectId != nil)
                 }
@@ -901,7 +911,7 @@ private struct CodeHarnessSettingsSection: View {
             .anymorphButton(size: .inline, appearance: .ghost)
         } content: {
             if state.codeSkills.isEmpty && skillDraft == nil {
-                MorphSettingsRow("No skills found", detail: "Create a skill to save reusable Markdown instructions as SKILL.md")
+                MorphSettingsRow(L("No skills found"), detail: L("Create a skill to save reusable Markdown instructions as SKILL.md"))
             }
             if let draft = skillDraft, draft.isNew {
                 skillEditor
@@ -931,7 +941,7 @@ private struct CodeHarnessSettingsSection: View {
                     Image(systemName: "pencil")
                 }
                 .morphRound(diameter: 26)
-                .help("Edit")
+                .help(L("Edit"))
                 if deletable {
                     Button {
                         let projectId = skill.source == "project" ? selectedProjectId : nil
@@ -940,7 +950,7 @@ private struct CodeHarnessSettingsSection: View {
                         Image(systemName: "trash")
                     }
                     .morphRound(diameter: 26)
-                    .help("Delete")
+                    .help(L("Delete"))
                 }
             }
         }
@@ -954,22 +964,22 @@ private struct CodeHarnessSettingsSection: View {
                 set: { skillDraft = $0 }
             )
             VStack(alignment: .leading, spacing: 10) {
-                AnymorphTextField("Name (e.g. review-pr)", text: binding.name)
+                AnymorphTextField(L("Name (e.g. review-pr)"), text: binding.name)
                     .disabled(!draft.isNew)
-                AnymorphTextField("Description (when to use this skill)", text: binding.description)
+                AnymorphTextField(L("Description (when to use this skill)"), text: binding.description)
                 if draft.isNew, selectedProject != nil {
                     AnymorphSegmentControl(items: HarnessSkillScope.allCases, selection: binding.scope, label: { $0.label })
                 }
-                Text("SKILL.md Body (Markdown)")
+                Text(L("SKILL.md Body (Markdown)"))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 HarnessCodeEditor(text: binding.content, minHeight: 160, maxHeight: 320)
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
-                    Button("Cancel") {
+                    Button(L("Cancel")) {
                         withAnimation(AnymorphMotion.base) { skillDraft = nil }
                     }
                     .anymorphButton(size: .md, appearance: .secondary)
-                    Button("Save") { saveSkill() }
+                    Button(L("Save")) { saveSkill() }
                         .anymorphButton(size: .md, appearance: .solid)
                         .disabled(!(skillDraft?.canSave ?? false))
                 }
@@ -997,9 +1007,9 @@ private struct CodeHarnessSettingsSection: View {
     // MARK: Project Scripts
 
     private var scriptsGroup: some View {
-        MorphSettingsGroup("Project Scripts", footnote: "Scripts with 'Run on worktree creation' enabled run automatically whenever a new worktree is created.") {
+        MorphSettingsGroup(L("Project Scripts"), footnote: L("Scripts with 'Run on worktree creation' enabled run automatically whenever a new worktree is created.")) {
             if selectedProject != nil {
-                Button(showsScriptForm ? "Close" : "Add Script") {
+                Button(showsScriptForm ? L("Close") : L("Add Script")) {
                     withAnimation(AnymorphMotion.base) { showsScriptForm.toggle() }
                 }
                 .anymorphButton(size: .inline, appearance: .ghost)
@@ -1007,7 +1017,7 @@ private struct CodeHarnessSettingsSection: View {
         } content: {
             if let project = selectedProject {
                 if scripts.isEmpty && !showsScriptForm {
-                    MorphSettingsRow("No scripts saved", detail: "Save setup, dev, test, or lint commands for \(project.name)")
+                    MorphSettingsRow(L("No scripts saved"), detail: L("Save setup, dev, test, or lint commands for %@", project.name))
                 }
                 ForEach(scripts) { script in
                     scriptRow(script, project: project)
@@ -1016,7 +1026,7 @@ private struct CodeHarnessSettingsSection: View {
                     scriptForm(project: project)
                 }
             } else {
-                MorphSettingsRow("Select a project", detail: "Scripts are stored per project")
+                MorphSettingsRow(L("Select a project"), detail: L("Scripts are stored per project"))
             }
         }
     }
@@ -1029,7 +1039,7 @@ private struct CodeHarnessSettingsSection: View {
             MorphServiceIcon(HarnessScriptKind(rawValue: script.kind)?.systemImage ?? "terminal")
         } trailing: {
             HStack(spacing: 6) {
-                Button("Run") {
+                Button(L("Run")) {
                     let threadId = state.selectedCodeThread.flatMap { $0.projectId == project.id ? $0.id : nil }
                     Task { await state.runCodeProjectScript(projectId: project.id, scriptId: script.id, threadId: threadId) }
                 }
@@ -1041,29 +1051,29 @@ private struct CodeHarnessSettingsSection: View {
                     Image(systemName: "trash")
                 }
                 .morphRound(diameter: 26)
-                .help("Delete")
+                .help(L("Delete"))
             }
         }
     }
 
     private func scriptForm(project: CodeProject) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            AnymorphTextField("Name (e.g. Test)", text: $scriptName)
-            AnymorphTextField("Command (e.g. npm test)", text: $scriptCommand)
+            AnymorphTextField(L("Name (e.g. Test)"), text: $scriptName)
+            AnymorphTextField(L("Command (e.g. npm test)"), text: $scriptCommand)
             AnymorphSegmentControl(items: HarnessScriptKind.allCases, selection: $scriptKind, label: { $0.rawValue })
             HStack(spacing: 12) {
-                Text("Run on worktree creation")
+                Text(L("Run on worktree creation"))
                     .anymorphText(.callout, weight: .emphasis, color: AnymorphColor.fgPrimary)
                 Spacer(minLength: 8)
-                Toggle("Run on worktree creation", isOn: $scriptRunsOnWorktree)
+                Toggle(L("Run on worktree creation"), isOn: $scriptRunsOnWorktree)
                     .toggleStyle(AnymorphSwitchStyle())
                     .labelsHidden()
             }
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                Button("Cancel") { resetScriptForm() }
+                Button(L("Cancel")) { resetScriptForm() }
                     .anymorphButton(size: .md, appearance: .secondary)
-                Button("Save") {
+                Button(L("Save")) {
                     let script = CodeProjectScript(
                         name: scriptName.trimmingCharacters(in: .whitespacesAndNewlines),
                         command: scriptCommand.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1100,10 +1110,10 @@ private struct CodeHarnessSettingsSection: View {
     private var approvalRulesGroup: some View {
         MorphSettingsGroup(
             "Auto-Allow Rules",
-            footnote: "Added when you pick 'Always allow this prefix' on an approval card."
+            footnote: L("Added when you pick 'Always allow this prefix' on an approval card.")
         ) {
             if state.codeApprovalRules.isEmpty {
-                MorphSettingsRow("No auto-allow rules", detail: "Approve commands with 'Always allow' to add prefix rules here")
+                MorphSettingsRow(L("No auto-allow rules"), detail: L("Approve commands with 'Always allow' to add prefix rules here"))
             }
             ForEach(state.codeApprovalRules) { rule in
                 approvalRuleRow(rule)
@@ -1112,7 +1122,7 @@ private struct CodeHarnessSettingsSection: View {
     }
 
     private func approvalRuleRow(_ rule: CodeApprovalRule) -> some View {
-        let scope = rule.projectId.map { id in state.codeProjects.first { $0.id == id }?.name ?? "Project" } ?? "Global"
+        let scope = rule.projectId.map { id in state.codeProjects.first { $0.id == id }?.name ?? L("Project") } ?? L("Global")
         let detail = [scope, rule.actionKind].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
@@ -1131,7 +1141,7 @@ private struct CodeHarnessSettingsSection: View {
                 Image(systemName: "trash")
             }
             .morphRound(diameter: 26)
-            .help("Delete")
+            .help(L("Delete"))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
@@ -1157,11 +1167,11 @@ private struct CodeHarnessSettingsSection: View {
             "Auto-Compact & Network Sandbox",
             footnote: "Synced to morphcode, Claude Code, and Codex configuration."
         ) {
-            MorphSettingsRow("Auto-Compact Context", detail: "Automatically summarize conversation when context approaches the threshold") {
+            MorphSettingsRow(L("Auto-Compact Context"), detail: L("Automatically summarize conversation when context approaches the threshold")) {
                 MorphServiceIcon("rectangle.compress.vertical")
             } trailing: {
                 Toggle(
-                    "Auto-Compact Context",
+                    L("Auto-Compact Context"),
                     isOn: Binding(
                         get: { autoCompactEnabled },
                         set: { enabled in saveHarnessExtras(autoCompactEnabled: enabled) }
@@ -1170,7 +1180,7 @@ private struct CodeHarnessSettingsSection: View {
                 .toggleStyle(AnymorphSwitchStyle())
                 .labelsHidden()
             }
-            MorphSettingsRow("Compact Threshold", detail: "Trigger compaction once token usage reaches this limit") {
+            MorphSettingsRow(L("Compact Threshold"), detail: L("Trigger compaction once token usage reaches this limit")) {
                 MorphServiceIcon("gauge.with.dots.needle.67percent")
             } trailing: {
                 MorphPopupButton(CodeHarnessConfig.tokenLimitLabel(autoCompactTokens), disabled: !autoCompactEnabled, menuWidth: 160, name: "harness-compact-threshold") {
@@ -1181,7 +1191,7 @@ private struct CodeHarnessSettingsSection: View {
                     }
                 }
             }
-            MorphSettingsRow("Network Sandbox", detail: networkSandbox.detail) {
+            MorphSettingsRow(L("Network Sandbox"), detail: networkSandbox.detail) {
                 MorphServiceIcon("network.badge.shield.half.filled")
             } trailing: {
                 MorphPopupButton(networkSandbox.label, menuWidth: 300, name: "harness-network-sandbox") {
@@ -1206,15 +1216,15 @@ private struct CodeHarnessSettingsSection: View {
     private var hooksGroup: some View {
         MorphSettingsGroup(
             "Hooks (PreToolUse · PostToolUse · Notification · Stop)",
-            footnote: "Shell commands executed before/after tool use, on notifications, or when a turn finishes."
+            footnote: L("Shell commands executed before/after tool use, on notifications, or when a turn finishes.")
         ) {
-            Button(showsHookForm ? "Close" : "Add Hook") {
+            Button(showsHookForm ? L("Close") : L("Add Hook")) {
                 withAnimation(AnymorphMotion.base) { showsHookForm.toggle() }
             }
             .anymorphButton(size: .inline, appearance: .ghost)
         } content: {
             if hooks.isEmpty && !showsHookForm {
-                MorphSettingsRow("No hooks configured", detail: "Example: run a formatter after Edit|Write or chime on Stop")
+                MorphSettingsRow(L("No hooks configured"), detail: L("Example: run a formatter after Edit|Write or chime on Stop"))
             }
             ForEach(hooks) { hook in
                 hookRow(hook)
@@ -1262,7 +1272,7 @@ private struct CodeHarnessSettingsSection: View {
                 Image(systemName: "trash")
             }
             .morphRound(diameter: 26)
-            .help("Delete")
+            .help(L("Delete"))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
@@ -1273,15 +1283,15 @@ private struct CodeHarnessSettingsSection: View {
         VStack(alignment: .leading, spacing: 10) {
             AnymorphSegmentControl(items: HarnessHookEvent.allCases, selection: $hookEvent, label: { $0.rawValue })
             if hookEvent.usesMatcher {
-                AnymorphTextField("Tool matcher (e.g. Bash, Edit|Write, *)", text: $hookMatcher)
+                AnymorphTextField(L("Tool matcher (e.g. Bash, Edit|Write, *)"), text: $hookMatcher)
             }
-            AnymorphTextField("Command (e.g. make fmt)", text: $hookCommand)
+            AnymorphTextField(L("Command (e.g. make fmt)"), text: $hookCommand)
             scopePicker(selection: $hookScope)
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                Button("Cancel") { resetHookForm() }
+                Button(L("Cancel")) { resetHookForm() }
                     .anymorphButton(size: .md, appearance: .secondary)
-                Button("Save") { addHook() }
+                Button(L("Save")) { addHook() }
                     .anymorphButton(size: .md, appearance: .solid)
                     .disabled(hookCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -1321,13 +1331,13 @@ private struct CodeHarnessSettingsSection: View {
             "Permission Rules (Allow · Ask · Deny)",
             footnote: "Fine-grained tool policies enforced by the local morphcode harness."
         ) {
-            Button(showsRuleForm ? "Close" : "Add Rule") {
+            Button(showsRuleForm ? L("Close") : L("Add Rule")) {
                 withAnimation(AnymorphMotion.base) { showsRuleForm.toggle() }
             }
             .anymorphButton(size: .inline, appearance: .ghost)
         } content: {
             if permissionRules.isEmpty && !showsRuleForm {
-                MorphSettingsRow("No permission rules", detail: "Example: deny Bash rm -rf or allow WebFetch docs.example.com")
+                MorphSettingsRow(L("No permission rules"), detail: L("Example: deny Bash rm -rf or allow WebFetch docs.example.com"))
             }
             ForEach(permissionRules) { rule in
                 permissionRuleRow(rule)
@@ -1345,7 +1355,7 @@ private struct CodeHarnessSettingsSection: View {
                 Text(rule.tool)
                     .anymorphText(.callout, weight: .emphasis, color: AnymorphColor.fgPrimary)
                     .lineLimit(1)
-                Text(rule.pattern.isEmpty ? "All invocations" : rule.pattern)
+                Text(rule.pattern.isEmpty ? L("All invocations") : rule.pattern)
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary, monospaced: !rule.pattern.isEmpty)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -1358,7 +1368,7 @@ private struct CodeHarnessSettingsSection: View {
                 Image(systemName: "trash")
             }
             .morphRound(diameter: 26)
-            .help("Delete")
+            .help(L("Delete"))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
@@ -1369,7 +1379,7 @@ private struct CodeHarnessSettingsSection: View {
         VStack(alignment: .leading, spacing: 10) {
             AnymorphSegmentControl(items: HarnessRuleEffect.allCases, selection: $ruleEffect, label: { $0.formLabel })
             HStack(spacing: 8) {
-                AnymorphTextField("Tool (e.g. Bash)", text: $ruleTool)
+                AnymorphTextField(L("Tool (e.g. Bash)"), text: $ruleTool)
                 MorphPopupButton("Pick Tool", menuWidth: 200, name: "harness-rule-tool") {
                     ForEach(Self.permissionRuleTools, id: \.self) { tool in
                         MorphMenuItem(tool, isSelected: tool == ruleTool, id: "rule-tool-\(tool)") {
@@ -1382,9 +1392,9 @@ private struct CodeHarnessSettingsSection: View {
             scopePicker(selection: $ruleScope)
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                Button("Cancel") { resetRuleForm() }
+                Button(L("Cancel")) { resetRuleForm() }
                     .anymorphButton(size: .md, appearance: .secondary)
-                Button("Save") { addPermissionRule() }
+                Button(L("Save")) { addPermissionRule() }
                     .anymorphButton(size: .md, appearance: .solid)
                     .disabled(ruleTool.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -1392,15 +1402,15 @@ private struct CodeHarnessSettingsSection: View {
         .padding(16)
     }
 
-    private static let permissionRuleTools = ["Bash", "Read", "Write", "Edit", "WebFetch", "MCP"]
+    private static let permissionRuleTools = ["Bash", L("Read"), "Write", L("Edit"), "WebFetch", "MCP"]
 
     private var rulePatternPlaceholder: String {
         switch ruleTool.trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "Bash": return "Command prefix (e.g. rm -rf)"
-        case "Read", "Write", "Edit": return "Path glob (e.g. ./secrets/**)"
-        case "WebFetch": return "Domain (e.g. docs.example.com)"
-        case "MCP": return "Server or tool (e.g. github)"
-        default: return "Pattern (empty matches all)"
+        case "Bash": return L("Command prefix (e.g. rm -rf)")
+        case "Read", "Write", "Edit": return L("Path glob (e.g. ./secrets/**)")
+        case "WebFetch": return L("Domain (e.g. docs.example.com)")
+        case "MCP": return L("Server or tool (e.g. github)")
+        default: return L("Pattern (empty matches all)")
         }
     }
 
@@ -1431,7 +1441,7 @@ private struct CodeHarnessSettingsSection: View {
         if selectedProject != nil {
             AnymorphSegmentControl(items: HarnessEntryScope.allCases, selection: selection, label: { $0.label })
         } else {
-            Text("Saved globally because no project is selected.")
+            Text(L("Saved globally because no project is selected."))
                 .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
         }
     }
@@ -1476,10 +1486,10 @@ private struct CodeHarnessSettingsSection: View {
             } trailing: {
                 AnymorphBadge(compatibilityLabel(localVersion, health: state.localBridgeHealth))
             }
-            MorphSettingsRow("Protocol", detail: state.localBridgeHealth?.protocolVersion.map { "v\($0)" } ?? "Not checked yet") {
+            MorphSettingsRow(L("Protocol"), detail: state.localBridgeHealth?.protocolVersion.map { "v\($0)" } ?? L("Not checked yet")) {
                 MorphServiceIcon("arrow.left.arrow.right")
             } trailing: {
-                Button(isCheckingVersions ? "Checking…" : "Check Again") {
+                Button(isCheckingVersions ? L("Checking…") : L("Check Again")) {
                     isCheckingVersions = true
                     Task {
                         await state.refreshCodeDaemonHealth()
@@ -1493,7 +1503,7 @@ private struct CodeHarnessSettingsSection: View {
     }
 
     private func versionDetail(_ version: String?, health: CodeDaemonHealth?) -> String {
-        guard let version, !version.isEmpty else { return "Not connected" }
+        guard let version, !version.isEmpty else { return L("Not connected") }
         var parts = ["v\(version)"]
         if let status = health?.status, !status.isEmpty {
             parts.append(status)
@@ -1505,11 +1515,11 @@ private struct CodeHarnessSettingsSection: View {
     }
 
     private func compatibilityLabel(_ version: String?, health: CodeDaemonHealth?) -> String {
-        guard let version, !version.isEmpty else { return "Unknown" }
+        guard let version, !version.isEmpty else { return L("Unknown") }
         if version.compare(MorphAppState.minimumSupportedDaemonVersion, options: .numeric) == .orderedAscending {
-            return "Update recommended"
+            return L("Update recommended")
         }
-        return "Compatible"
+        return L("Compatible")
     }
 }
 
@@ -1521,8 +1531,8 @@ private enum HarnessMCPTransport: String, CaseIterable, Identifiable, Hashable {
 
     var label: String {
         switch self {
-        case .stdio: return "stdio (Command)"
-        case .http: return "http (URL)"
+        case .stdio: return L("stdio (Command)")
+        case .http: return L("http (URL)")
         }
     }
 }
@@ -1536,17 +1546,17 @@ private enum HarnessNetworkSandbox: String, CaseIterable, Identifiable, Hashable
 
     var label: String {
         switch self {
-        case .inherit: return "Default (inherit)"
-        case .restricted: return "Restricted"
-        case .open: return "Open"
+        case .inherit: return L("Default (inherit)")
+        case .restricted: return L("Restricted")
+        case .open: return L("Open")
         }
     }
 
     var detail: String {
         switch self {
-        case .inherit: return "Follow each provider's default network settings"
-        case .restricted: return "Block WebFetch/WebSearch and strip outbound proxies"
-        case .open: return "Unrestricted network access"
+        case .inherit: return L("Follow each provider's default network settings")
+        case .restricted: return L("Block WebFetch/WebSearch and strip outbound proxies")
+        case .open: return L("Unrestricted network access")
         }
     }
 }
@@ -1573,17 +1583,17 @@ private enum HarnessRuleEffect: String, CaseIterable, Identifiable, Hashable {
 
     var label: String {
         switch self {
-        case .allow: return "Allow"
-        case .ask: return "Ask"
-        case .deny: return "Deny"
+        case .allow: return L("Allow")
+        case .ask: return L("Ask")
+        case .deny: return L("Deny")
         }
     }
 
     var formLabel: String {
         switch self {
-        case .allow: return "Allow"
-        case .ask: return "Ask"
-        case .deny: return "Deny"
+        case .allow: return L("Allow")
+        case .ask: return L("Ask")
+        case .deny: return L("Deny")
         }
     }
 }
@@ -1596,8 +1606,8 @@ private enum HarnessEntryScope: String, CaseIterable, Identifiable, Hashable {
 
     var label: String {
         switch self {
-        case .global: return "Global"
-        case .project: return "Project"
+        case .global: return L("Global")
+        case .project: return L("Project")
         }
     }
 }
@@ -1630,8 +1640,8 @@ private enum HarnessSkillScope: String, CaseIterable, Identifiable, Hashable {
 
     var label: String {
         switch self {
-        case .global: return "Global"
-        case .project: return "This Project"
+        case .global: return L("Global")
+        case .project: return L("This Project")
         }
     }
 }

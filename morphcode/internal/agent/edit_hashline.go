@@ -106,8 +106,8 @@ func ApplyHashlineEdits(content string, edits []HashlineEdit) (string, error) {
 		}
 		actualStartHash := LineHash(lines[startLine-1])
 		if startHash != "" && startHash != actualStartHash {
-			return "", fmt.Errorf("edit[%d]: hash mismatch at line %d (got %s, actual %s: %q) — re-read file before editing",
-				i, startLine, startHash, actualStartHash, truncateText(lines[startLine-1], 120))
+			return "", fmt.Errorf("edit[%d]: hash mismatch at line %d (got %s, actual %s) — current lines around %d:\n%s",
+				i, startLine, startHash, actualStartHash, startLine, formatSurroundingHashlines(lines, startLine, 3))
 		}
 
 		endLine := startLine
@@ -122,8 +122,8 @@ func ApplyHashlineEdits(content string, edits []HashlineEdit) (string, error) {
 			}
 			actualEndHash := LineHash(lines[endLine-1])
 			if endHash != "" && endHash != actualEndHash {
-				return "", fmt.Errorf("edit[%d]: hash mismatch at end line %d (got %s, actual %s: %q) — re-read file before editing",
-					i, endLine, endHash, actualEndHash, truncateText(lines[endLine-1], 120))
+				return "", fmt.Errorf("edit[%d]: hash mismatch at end line %d (got %s, actual %s) — current lines around %d:\n%s",
+					i, endLine, endHash, actualEndHash, endLine, formatSurroundingHashlines(lines, endLine, 3))
 			}
 		}
 
@@ -227,22 +227,146 @@ func ApplySearchReplace(content, oldText, newText string, replaceAll bool) (stri
 		}
 	}
 	if len(matches) == 0 {
+		if hint := findClosestBlockHint(lines, needleLines); hint != "" {
+			return "", 0, fmt.Errorf("old_text not found in file. Closest lines (use these exact lines or hashline anchors):\n%s", hint)
+		}
 		return "", 0, errors.New("old_text not found in file (re-read the file and check exact lines or use hashline edits)")
 	}
 	if len(matches) > 1 && !replaceAll {
-		return "", 0, fmt.Errorf("old_text fuzzily matched %d locations (starting at lines %v); include more context or use hashline edits", len(matches), matches)
+		oneBased := make([]int, len(matches))
+		for idx, m := range matches {
+			oneBased[idx] = m + 1
+		}
+		return "", 0, fmt.Errorf("old_text fuzzily matched %d locations (starting at lines %v); include more context or use hashline edits", len(matches), oneBased)
 	}
 
 	replLines, _ := splitFileLines(newText)
 	out := append([]string(nil), lines...)
-	// Apply bottom-up if replaceAll.
+	// Apply bottom-up if replaceAll, preserving the matched block's base indentation delta.
 	for k := len(matches) - 1; k >= 0; k-- {
 		start := matches[k]
+		adjusted := adjustReplacementIndent(out[start], needleLines[0], replLines)
 		head := append([]string(nil), out[:start]...)
 		tail := out[start+len(needleLines):]
-		out = append(head, append(replLines, tail...)...)
+		out = append(head, append(adjusted, tail...)...)
 	}
 	return joinFileLines(out, trailingNL || len(out) > 0), len(matches), nil
+}
+
+func formatSurroundingHashlines(lines []string, centerLine1Based, radius int) string {
+	if len(lines) == 0 {
+		return ""
+	}
+	startIdx := max(centerLine1Based-1-radius, 0)
+	endIdx := min(centerLine1Based-1+radius, len(lines)-1)
+	return strings.TrimRight(FormatHashlines(lines[startIdx:endIdx+1], startIdx+1), "\n")
+}
+
+func leadingWhitespace(s string) string {
+	i := 0
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	return s[:i]
+}
+
+// adjustReplacementIndent shifts replLines by the indentation difference between actualFirst and
+// needleFirst when the whitespace-tolerant fallback matched with a different leading indent.
+func adjustReplacementIndent(actualFirst, needleFirst string, replLines []string) []string {
+	actualIndent := leadingWhitespace(actualFirst)
+	needleIndent := leadingWhitespace(needleFirst)
+	if actualIndent == needleIndent || len(replLines) == 0 {
+		return replLines
+	}
+	out := make([]string, len(replLines))
+	for i, line := range replLines {
+		if strings.TrimSpace(line) == "" {
+			out[i] = line
+			continue
+		}
+		if needleIndent != "" && strings.HasPrefix(line, needleIndent) {
+			out[i] = actualIndent + strings.TrimPrefix(line, needleIndent)
+		} else if needleIndent == "" {
+			out[i] = actualIndent + line
+		} else {
+			out[i] = line
+		}
+	}
+	return out
+}
+
+// findClosestBlockHint locates the file window with the highest token/line similarity to
+// needleLines and formats it with hashline anchors so the model can recover in a single retry.
+func findClosestBlockHint(fileLines, needleLines []string) string {
+	if len(fileLines) == 0 || len(needleLines) == 0 {
+		return ""
+	}
+	// Collect non-empty trimmed needle lines and significant tokens.
+	var trimmedNeedles []string
+	needleTokens := make(map[string]struct{})
+	for _, nl := range needleLines {
+		t := strings.TrimSpace(nl)
+		if t == "" {
+			continue
+		}
+		trimmedNeedles = append(trimmedNeedles, strings.ToLower(t))
+		for _, tok := range strings.Fields(t) {
+			if len(tok) >= 3 {
+				needleTokens[strings.ToLower(tok)] = struct{}{}
+			}
+		}
+	}
+	if len(trimmedNeedles) == 0 {
+		return ""
+	}
+
+	winSize := len(needleLines)
+	if winSize > 12 {
+		winSize = 12
+	}
+	if winSize > len(fileLines) {
+		winSize = len(fileLines)
+	}
+
+	bestScore := 0
+	bestStart := -1
+	for i := 0; i <= len(fileLines)-winSize; i++ {
+		score := 0
+		for j := 0; j < winSize; j++ {
+			fl := strings.ToLower(strings.TrimSpace(fileLines[i+j]))
+			if fl == "" {
+				continue
+			}
+			for _, tn := range trimmedNeedles {
+				if fl == tn {
+					score += 6
+					break
+				}
+				if len(tn) >= 6 && (strings.Contains(fl, tn) || strings.Contains(tn, fl)) {
+					score += 3
+					break
+				}
+			}
+			for _, tok := range strings.Fields(fl) {
+				if _, ok := needleTokens[tok]; ok {
+					score++
+				}
+			}
+		}
+		if score > bestScore {
+			bestScore = score
+			bestStart = i
+		}
+	}
+	if bestStart < 0 || bestScore < 3 {
+		return ""
+	}
+	ctxStart := max(bestStart-2, 0)
+	ctxEnd := min(bestStart+winSize+2, len(fileLines))
+	if ctxEnd-ctxStart > 14 {
+		ctxEnd = ctxStart + 14
+	}
+	return strings.TrimRight(FormatHashlines(fileLines[ctxStart:ctxEnd], ctxStart+1), "\n")
 }
 
 // UnifiedDiffPreview builds a compact unified diff preview between before and after for UI display.

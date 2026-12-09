@@ -774,21 +774,21 @@ public enum SyncError: Error, LocalizedError, Sendable {
     private static func statusMessage(_ code: Int) -> String {
         switch code {
         case 401:
-            return "Authentication required."
+            return L("Authentication required.")
         case 403:
-            return "Permission denied."
+            return L("Permission denied.")
         case 404:
-            return "Requested item not found."
+            return L("Requested item not found.")
         case 409:
-            return "Conflict with another operation. Try again."
+            return L("Conflict with another operation. Try again.")
         case 413:
-            return "Payload too large."
+            return L("Payload too large.")
         case 429:
-            return "Rate limit reached. Please try again shortly."
+            return L("Rate limit reached. Please try again shortly.")
         case 500...:
             return "The local morphcode daemon encountered an internal error."
         default:
-            return "Request failed."
+            return L("Request failed.")
         }
     }
 
@@ -1115,6 +1115,7 @@ public final class URLSessionMorphTransport: MorphTransport, Sendable {
                 var req = URLRequest(url: streamURL)
                 req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                 req.setValue(member, forHTTPHeaderField: "X-Morph-Member")
+                req.setValue(MorphLocalization.acceptLanguageHeader, forHTTPHeaderField: "Accept-Language")
                 req.timeoutInterval = 300
                 if let authToken {
                     req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
@@ -1556,6 +1557,7 @@ public final class URLSessionMorphTransport: MorphTransport, Sendable {
                 var req = URLRequest(url: streamURL)
                 req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                 req.setValue(member, forHTTPHeaderField: "X-Morph-Member")
+                req.setValue(MorphLocalization.acceptLanguageHeader, forHTTPHeaderField: "Accept-Language")
                 req.timeoutInterval = 600
                 if let authToken {
                     req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
@@ -2596,6 +2598,7 @@ public final class URLSessionMorphTransport: MorphTransport, Sendable {
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.setValue(memberId, forHTTPHeaderField: "X-Morph-Member")
+        req.setValue(MorphLocalization.acceptLanguageHeader, forHTTPHeaderField: "Accept-Language")
         if let token {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }

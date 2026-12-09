@@ -52,7 +52,7 @@ extension MorphAppState {
         await loadCustomProviders()
         await loadProviderHarnesses()
         if userInitiated {
-            showInfo(localBridgeOnline ? "Synced with local daemon." : "Local daemon is offline.")
+            showInfo(localBridgeOnline ? L("Synced with local daemon.") : L("Local daemon is offline."))
         }
     }
 

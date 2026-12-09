@@ -49,65 +49,65 @@ struct MorphMacApp: App {
         .defaultSize(width: 1220, height: 800)
         .commands {
             CommandGroup(replacing: .appSettings) {
-                Button("Settings…") { appState.openSettings() }
+                Button(L("Settings…")) { appState.openSettings() }
                     .keyboardShortcut(",", modifiers: .command)
             }
             CommandGroup(replacing: .newItem) {
-                Button("New Thread") {
+                Button(L("New Thread")) {
                     appState.startNewCodeThreadHere()
                 }
                 .keyboardShortcut("n", modifiers: .command)
                 MorphNewCodeWindowCommand(state: appState)
-                Button("Refresh") {
+                Button(L("Refresh")) {
                     Task { await appState.syncNow(userInitiated: true) }
                 }
                 .keyboardShortcut("r", modifiers: .command)
             }
             CommandGroup(after: .textEditing) {
-                Button("Find in Thread") {
+                Button(L("Find in Thread")) {
                     appState.isCodeThreadFindPresented.toggle()
                 }
                 .keyboardShortcut("f", modifiers: .command)
             }
-            CommandMenu("Navigate") {
-                Button("Command Palette") { appState.isCommandPalettePresented = true }
+            CommandMenu(Text(L("Navigate"))) {
+                Button(L("Command Palette")) { appState.isCommandPalettePresented = true }
                     .keyboardShortcut("k", modifiers: .command)
-                Button("Toggle Inspector") {
+                Button(L("Toggle Inspector")) {
                     appState.isCodeInspectorPresented.toggle()
                 }
                 .keyboardShortcut("j", modifiers: .command)
                 Divider()
-                Button("Changes (Git Diff)") {
+                Button(L("Changes (Git Diff)")) {
                     appState.codeInspectorSection = .changes
                     appState.isCodeInspectorPresented = true
                 }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
-                Button("Terminal") {
+                Button(L("Terminal")) {
                     appState.codeInspectorSection = .terminal
                     appState.isCodeInspectorPresented = true
                 }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
-                Button("Web Preview") {
+                Button(L("Web Preview")) {
                     appState.codeInspectorSection = .preview
                     appState.isCodeInspectorPresented = true
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 Divider()
-                Button("Import CLI Sessions…") {
+                Button(L("Import CLI Sessions…")) {
                     appState.isSidebarVisible = true
                     appState.isCLISessionImportSheetPresented = true
                 }
                 .keyboardShortcut("i", modifiers: [.command, .shift])
-                Button(appState.isSidebarVisible ? "Hide Sidebar" : "Show Sidebar") {
+                Button(appState.isSidebarVisible ? L("Hide Sidebar") : L("Show Sidebar")) {
                     appState.isSidebarVisible.toggle()
                 }
                 .keyboardShortcut("s", modifiers: [.command, .control])
                 Divider()
-                Button("Next Thread Needing Attention") {
+                Button(L("Next Thread Needing Attention")) {
                     Task { await appState.selectNextAttentionCodeThread() }
                 }
                 .keyboardShortcut(.downArrow, modifiers: [.command, .option])
-                Button("Open Archive") {
+                Button(L("Open Archive")) {
                     appState.isSidebarVisible = true
                     appState.isCodeArchivePresented = true
                 }
@@ -133,6 +133,7 @@ struct MorphMacApp: App {
 
         MenuBarExtra {
             MorphMenuBarView(state: appState)
+                .environment(\.locale, appState.effectiveLocale)
         } label: {
             let pending = appState.pendingCodeApprovalCount
             if pending > 0 {
@@ -188,7 +189,7 @@ private struct MorphNewCodeWindowCommand: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button("New Morph Code Window") {
+        Button(L("New Morph Code Window")) {
             if let threadId = state.selectedCodeThread?.id {
                 openWindow(id: "code-thread", value: threadId)
             } else {
@@ -225,6 +226,7 @@ struct MorphSecondaryCodeWindow: View {
         .morphDialogHost()
         .morphNotices(state)
         .preferredColorScheme(preferredScheme)
+        .environment(\.locale, state.effectiveLocale)
         .navigationTitle(thread?.title ?? "Morph Code")
     }
 
@@ -246,14 +248,14 @@ struct MorphSecondaryCodeWindow: View {
                 }
                 Spacer(minLength: 8)
                 MorphCodeInlineSyncIndicator(state: state, threadId: thread.id)
-                Button("Open in Main Window") {
+                Button(L("Open in Main Window")) {
                     openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
                     Task { await state.selectCodeThread(thread) }
                 }
                 .morphPill(.secondary)
             } else {
-                Text("Select a Thread")
+                Text(L("Select a Thread"))
                     .anymorphText(.callout, weight: .strong, color: AnymorphColor.fgPrimary)
                     .padding(.horizontal, 6)
                     .morphWindowTitlebar()
@@ -307,8 +309,8 @@ struct MorphSecondaryCodeWindow: View {
             .padding(.horizontal, 6)
             .contentShape(Rectangle())
         }
-        .help("Switch thread in this window")
-        .accessibilityLabel("Thread \(thread.title), switch")
+        .help(L("Switch thread in this window"))
+        .accessibilityLabel(L("Thread %@, switch", thread.title))
     }
 
     private var picker: some View {
@@ -354,7 +356,7 @@ private struct MorphMenuBarView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Morph Code")
                         .anymorphText(.callout, weight: .strong, color: AnymorphColor.fgPrimary)
-                    Text(state.localBridgeOnline ? "Local daemon connected" : "Local daemon offline")
+                    Text(state.localBridgeOnline ? L("Local daemon connected") : L("Local daemon offline"))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                 }
                 Spacer()
@@ -369,7 +371,7 @@ private struct MorphMenuBarView: View {
                     Task { await state.selectNextAttentionCodeThread() }
                 } label: {
                     HStack {
-                        Text("Pending approvals")
+                        Text(L("Pending approvals"))
                             .anymorphText(.footnote, weight: .emphasis, color: AnymorphColor.fgPrimary)
                         Spacer()
                         MorphCountBadge(state.pendingCodeApprovalCount)
@@ -386,7 +388,7 @@ private struct MorphMenuBarView: View {
 
             if !runningThreads.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Running (\(runningThreads.count))")
+                    Text(L("Running (%@)", runningThreads.count))
                         .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
                     ForEach(runningThreads.prefix(4)) { thread in
                         Button {
@@ -415,11 +417,11 @@ private struct MorphMenuBarView: View {
                 menuBarAction("Open Morph Code", shortcut: nil) {
                     showMainWindow()
                 }
-                menuBarAction("New Thread", shortcut: "⌘N") {
+                menuBarAction(L("New Thread"), shortcut: "⌘N") {
                     showMainWindow()
                     state.startNewCodeThreadHere()
                 }
-                menuBarAction("Settings…", shortcut: "⌘,") {
+                menuBarAction(L("Settings…"), shortcut: "⌘,") {
                     showMainWindow()
                     state.openSettings()
                 }

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"unicode"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/store"
 )
@@ -1609,7 +1611,7 @@ func (s *Server) handleExportThread(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"filename": exportFilename(th.Title),
-		"markdown": threadMarkdown(th, s.store.ListMessages(th.ID)),
+		"markdown": threadMarkdown(r.Context(), th, s.store.ListMessages(th.ID)),
 	})
 }
 
@@ -1658,7 +1660,7 @@ func truncateForExport(text string) string {
 
 // threadMarkdown writes a thread's transcript: its settings, then each message with the steps and file changes of
 // the turn. Thinking is left out.
-func threadMarkdown(th model.Thread, msgs []model.Message) string {
+func threadMarkdown(ctx context.Context, th model.Thread, msgs []model.Message) string {
 	var b strings.Builder
 	title := strings.TrimSpace(th.Title)
 	if title == "" {
@@ -1681,7 +1683,7 @@ func threadMarkdown(th model.Thread, msgs []model.Message) string {
 	roles := map[string]string{"user": "User", "assistant": "Assistant", "system": "System"}
 	for _, m := range msgs {
 		if isCompactionMessage(m) {
-			fmt.Fprintf(&b, "\n---\n\n*%s · %s*\n", compactionExportLabel(m.Compaction), m.CreatedAt)
+			fmt.Fprintf(&b, "\n---\n\n*%s · %s*\n", compactionExportLabel(ctx, m.Compaction), m.CreatedAt)
 			continue
 		}
 		role := roles[m.Role]
@@ -1696,7 +1698,7 @@ func threadMarkdown(th model.Thread, msgs []model.Message) string {
 		if content := strings.TrimSpace(m.Content); content != "" {
 			b.WriteString(content + "\n")
 		}
-		writeExportBlocks(&b, m)
+		writeExportBlocks(ctx, &b, m)
 		if len(m.FileChanges) > 0 {
 			b.WriteString("\n**Changed files**\n\n")
 			for _, f := range m.FileChanges {
@@ -1707,21 +1709,22 @@ func threadMarkdown(th model.Thread, msgs []model.Message) string {
 	return b.String()
 }
 
-func compactionExportLabel(meta *model.CompactionMeta) string {
+func compactionExportLabel(ctx context.Context, meta *model.CompactionMeta) string {
+	label := i18n.T(ctx, compactMarkerContent, compactMarkerContentEN)
 	if meta == nil {
-		return compactMarkerContent
+		return label
 	}
 	if meta.PreTokens > 0 && meta.PostTokens > 0 {
-		return fmt.Sprintf("%s (%d → %d tokens)", compactMarkerContent, meta.PreTokens, meta.PostTokens)
+		return fmt.Sprintf("%s (%d → %d tokens)", label, meta.PreTokens, meta.PostTokens)
 	}
 	if meta.PreTokens > 0 {
-		return fmt.Sprintf("%s (%d tokens)", compactMarkerContent, meta.PreTokens)
+		return fmt.Sprintf("%s (%d tokens)", label, meta.PreTokens)
 	}
-	return compactMarkerContent
+	return label
 }
 
 // writeExportBlocks writes a message's command output and diffs as code blocks and its other steps as a list.
-func writeExportBlocks(b *strings.Builder, m model.Message) {
+func writeExportBlocks(ctx context.Context, b *strings.Builder, m model.Message) {
 	var steps []string
 	for _, blk := range m.Blocks {
 		switch blk.Kind {
@@ -1730,7 +1733,7 @@ func writeExportBlocks(b *strings.Builder, m model.Message) {
 				b.WriteString(strings.TrimSpace(blk.Content) + "\n")
 			}
 		case model.BlockCompaction:
-			b.WriteString("\n> " + compactionExportLabel(blk.Compaction) + "\n")
+			b.WriteString("\n> " + compactionExportLabel(ctx, blk.Compaction) + "\n")
 		case model.BlockToolCall:
 			name := blk.ToolName
 			if name == "" {

@@ -15,6 +15,7 @@ import (
 	"github.com/anymorph-ai/morph-code/morphcode/internal/checkpoint"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/gitops"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/router"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/store"
@@ -37,7 +38,7 @@ func (s *Server) handleSteerThread(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.steerOrStart(w, th, memberFromReq(r), in)
+	s.steerOrStart(w, r.Context(), th, memberFromReq(r), in)
 }
 
 func (s *Server) handleQueueAdd(w http.ResponseWriter, r *http.Request) {
@@ -45,7 +46,7 @@ func (s *Server) handleQueueAdd(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.queueOrStart(w, th, memberFromReq(r), in, false)
+	s.queueOrStart(w, r.Context(), th, memberFromReq(r), in, false)
 }
 
 func (s *Server) handleQueueEdit(w http.ResponseWriter, r *http.Request) {
@@ -128,7 +129,7 @@ func (s *Server) handleQueueSendNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.broadcastQueue(thread)
-	s.steerOrStart(w, thread, memberFromReq(r), item.PromptInput)
+	s.steerOrStart(w, r.Context(), thread, memberFromReq(r), item.PromptInput)
 }
 
 // handleRewindThread edits a request: the conversation goes back to before it, with the files the turns since
@@ -149,7 +150,7 @@ func (s *Server) handleRewindThread(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "empty_prompt"})
 		return
 	}
-	lt, ok := s.reserveTurn(id)
+	lt, ok := s.reserveTurn(id, r.Context())
 	if !ok {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "thread_busy"})
 		return
@@ -210,7 +211,7 @@ func (s *Server) handleRevertTurn(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	// No turn may change the files while they are put back.
-	lt, ok := s.reserveTurn(id)
+	lt, ok := s.reserveTurn(id, r.Context())
 	if !ok {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "thread_busy"})
 		return
@@ -231,7 +232,7 @@ func (s *Server) handleRevertTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before, snapErr := s.snapshotWorkspace(r.Context(), turn.Before.Dir)
-	ctx, cancel := context.WithTimeout(context.Background(), checkpointTimeout)
+	ctx, cancel := context.WithTimeout(i18n.WithLang(context.Background(), i18n.FromContext(r.Context())), checkpointTimeout)
 	defer cancel()
 	res, err := s.checkpoints.Revert(ctx, turn)
 	if err != nil {
@@ -243,12 +244,24 @@ func (s *Server) handleRevertTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	content := fmt.Sprintf("파일 %d개의 변경을 되돌렸습니다.", len(res.Restored))
+	content := i18n.Tf(r.Context(),
+		"파일 %d개의 변경을 되돌렸습니다.",
+		"Reverted changes in %d file(s).",
+		len(res.Restored),
+	)
 	if target.Role == "system" {
-		content = fmt.Sprintf("되돌리기를 취소해 파일 %d개를 다시 적용했습니다.", len(res.Restored))
+		content = i18n.Tf(r.Context(),
+			"되돌리기를 취소해 파일 %d개를 다시 적용했습니다.",
+			"Undid the revert and reapplied %d file(s).",
+			len(res.Restored),
+		)
 	}
 	if len(res.Conflicts) > 0 {
-		content += fmt.Sprintf(" 그 뒤에 다시 바뀐 파일 %d개는 그대로 두었습니다.", len(res.Conflicts))
+		content += i18n.Tf(r.Context(),
+			" 그 뒤에 다시 바뀐 파일 %d개는 그대로 두었습니다.",
+			" Left %d file(s) untouched because they were modified afterward.",
+			len(res.Conflicts),
+		)
 	}
 	note := model.Message{ThreadID: id, Role: "system", Content: content, RevertOf: target.ID}
 	if snapErr != nil {
@@ -282,7 +295,7 @@ func (s *Server) decodePromptInput(w http.ResponseWriter, r *http.Request) (mode
 
 // steerOrStart sends input into the thread's running turn, or starts a turn with it when none runs. Input
 // the running turn no longer takes goes to the front of the queue, so it runs next.
-func (s *Server) steerOrStart(w http.ResponseWriter, th model.Thread, memberID string, in model.PromptInput) {
+func (s *Server) steerOrStart(w http.ResponseWriter, ctx context.Context, th model.Thread, memberID string, in model.PromptInput) {
 	if lt := s.turnFor(th.ID); lt != nil && s.steer(lt, in) {
 		response := map[string]any{"steered": true}
 		if current, err := s.store.GetThread(th.ID); err == nil {
@@ -291,7 +304,7 @@ func (s *Server) steerOrStart(w http.ResponseWriter, th model.Thread, memberID s
 		writeJSON(w, http.StatusOK, response)
 		return
 	}
-	s.queueOrStart(w, th, memberID, in, true)
+	s.queueOrStart(w, ctx, th, memberID, in, true)
 }
 
 // steer sends input into a running turn: through the agent when it takes input mid-call, otherwise by
@@ -304,7 +317,7 @@ func (s *Server) steer(lt *liveTurn, in model.PromptInput) bool {
 		return false
 	}
 	req := lt.req
-	_, _, attachments := s.attachmentInputs(in.Attachments)
+	_, _, attachments := s.attachmentInputs(lt.ctx, in.Attachments)
 	// The work log shows the input where it arrived, before whatever the agent does with it.
 	block := model.TurnBlock{
 		ID:      fmt.Sprintf("blk-usr-%d", s.seq.Add(1)),
@@ -319,7 +332,7 @@ func (s *Server) steer(lt *liveTurn, in model.PromptInput) bool {
 	}
 	lt.mu.Unlock()
 
-	prompt, images := s.expandInput(in)
+	prompt, images := s.expandInput(lt.ctx, in)
 	if len(images) == 0 && s.resolvePendingQuestionWithSteer(req.ThreadID, prompt) {
 		return true
 	}
@@ -340,10 +353,10 @@ func (s *Server) steer(lt *liveTurn, in model.PromptInput) bool {
 
 // queueOrStart puts input in the thread's queue while a turn runs, at the front when it should run next, or
 // starts a turn with it when none runs.
-func (s *Server) queueOrStart(w http.ResponseWriter, th model.Thread, memberID string, in model.PromptInput, front bool) {
+func (s *Server) queueOrStart(w http.ResponseWriter, ctx context.Context, th model.Thread, memberID string, in model.PromptInput, front bool) {
 	s.turnMu.Lock()
 	if s.turns[th.ID] == nil {
-		lt := newLiveTurn()
+		lt := newLiveTurn(ctx)
 		s.turns[th.ID] = lt
 		s.turnMu.Unlock()
 		started, err := s.startTurn(lt, th, memberID, in)
@@ -432,11 +445,11 @@ func startedResponse(started startedTurn) map[string]any {
 // the input joins the request. After that the call continues the interrupted work with it in the same
 // provider session. The request is repeated in case the session never got it, and the history, which now
 // holds the request, covers a session that has to start over.
-func (s *Server) withInput(req harness.TurnRequest, request string, inputs []model.PromptInput, first bool) harness.TurnRequest {
+func (s *Server) withInput(ctx context.Context, req harness.TurnRequest, request string, inputs []model.PromptInput, first bool) harness.TurnRequest {
 	var texts []string
 	var images []model.ImageInput
 	for _, in := range inputs {
-		text, inImages := s.expandInput(in)
+		text, inImages := s.expandInput(ctx, in)
 		if text != "" {
 			texts = append(texts, text)
 		}
@@ -444,15 +457,18 @@ func (s *Server) withInput(req harness.TurnRequest, request string, inputs []mod
 	}
 	added := strings.Join(texts, "\n\n")
 	if first {
-		req.Prompt += "\n\n[추가 지시]\n" + added
+		req.Prompt += "\n\n" + i18n.T(ctx, "[추가 지시]", "[Additional Instructions]") + "\n" + added
 		req.Images = slices.Concat(req.Images, images)
 		return req
 	}
-	req.Prompt = "[진행 중이던 요청]\n" + strings.TrimSpace(request) + "\n\n[작업 중 받은 지시]\n" + added +
-		"\n\n위 지시를 반영해 하던 작업을 이어서 진행하세요. 이미 끝낸 작업은 반복하지 마세요."
+	req.Prompt = i18n.Tf(ctx,
+		"[진행 중이던 요청]\n%s\n\n[작업 중 받은 지시]\n%s\n\n위 지시를 반영해 하던 작업을 이어서 진행하세요. 이미 끝낸 작업은 반복하지 마세요.",
+		"[In-progress request]\n%s\n\n[Instructions received during work]\n%s\n\nContinue the ongoing work taking these instructions into account. Do not repeat work already completed.",
+		strings.TrimSpace(request), added,
+	)
 	req.Images = images
 	msgs := s.store.ListMessages(req.ThreadID)
-	req.HistorySummary = historySummary(compactedHistory(msgs, len(msgs)))
+	req.HistorySummary = historySummary(ctx, compactedHistory(msgs, len(msgs)))
 	return req
 }
 
@@ -502,9 +518,9 @@ func (s *Server) handleForkThreadNative(w http.ResponseWriter, r *http.Request) 
 	if title == "" {
 		base := strings.TrimSpace(src.Title)
 		if base == "" {
-			base = "새 작업"
+			base = i18n.T(r.Context(), "새 작업", "New Thread")
 		}
-		title = base + " (분기)"
+		title = i18n.Tf(r.Context(), "%s (분기)", "%s (Fork)", base)
 	}
 	memberID := memberFromReq(r)
 	forkID := store.NewThreadID()
@@ -699,15 +715,15 @@ func (s *Server) revertMessages(msgs []model.Message) ([]string, []string, error
 }
 
 // historySummary is a conversation as plain text, for an agent session that starts without it.
-func historySummary(msgs []model.Message) string {
+func historySummary(ctx context.Context, msgs []model.Message) string {
 	var lines []string
 	for _, m := range msgs {
 		if summary := compactSummaryText(m); summary != "" {
-			text := compactSummaryPrefix + "\n" + summary
+			text := i18n.T(ctx, compactSummaryPrefix, compactSummaryPrefixEN) + "\n" + summary
 			if runes := []rune(text); len(runes) > historyMessageChars {
 				text = string(runes[:historyMessageChars]) + "…"
 			}
-			lines = append(lines, "참고: "+text)
+			lines = append(lines, i18n.T(ctx, "참고: ", "Note: ")+text)
 			continue
 		}
 		if isCompactionMessage(m) {
@@ -724,9 +740,9 @@ func historySummary(msgs []model.Message) string {
 		label := "Morph: "
 		switch m.Role {
 		case "user":
-			label = "사용자: "
+			label = i18n.T(ctx, "사용자: ", "User: ")
 		case "system":
-			label = "참고: "
+			label = i18n.T(ctx, "참고: ", "Note: ")
 		}
 		lines = append(lines, label+text)
 	}
@@ -741,7 +757,7 @@ func historySummary(msgs []model.Message) string {
 // the agent has not read yet, and returns them with the position where they start. Compaction markers are
 // excluded: native compaction needs no prompt note, and fallback compaction summaries reach a fresh session
 // cleanly through HistorySummary.
-func pendingNotes(msgs []model.Message) (string, int) {
+func pendingNotes(ctx context.Context, msgs []model.Message) (string, int) {
 	start := len(msgs)
 	for start > 0 && msgs[start-1].Role == "system" && !isCompactionMessage(msgs[start-1]) {
 		start--
@@ -754,7 +770,7 @@ func pendingNotes(msgs []model.Message) (string, int) {
 			paths = append(paths, change.Path)
 		}
 		if len(paths) > noteFileLimit {
-			paths = append(paths[:noteFileLimit], fmt.Sprintf("외 %d개", len(paths)-noteFileLimit))
+			paths = append(paths[:noteFileLimit], i18n.Tf(ctx, "외 %d개", "and %d more", len(paths)-noteFileLimit))
 		}
 		if len(paths) > 0 {
 			note += " (" + strings.Join(paths, ", ") + ")"

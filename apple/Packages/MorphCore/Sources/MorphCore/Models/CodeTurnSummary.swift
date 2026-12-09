@@ -51,42 +51,42 @@ public enum CodeStepKind: String, CaseIterable, Sendable {
     /// The word in front of a step in the live timeline and opened work log, as in "Read server.go".
     public var verb: String {
         switch self {
-        case .read: return "Read"
-        case .search: return "Search"
-        case .execute: return "Run"
-        case .edit: return "Edit"
-        case .web: return "Web"
-        case .browser: return "Browser"
-        case .agent: return "Agent"
-        case .other: return "Tool"
+        case .read: return L("Read")
+        case .search: return L("Search")
+        case .execute: return L("Run")
+        case .edit: return L("Edit")
+        case .web: return L("Web")
+        case .browser: return L("Browser")
+        case .agent: return L("Agent")
+        case .other: return L("Tool")
         }
     }
 
     /// What a running turn says while this step runs.
     public var runningLabel: String {
         switch self {
-        case .read: return "Reading"
-        case .search: return "Searching"
-        case .execute: return "Running"
-        case .edit: return "Editing"
-        case .web: return "Searching web"
-        case .browser: return "Using browser"
-        case .agent: return "Running subagent"
-        case .other: return "Working.."
+        case .read: return L("Reading")
+        case .search: return L("Searching")
+        case .execute: return L("Running")
+        case .edit: return L("Editing")
+        case .web: return L("Searching web")
+        case .browser: return L("Using browser")
+        case .agent: return L("Running subagent")
+        case .other: return L("Working..")
         }
     }
 
     /// Clean English fallback shown in an expanded step row when the step has no extra target text.
     public var fallbackDetail: String {
         switch self {
-        case .read: return "File"
-        case .search: return "Code search"
-        case .execute: return "Command"
-        case .edit: return "File edit"
-        case .web: return "Web search"
-        case .browser: return "Browser action"
-        case .agent: return "Subagent"
-        case .other: return "Tool call"
+        case .read: return L("File")
+        case .search: return L("Code search")
+        case .execute: return L("Command")
+        case .edit: return L("File edit")
+        case .web: return L("Web search")
+        case .browser: return L("Browser action")
+        case .agent: return L("Subagent")
+        case .other: return L("Tool call")
         }
     }
 }
@@ -172,8 +172,8 @@ public extension CodeTurnBlock {
     /// "Search" or "Scrape" for a web search or page read tool whose title holds only the query or URL.
     private var webToolAction: String? {
         guard CodeStepKind(block: self) == .web, provider != nil, let name = toolName?.lowercased() else { return nil }
-        if name.hasSuffix("web_search") { return "Search" }
-        if name.hasSuffix("web_scrape") { return "Scrape" }
+        if name.hasSuffix("web_search") { return L("Search") }
+        if name.hasSuffix("web_scrape") { return L("Scrape") }
         return nil
     }
 }
@@ -272,27 +272,27 @@ public enum CodeTurnSummary {
             switch kind {
             case .read:
                 let count = distinctFiles(group)
-                parts.append(count == 1 ? "Read 1 file" : "Read \(count) files")
+                parts.append(count == 1 ? L("Read 1 file") : L("Read %@ files", count))
             case .search:
-                parts.append(group.count == 1 ? "1 search" : "\(group.count) searches")
+                parts.append(group.count == 1 ? L("1 search") : L("%@ searches", group.count))
             case .execute:
-                parts.append(group.count == 1 ? "Ran 1 command" : "Ran \(group.count) commands")
+                parts.append(group.count == 1 ? L("Ran 1 command") : L("Ran %@ commands", group.count))
             case .edit:
                 let count = distinctFiles(group)
-                parts.append(count == 1 ? "Edited 1 file" : "Edited \(count) files")
+                parts.append(count == 1 ? L("Edited 1 file") : L("Edited %@ files", count))
             case .web:
-                parts.append(group.count == 1 ? "1 web search" : "\(group.count) web searches")
+                parts.append(group.count == 1 ? L("1 web search") : L("%@ web searches", group.count))
             case .browser:
-                parts.append(group.count == 1 ? "1 browser step" : "\(group.count) browser steps")
+                parts.append(group.count == 1 ? L("1 browser step") : L("%@ browser steps", group.count))
             case .agent:
-                parts.append(group.count == 1 ? "1 subagent" : "\(group.count) subagents")
+                parts.append(group.count == 1 ? L("1 subagent") : L("%@ subagents", group.count))
             case .other:
-                parts.append(group.count == 1 ? "1 tool" : "\(group.count) tools")
+                parts.append(group.count == 1 ? L("1 tool") : L("%@ tools", group.count))
             }
         }
         let failed = steps.filter(\.isFailed).count
         if failed > 0 {
-            parts.append("\(failed) failed")
+            parts.append(L("%@ failed", failed))
         }
         return parts.joined(separator: " · ")
     }
@@ -325,38 +325,38 @@ public enum CodeTurnSummary {
         }
         if let edits = byKind[.edit] {
             let count = distinctFiles(edits)
-            clauses.append(count == 1 ? "changed 1 file" : "changed \(count) files")
+            clauses.append(count == 1 ? L("changed 1 file") : L("changed %@ files", count))
         }
         if let execs = byKind[.execute] {
-            clauses.append(execs.count == 1 ? "ran 1 command" : "ran \(execs.count) commands")
+            clauses.append(execs.count == 1 ? L("ran 1 command") : L("ran %@ commands", execs.count))
         }
         if let reads = byKind[.read] {
             let count = distinctFiles(reads)
-            clauses.append(count == 1 ? "read 1 file" : "read \(count) files")
+            clauses.append(count == 1 ? L("read 1 file") : L("read %@ files", count))
         }
         if let searches = byKind[.search] {
-            clauses.append(searches.count == 1 ? "ran 1 search" : "ran \(searches.count) searches")
+            clauses.append(searches.count == 1 ? L("ran 1 search") : L("ran %@ searches", searches.count))
         }
         if let webs = byKind[.web] {
-            clauses.append(webs.count == 1 ? "searched the web" : "ran \(webs.count) web searches")
+            clauses.append(webs.count == 1 ? L("searched the web") : L("ran %@ web searches", webs.count))
         }
         if let browsers = byKind[.browser] {
-            clauses.append(browsers.count == 1 ? "used browser" : "ran \(browsers.count) browser steps")
+            clauses.append(browsers.count == 1 ? L("used browser") : L("ran %@ browser steps", browsers.count))
         }
         if let agents = byKind[.agent] {
-            clauses.append(agents.count == 1 ? "ran 1 subagent" : "ran \(agents.count) subagents")
+            clauses.append(agents.count == 1 ? L("ran 1 subagent") : L("ran %@ subagents", agents.count))
         }
         if let others = byKind[.other] {
             let remaining = others.filter { !integrationStepIDs.contains($0.id) }
             if !remaining.isEmpty {
-                clauses.append(remaining.count == 1 ? "performed 1 other action" : "performed \(remaining.count) other actions")
+                clauses.append(remaining.count == 1 ? L("performed 1 other action") : L("performed %@ other actions", remaining.count))
             }
         }
 
         var sentence = capitalizeFirst(joinNaturalList(clauses))
         let failed = steps.filter(\.isFailed).count
         if failed > 0 {
-            sentence = sentence.isEmpty ? "\(failed) failed" : "\(sentence), \(failed) failed"
+            sentence = sentence.isEmpty ? L("%@ failed", failed) : L("%1$@, %2$@ failed", sentence, failed)
         }
         return sentence
     }
@@ -388,9 +388,9 @@ public enum CodeTurnSummary {
             if let pattern = firstNonFlagToken(tokens.dropFirst()) {
                 let clean = pattern.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
                 let clipped = clean.count > 36 ? String(clean.prefix(36)) + "…" : clean
-                return "Search \"\(clipped)\""
+                return L("Search \"%@\"", clipped)
             }
-            return "Search files"
+            return L("Search files")
         case "git":
             let sub = firstGitSubcommand(tokens.dropFirst())
             return sub.isEmpty ? "git" : "git \(sub)"
@@ -417,31 +417,31 @@ public enum CodeTurnSummary {
         case "wrangler":
             return tokens.count >= 2 ? "wrangler \(tokens[1])" : "wrangler"
         case "ls", "find", "tree":
-            return "List files"
+            return L("List files")
         case "ps", "pgrep":
-            return "Check processes"
+            return L("Check processes")
         case "cat", "sed", "head", "tail":
             if let file = lastPathLikeToken(tokens.dropFirst()) {
                 return "Read \(URL(fileURLWithPath: file).lastPathComponent)"
             }
-            return "Read output"
+            return L("Read output")
         case "python", "python3":
             if tokens.contains("-c") || line.contains("<<") {
-                return "Run Python script"
+                return L("Run Python script")
             }
             if let script = firstNonFlagToken(tokens.dropFirst()) {
                 return "python \(URL(fileURLWithPath: script).lastPathComponent)"
             }
-            return "Run Python"
+            return L("Run Python")
         case "ssh":
             if let host = firstNonFlagToken(tokens.dropFirst()) {
                 return "SSH \(host)"
             }
             return "SSH"
         case "scp":
-            return "Copy files via SSH"
+            return L("Copy files via SSH")
         case "curl":
-            return "HTTP request"
+            return L("HTTP request")
         default:
             break
         }
@@ -452,10 +452,10 @@ public enum CodeTurnSummary {
         switch parts.count {
         case 0: return ""
         case 1: return parts[0]
-        case 2: return "\(parts[0]) and \(parts[1])"
+        case 2: return L("%1$@ and %2$@", parts[0], parts[1])
         default:
             let head = parts.dropLast().joined(separator: ", ")
-            return "\(head), and \(parts.last!)"
+            return L("%1$@, and %2$@", head, parts.last!)
         }
     }
 
@@ -597,43 +597,43 @@ public enum CodeTurnSummary {
         isCancelling: Bool = false
     ) -> String {
         if isCancelling {
-            return "Stopping.."
+            return L("Stopping..")
         }
         if let question {
             let label = question.questions.first?.header ?? question.title ?? "Question"
-            return "Waiting for answer · \(label)"
+            return L("Waiting for answer · %@", label)
         }
         if let approval {
-            return "Waiting for approval · \(approval.title)"
+            return L("Waiting for approval · %@", approval.title)
         }
         if let pendingSecret = entries.last(where: { $0.isSecretRequest && ($0.status == nil || $0.status == "pending" || $0.status == "running") }) {
             let label = (pendingSecret.secretLabel ?? pendingSecret.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return label.isEmpty ? "Waiting for secret" : "Waiting for secret · \(label)"
+            return label.isEmpty ? L("Waiting for secret") : L("Waiting for secret · %@", label)
         }
         if entries.contains(where: { $0.kind == "compaction" && $0.isRunning }) {
-            return "컨텍스트 압축 중"
+            return L("Compacting context")
         }
         let runningSteps = entries.filter { $0.isStep && $0.isRunning }
         let runningAgents = runningSteps.filter { CodeStepKind(block: $0) == .agent }
         if runningAgents.count >= 2 {
-            return "Running \(runningAgents.count) subagents.."
+            return L("Running %@ subagents..", runningAgents.count)
         }
         if let lastRunning = runningSteps.last {
             return runningStatus(for: lastRunning)
         }
         if let last = entries.last, last.isHTMLPreview, last.isRunning {
             let title = (last.previewTitle ?? last.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return title.isEmpty ? "Rendering preview.." : "Rendering preview · \(title)"
+            return title.isEmpty ? L("Rendering preview..") : L("Rendering preview · %@", title)
         }
         if let last = entries.last(where: { $0.kind != "local_approval" && $0.kind != "question" && $0.kind != "html_preview" && $0.kind != "secret_request" }) {
             if last.kind == "thinking" {
-                return thinkingTitle(last.content ?? "") ?? "Thinking.."
+                return thinkingTitle(last.content ?? "") ?? L("Thinking..")
             }
             if last.kind == "user_input" {
-                return "Applying follow-up.."
+                return L("Applying follow-up..")
             }
         }
-        return "Working.."
+        return L("Working..")
     }
 
     /// Splits a running turn's entries for live Codex-style display: commentary notes and tool steps stay visible
@@ -706,29 +706,29 @@ public enum CodeTurnSummary {
              "run_command", "grep_search", "find_by_name", "search_web", "web_search":
             return ""
         case "define_subagent":
-            return "Define subagent"
+            return L("Define subagent")
         case "manage_subagents":
-            return "Check subagents"
+            return L("Check subagents")
         case "send_message":
-            return "Message subagent"
+            return L("Message subagent")
         case "run_workflow":
-            return "Run workflow"
+            return L("Run workflow")
         case "update_steps":
-            return "Update plan"
+            return L("Update plan")
         case "ask_question":
-            return "Ask question"
+            return L("Ask question")
         case "manage_task":
-            return "Check task"
+            return L("Check task")
         case "schedule":
-            return "Schedule task"
+            return L("Schedule task")
         case "html_preview", "html_render":
-            return "Render preview"
+            return L("Render preview")
         case "request_secret":
-            return "Request secret"
+            return L("Request secret")
         case "watch_pr":
-            return "Watch PR"
+            return L("Watch PR")
         case "list_resources", "read_resource":
-            return "Read resource"
+            return L("Read resource")
         default:
             break
         }
@@ -801,10 +801,10 @@ public enum CodeTurnSummary {
         }
         let normalized = extracted.lowercased()
         switch normalized {
-        case "morph_plugins_status": return "Check connected plugins"
-        case "morph_plugin_search": return "Search plugin tools"
-        case "morph_plugin_call": return "Call plugin tool"
-        case "morph_wait_approval": return "Wait for approval"
+        case "morph_plugins_status": return L("Check connected plugins")
+        case "morph_plugin_search": return L("Search plugin tools")
+        case "morph_plugin_call": return L("Call plugin tool")
+        case "morph_wait_approval": return L("Wait for approval")
         default: break
         }
         let mappings: [(prefix: String, service: String)] = [
@@ -908,46 +908,46 @@ public enum CodeTurnSummary {
     public static func activity(_ entries: [CodeTurnBlock], approval: CodeApproval?, question: CodeUserQuestion? = nil) -> String {
         if let question {
             let label = question.questions.first?.header ?? question.title ?? "Question"
-            return "Waiting for answer · \(label)"
+            return L("Waiting for answer · %@", label)
         }
         if let approval {
-            return "Waiting for approval · \(approval.title)"
+            return L("Waiting for approval · %@", approval.title)
         }
         guard let last = entries.last(where: { $0.kind != "local_approval" && $0.kind != "question" }) else {
-            return "Working.."
+            return L("Working..")
         }
         if last.isStep {
             // A finished step leaves the model deciding what to do next.
-            guard last.isRunning else { return "Thinking.." }
+            guard last.isRunning else { return L("Thinking..") }
             return runningStatus(for: last)
         }
         switch last.kind {
         case "thinking":
-            return thinkingTitle(last.content ?? "") ?? "Thinking.."
+            return thinkingTitle(last.content ?? "") ?? L("Thinking..")
         case "text":
-            return "Writing response.."
+            return L("Writing response..")
         case "user_input":
-            return "Applying follow-up.."
+            return L("Applying follow-up..")
         case "html_preview":
             let title = (last.previewTitle ?? last.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return title.isEmpty ? "Rendering preview.." : "Rendering preview · \(title)"
+            return title.isEmpty ? L("Rendering preview..") : L("Rendering preview · %@", title)
         case "secret_request":
             if last.status == nil || last.status == "pending" || last.status == "running" {
                 let label = (last.secretLabel ?? last.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                return label.isEmpty ? "Waiting for secret" : "Waiting for secret · \(label)"
+                return label.isEmpty ? L("Waiting for secret") : L("Waiting for secret · %@", label)
             }
-            return "Working.."
+            return L("Working..")
         case "compaction":
-            return last.isRunning ? "컨텍스트 압축 중" : "컨텍스트 압축됨"
+            return last.isRunning ? L("Compacting context") : L("Context compacted")
         default:
-            return "Working.."
+            return L("Working..")
         }
     }
 
     /// Concise single-line label for a context compaction divider
     /// (e.g. "컨텍스트 압축됨" or "컨텍스트 압축됨 · 182k → 31k").
     public static func compactionLabel(for meta: CodeCompactionMeta?) -> String {
-        let base = "컨텍스트 압축됨"
+        let base = L("Context compacted")
         guard let meta else { return base }
         let pre = meta.preTokens ?? 0
         let post = meta.postTokens ?? 0
@@ -1000,10 +1000,10 @@ public enum CodeTurnSummary {
         }
         if total < 3600 {
             let rest = total % 60
-            return rest == 0 ? "\(total / 60)m" : "\(total / 60)m \(rest)s"
+            return rest == 0 ? "\(total / 60)m" : L("%1$@m %2$@s", total / 60, rest)
         }
         let minutes = (total % 3600) / 60
-        return minutes == 0 ? "\(total / 3600)h" : "\(total / 3600)h \(minutes)m"
+        return minutes == 0 ? "\(total / 3600)h" : L("%1$@h %2$@m", total / 3600, minutes)
     }
 
     /// A running turn's elapsed time for its tab: "0:42", "1:23", "1:02:05".

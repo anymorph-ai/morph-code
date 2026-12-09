@@ -178,7 +178,7 @@ final class MorphVoiceDictator {
     #if canImport(AVFoundation)
     private func beginCaptureAndConnect(session current: Int, forceRefresh: Bool) {
         guard Self.hasMicrophoneUsageDescription() else {
-            fail("앱에 마이크 권한 설명이 없어 받아쓰기를 시작할 수 없습니다.", preserveTranscript: false)
+            fail(L("Cannot start dictation because the app is missing a microphone usage description."), preserveTranscript: false)
             return
         }
         do {
@@ -196,7 +196,7 @@ final class MorphVoiceDictator {
             startElapsedClock(session: current)
         } catch {
             pipeline.teardown()
-            fail("실시간 음성 인식을 시작하지 못했습니다. \(error.localizedDescription)", preserveTranscript: false)
+            fail(L("Failed to start live voice dictation. %@", error.localizedDescription), preserveTranscript: false)
             return
         }
 
@@ -220,7 +220,7 @@ final class MorphVoiceDictator {
 
             guard let self, self.session == current, self.phase == .recording || self.phase == .finalizing else { return }
             guard let url = URL(string: resolved.session.wsUrl) else {
-                self.fail("음성 인식 서버 주소가 올바르지 않습니다.", preserveTranscript: !self.liveTranscript.isEmpty)
+                self.fail(L("Invalid voice dictation server URL."), preserveTranscript: !self.liveTranscript.isEmpty)
                 return
             }
 
@@ -256,7 +256,7 @@ final class MorphVoiceDictator {
     }
     #else
     private func beginCaptureAndConnect(session current: Int, forceRefresh: Bool) {
-        fail("이 기기에서는 실시간 받아쓰기를 지원하지 않습니다.", preserveTranscript: false)
+        fail(L("Live dictation is not supported on this device."), preserveTranscript: false)
     }
     #endif
 
@@ -304,7 +304,7 @@ final class MorphVoiceDictator {
             #endif
         }
         if let errMessage = accumulator.apply(event) {
-            fail("음성 인식 오류: \(errMessage)", preserveTranscript: !liveTranscript.isEmpty)
+            fail(L("Voice recognition error: %@", errMessage), preserveTranscript: !liveTranscript.isEmpty)
             return
         }
         let updated = accumulator.transcript
@@ -337,7 +337,7 @@ final class MorphVoiceDictator {
         case .finalizing:
             finishKeepingTranscript()
         case .connecting, .recording:
-            let reason = (message?.isEmpty == false) ? message! : "실시간 음성 연결이 끊어졌습니다."
+            let reason = (message?.isEmpty == false) ? message! : L("Live voice connection lost.")
             fail(reason, preserveTranscript: !liveTranscript.isEmpty)
         }
     }
@@ -384,13 +384,13 @@ final class MorphVoiceDictator {
     private static func friendlySessionError(_ error: Error) -> String {
         if case let SyncError.httpStatus(code, body) = error {
             if code == 503 || body?.contains("voice_transcription_not_configured") == true {
-                return "서버에 Azure 실시간 음성 인식이 설정되지 않았습니다."
+                return L("Azure live speech recognition is not configured on the server.")
             }
             if code == 401 || code == 403 {
-                return "로그인 세션을 확인한 뒤 음성 인식을 다시 시도해 주세요."
+                return L("Check your sign-in session and try voice input again.")
             }
         }
-        return "실시간 음성 인식 세션을 열지 못했습니다. \(error.localizedDescription)"
+        return L("Failed to open live voice session. %@", error.localizedDescription)
     }
 
     // MARK: - Microphone Permission
@@ -416,19 +416,19 @@ final class MorphVoiceDictator {
     nonisolated private static func authorizeMicrophone() async -> String? {
         #if canImport(AVFoundation)
         guard hasMicrophoneUsageDescription() else {
-            return "앱에 마이크 권한 설명이 없어 받아쓰기를 시작할 수 없습니다."
+            return L("Cannot start dictation because the app is missing a microphone usage description.")
         }
         let granted = await microphoneAuthorization()
         guard granted else {
             #if os(macOS)
-            return "마이크 권한이 꺼져 있습니다. 시스템 설정 > 개인정보 보호 및 보안 > 마이크에서 Morph를 허용해 주세요."
+            return L("Microphone access is turned off. Allow Morph in System Settings > Privacy & Security > Microphone.")
             #else
-            return "마이크 권한이 꺼져 있습니다. 설정 > Morph에서 마이크 접근을 허용해 주세요."
+            return L("Microphone access is turned off. Allow microphone access in Settings > Morph.")
             #endif
         }
         return nil
         #else
-        return "이 기기에서는 받아쓰기를 지원하지 않습니다."
+        return L("Dictation is not supported on this device.")
         #endif
     }
 
@@ -478,8 +478,8 @@ final class MorphRealtimeAudioPipeline: @unchecked Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .noInput: return "사용할 수 있는 마이크 입력이 없습니다."
-            case .converterUnavailable: return "오디오 포맷 변환기를 초기화하지 못했습니다."
+            case .noInput: return L("No microphone input available.")
+            case .converterUnavailable: return L("Failed to initialize audio format converter.")
             }
         }
     }

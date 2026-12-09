@@ -17,9 +17,9 @@ enum MorphPreviewViewport: String, CaseIterable, Identifiable, Hashable {
 
     var title: String {
         switch self {
-        case .desktop: return "Desktop"
-        case .tablet: return "Tablet"
-        case .mobile: return "Mobile"
+        case .desktop: return L("Desktop")
+        case .tablet: return L("Tablet")
+        case .mobile: return L("Mobile")
         }
     }
 
@@ -51,9 +51,9 @@ enum MorphPreviewAppearance: String, CaseIterable, Identifiable, Hashable {
 
     var title: String {
         switch self {
-        case .system: return "시스템"
-        case .light: return "라이트"
-        case .dark: return "다크"
+        case .system: return L("System")
+        case .light: return L("Light")
+        case .dark: return L("Dark")
         }
     }
 
@@ -596,7 +596,7 @@ struct MorphWebPreviewView: View {
         if let project {
             content(projectId: project.id)
         } else {
-            Text("프로젝트를 선택하면 프리뷰를 열 수 있습니다.")
+            Text(L("Select a project to open Preview."))
                 .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .padding(14)
@@ -643,17 +643,17 @@ struct MorphWebPreviewView: View {
 
     private func navigationBar(projectId: String) -> some View {
         HStack(spacing: 4) {
-            iconButton("chevron.left", help: "뒤로") { model.goBack() }
+            iconButton("chevron.left", help: L("Back")) { model.goBack() }
                 .disabled(!model.canGoBack)
-            iconButton("chevron.right", help: "앞으로") { model.goForward() }
+            iconButton("chevron.right", help: L("Forward")) { model.goForward() }
                 .disabled(!model.canGoForward)
-            iconButton(model.isLoading ? "xmark" : "arrow.clockwise", help: "새로고침") { model.reload() }
+            iconButton(model.isLoading ? "xmark" : "arrow.clockwise", help: L("Refresh")) { model.reload() }
 
             AnymorphTextField(Self.defaultURL, text: $urlDraft, appearance: .outlined) {
                 submitURL(projectId: projectId)
             }
 
-            iconButton("arrow.up.right.square", help: "외부 브라우저에서 열기") {
+            iconButton("arrow.up.right.square", help: L("Open in External Browser")) {
                 guard let url = Self.normalizedURL(model.currentURL.isEmpty ? urlDraft : model.currentURL) else { return }
                 openURL(url)
             }
@@ -716,8 +716,8 @@ struct MorphWebPreviewView: View {
                         .foregroundStyle(appearance == .system ? AnymorphColor.fgSecondary : AnymorphColor.fgPrimary)
                 }
                 .anymorphButton(size: .inline, appearance: appearance == .system ? .ghost : .light, iconOnly: true)
-                .help("Appearance: \(appearance.title) (click to switch)")
-                .accessibilityLabel("Appearance \(appearance.title)")
+                .help(L("Appearance: %@ (click to switch)", appearance.title))
+                .accessibilityLabel(L("Appearance %@", appearance.title))
 
                 Button {
                     if devRunning {
@@ -729,12 +729,12 @@ struct MorphWebPreviewView: View {
                     HStack(spacing: 4) {
                         Image(systemName: devRunning ? "stop.fill" : "play.fill")
                             .font(.system(size: 8, weight: .semibold))
-                        Text(devRunning ? "Stop Dev" : "Dev")
+                        Text(devRunning ? L("Stop Dev") : L("Dev"))
                     }
                 }
                 .anymorphButton(size: .inline, appearance: .light)
                 .fixedSize()
-                .help(devScript(projectId: projectId).map { "\($0.name): \($0.command)" } ?? "Open terminal if no dev script is configured")
+                .help(devScript(projectId: projectId).map { "\($0.name): \($0.command)" } ?? L("Open terminal if no dev script is configured"))
 
                 Button {
                     model.setPicker(!model.isPickerActive)
@@ -742,12 +742,12 @@ struct MorphWebPreviewView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "cursorarrow.rays")
                             .font(.system(size: 10.5, weight: .medium))
-                        Text("Inspect")
+                        Text(L("Inspect"))
                     }
                 }
                 .anymorphButton(size: .inline, appearance: model.isPickerActive ? .solid : .light)
                 .fixedSize()
-                .help("Pick a page element to reference in the composer (Esc to cancel)")
+                .help(L("Pick a page element to reference in the composer (Esc to cancel)"))
                 .accessibilityAddTraits(model.isPickerActive ? .isSelected : [])
 
                 Button {
@@ -763,7 +763,7 @@ struct MorphWebPreviewView: View {
                 }
                 .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
                 .disabled(isCapturing)
-                .help("Copy screenshot to clipboard and attach to composer")
+                .help(L("Copy screenshot to clipboard and attach to composer"))
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
@@ -798,14 +798,14 @@ struct MorphWebPreviewView: View {
 
             if let error = model.loadError {
                 VStack(spacing: 8) {
-                    Text("Unable to load page")
+                    Text(L("Unable to load page"))
                         .anymorphText(.footnote, weight: .strong, color: AnymorphColor.fgPrimary)
                     Text(error)
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                         .multilineTextAlignment(.center)
-                    Text("Make sure your dev server is running.")
+                    Text(L("Make sure your dev server is running."))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
-                    Button("Retry") { model.reload() }
+                    Button(L("Retry")) { model.reload() }
                         .anymorphButton(size: .md, appearance: .light)
                 }
                 .padding(16)
@@ -833,13 +833,13 @@ struct MorphWebPreviewView: View {
                         Image(systemName: isConsoleOpen ? "chevron.down" : "chevron.up")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(AnymorphColor.fgQuaternary)
-                        Text("Console & Network")
+                        Text(L("Console & Network"))
                             .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                             .lineLimit(1)
                             .fixedSize()
-                        if errors > 0 { AnymorphBadge("에러 \(errors)") }
-                        if warnings > 0 { AnymorphBadge("경고 \(warnings)") }
-                        if network > 0 { AnymorphBadge("네트워크 \(network)") }
+                        if errors > 0 { AnymorphBadge(L("Errors %@", errors)) }
+                        if warnings > 0 { AnymorphBadge(L("Warnings %@", warnings)) }
+                        if network > 0 { AnymorphBadge(L("Network %@", network)) }
                         Spacer(minLength: 4)
                     }
                     .contentShape(Rectangle())
@@ -847,11 +847,11 @@ struct MorphWebPreviewView: View {
                 .buttonStyle(.morphPlain)
 
                 if isConsoleOpen {
-                    Button("지우기") { state.clearPreviewConsoleEntries(projectId: projectId) }
+                    Button(L("Clear")) { state.clearPreviewConsoleEntries(projectId: projectId) }
                         .anymorphButton(size: .inline, appearance: .ghost)
                         .disabled(entries.isEmpty)
                 }
-                Button("Send errors to agent") { sendErrorsToAgent(entries: entries) }
+                Button(L("Send errors to agent")) { sendErrorsToAgent(entries: entries) }
                     .anymorphButton(size: .inline, appearance: .light)
                     .fixedSize()
                     .disabled(errors + network + warnings == 0)
@@ -863,7 +863,7 @@ struct MorphWebPreviewView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if entries.isEmpty {
-                            Text("No console errors or failed requests recorded.")
+                            Text(L("No console errors or failed requests recorded."))
                                 .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                                 .padding(.vertical, 8)
                         }
@@ -957,14 +957,14 @@ struct MorphWebPreviewView: View {
         let threadId = thread?.id
         guard let script = devScript(projectId: projectId) else {
             state.codeInspectorSection = .terminal
-            state.showInfo("dev 스크립트가 없어 터미널을 열었습니다. 서버를 직접 실행해 주세요.")
+            state.showInfo(L("No dev script found, so Terminal was opened. Start the server manually."))
             return
         }
         let scope = state.codeTerminalKey(projectId: projectId, threadId: threadId)
         let sessionKey = devSessionKey(projectId: projectId)
         var tabs = state.terminalTabs(projectId: projectId, threadId: threadId)
         if !tabs.contains(where: { $0.id == Self.devServerTabId }) {
-            tabs.append(CodeTerminalTab(id: Self.devServerTabId, title: "Dev Server", sessionKey: sessionKey))
+            tabs.append(CodeTerminalTab(id: Self.devServerTabId, title: L("Dev Server"), sessionKey: sessionKey))
             state.codeTerminalTabsByScope[scope] = tabs
         }
         Task {
@@ -986,12 +986,12 @@ struct MorphWebPreviewView: View {
         Task {
             defer { isCapturing = false }
             guard let data = await model.snapshotPNG() else {
-                state.showError("프리뷰 스크린샷을 찍지 못했습니다.")
+                state.showError(L("Failed to capture Preview screenshot."))
                 return
             }
             Self.copyImageToClipboard(data)
-            state.sendPreviewContextToComposer(text: "[프리뷰 스크린샷] \(url)", imageData: data, imageName: "preview.png", threadId: threadId)
-            state.showInfo("스크린샷을 클립보드에 복사하고 입력창에 첨부했습니다.")
+            state.sendPreviewContextToComposer(text: L("[Preview Screenshot] %@", url), imageData: data, imageName: "preview.png", threadId: threadId)
+            state.showInfo(L("Screenshot copied to clipboard and attached to the composer."))
             capturedRecently = true
             Task {
                 try? await Task.sleep(for: .seconds(1.5))
@@ -1023,14 +1023,7 @@ struct MorphWebPreviewView: View {
             }
             return line
         }
-        let text = """
-        [프리뷰 콘솔] \(url)
-        프리뷰에서 아래 브라우저 에러와 실패한 요청이 났습니다. 원인을 찾아 고쳐 주세요.
-
-        ```text
-        \(lines.joined(separator: "\n"))
-        ```
-        """
+        let text = L("[Preview Console] %1$@\nThe following browser errors and failed requests occurred in the preview. Please investigate and fix them.\n\n```text\n%2$@\n```", url, lines.joined(separator: "\n"))
         state.sendPreviewContextToComposer(text: text, threadId: thread?.id)
     }
 
@@ -1063,14 +1056,14 @@ struct MorphWebPreviewView: View {
     static func elementContext(_ body: [String: Any]) -> String {
         func string(_ key: String) -> String { (body[key] as? String) ?? "" }
         func number(_ key: String) -> Int { (body[key] as? NSNumber)?.intValue ?? 0 }
-        var lines = ["[프리뷰 요소] \(string("url"))"]
-        lines.append("- 선택자: `\(string("selector"))`")
-        var identity = "- 태그: `\(string("tagName"))`"
+        var lines = [L("[Preview Element] %@", string("url"))]
+        lines.append(L("- Selector: `%@`", string("selector")))
+        var identity = L("- Tag: `%@`", string("tagName"))
         if !string("id").isEmpty { identity += ", id: `\(string("id"))`" }
         if !string("className").isEmpty { identity += ", class: `\(string("className"))`" }
         lines.append(identity)
-        lines.append("- 위치와 크기: (\(number("x")), \(number("y"))), \(number("width"))×\(number("height"))")
-        if !string("text").isEmpty { lines.append("- 텍스트: \"\(string("text"))\"") }
+        lines.append(L("- Position & Size: (%1$@, %2$@), %3$@×%4$@", number("x"), number("y"), number("width"), number("height")))
+        if !string("text").isEmpty { lines.append(L("- Text: \"%@\"", string("text"))) }
         if !string("html").isEmpty {
             lines.append("")
             lines.append("```html\n\(string("html"))\n```")

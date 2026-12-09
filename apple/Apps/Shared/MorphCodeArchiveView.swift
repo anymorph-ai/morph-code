@@ -33,7 +33,7 @@ struct MorphCodeArchiveView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 if !state.archivedCodeThreads.isEmpty || !state.snoozedCodeThreads.isEmpty {
-                    AnymorphTextField("보관함 검색", text: $query, leadingSystemImage: "magnifyingglass", appearance: .filled)
+                    AnymorphTextField(L("Search archive"), text: $query, leadingSystemImage: "magnifyingglass", appearance: .filled)
                         .padding(.horizontal, 12)
                         .padding(.top, 8)
                         .padding(.bottom, 6)
@@ -42,13 +42,13 @@ struct MorphCodeArchiveView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(AnymorphColor.bgBase)
-            .navigationTitle("보관함")
+            .navigationTitle(L("Archive"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("완료") { dismiss() }
+                    Button(L("Done")) { dismiss() }
                         .font(AnymorphFonts.font(.body, weight: .emphasis))
                 }
             }
@@ -75,9 +75,9 @@ struct MorphCodeArchiveView: View {
         if !hasAny {
             VStack(spacing: 8) {
                 MorphTileIcon("archivebox", size: 40)
-                Text("보관한 스레드가 없습니다")
+                Text(L("No archived threads"))
                     .anymorphText(.callout, weight: .emphasis, color: AnymorphColor.fgSecondary)
-                Text("스레드를 보관하면 여기에서 다시 찾거나 목록으로 되돌릴 수 있습니다.")
+                Text(L("Archived threads appear here so you can find or unarchive them later."))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
@@ -85,20 +85,20 @@ struct MorphCodeArchiveView: View {
         } else if archived.isEmpty && snoozed.isEmpty {
             VStack(spacing: 8) {
                 MorphTileIcon("magnifyingglass", size: 36)
-                Text("일치하는 스레드가 없습니다")
+                Text(L("No matching threads"))
                     .anymorphText(.callout, weight: .emphasis, color: AnymorphColor.fgSecondary)
             }
         } else {
             List {
                 if !snoozed.isEmpty {
-                    sectionHeader("나중에 보기", count: snoozed.count)
+                    sectionHeader(L("Snoozed"), count: snoozed.count)
                     ForEach(snoozed) { thread in
                         snoozedRow(thread)
                     }
                 }
                 if !archived.isEmpty {
                     if !snoozed.isEmpty {
-                        sectionHeader("보관됨", count: archived.count)
+                        sectionHeader(L("Archived"), count: archived.count)
                     }
                     ForEach(archived) { thread in
                         archivedRow(thread)
@@ -155,8 +155,8 @@ struct MorphCodeArchiveView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.morphPlain)
-                .help("목록으로 되돌리기")
-                .accessibilityLabel("목록으로 되돌리기")
+                .help(L("Unarchive"))
+                .accessibilityLabel(L("Unarchive"))
                 #endif
             }
         )
@@ -167,13 +167,13 @@ struct MorphCodeArchiveView: View {
             Button {
                 restore(thread)
             } label: {
-                Label("되돌리기", systemImage: "tray.and.arrow.up")
+                Label(L("Revert"), systemImage: "tray.and.arrow.up")
             }
             .tint(AnymorphColor.swipePrimary)
             Button {
                 threadPendingDelete = thread
             } label: {
-                Label("삭제", systemImage: "trash")
+                Label(L("Remove"), systemImage: "trash")
             }
             .tint(AnymorphColor.swipeSecondary)
         }
@@ -181,13 +181,13 @@ struct MorphCodeArchiveView: View {
             Button {
                 restore(thread)
             } label: {
-                Label("목록으로 되돌리기", systemImage: "tray.and.arrow.up")
+                Label(L("Unarchive"), systemImage: "tray.and.arrow.up")
             }
             Divider()
             Button(role: .destructive) {
                 threadPendingDelete = thread
             } label: {
-                Label("삭제", systemImage: "trash")
+                Label(L("Remove"), systemImage: "trash")
             }
         }
     }
@@ -197,7 +197,7 @@ struct MorphCodeArchiveView: View {
         let untilLabel = thread.snoozedUntil.map { MorphPalette.listTimeLabel($0) }
         return MorphSidebarRow(
             thread.title,
-            subtitle: [project, untilLabel.map { "\($0)까지 보류" } ?? "나중에 보기"].compactMap { $0 }.joined(separator: " · "),
+            subtitle: [project, untilLabel.map { L("Snoozed until %@", $0) } ?? L("Snoozed")].compactMap { $0 }.joined(separator: " · "),
             action: { onOpenThread(thread) },
             leading: {
                 Image(systemName: "moon.zzz")
@@ -207,7 +207,7 @@ struct MorphCodeArchiveView: View {
                     .frame(width: 18)
             },
             trailing: {
-                Button("보류 해제") {
+                Button(L("Unsnooze")) {
                     unsnooze(thread)
                 }
                 .morphPill(.secondary)
@@ -220,13 +220,13 @@ struct MorphCodeArchiveView: View {
             Button {
                 unsnooze(thread)
             } label: {
-                Label("보류 해제", systemImage: "sun.max")
+                Label(L("Unsnooze"), systemImage: "sun.max")
             }
             .tint(AnymorphColor.swipePrimary)
             Button {
                 archiveFromSnooze(thread)
             } label: {
-                Label("보관", systemImage: "archivebox")
+                Label(L("Archive__v2"), systemImage: "archivebox")
             }
             .tint(AnymorphColor.swipeSecondary)
         }
@@ -234,18 +234,18 @@ struct MorphCodeArchiveView: View {
             Button {
                 unsnooze(thread)
             } label: {
-                Label("보류 해제", systemImage: "sun.max")
+                Label(L("Unsnooze"), systemImage: "sun.max")
             }
             Button {
                 archiveFromSnooze(thread)
             } label: {
-                Label("보관", systemImage: "archivebox")
+                Label(L("Archive__v2"), systemImage: "archivebox")
             }
             Divider()
             Button(role: .destructive) {
                 threadPendingDelete = thread
             } label: {
-                Label("삭제", systemImage: "trash")
+                Label(L("Remove"), systemImage: "trash")
             }
         }
     }

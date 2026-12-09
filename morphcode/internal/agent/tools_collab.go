@@ -280,6 +280,7 @@ func execSubagentTool(ctx context.Context, env ToolEnv, rawArgs json.RawMessage)
 		ReadOnly:        readOnly,
 		ModelOverride:   strings.TrimSpace(args.Model),
 		HarnessOverride: strings.ToLower(strings.TrimSpace(args.Harness)),
+		AccessMode:      env.AccessMode,
 	})
 	if err != nil {
 		return toolErr("subagent (%s) failed: %v", role, err)
