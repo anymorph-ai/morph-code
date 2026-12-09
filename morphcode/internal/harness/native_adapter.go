@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/agent"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/router"
 )
@@ -256,7 +257,7 @@ func (a *NativeAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 				return true, model.AccessDefaultPermissions, false, "", nil
 			}
 			if strings.TrimSpace(title) == "" {
-				title = "구현 계획 승인"
+				title = i18n.T(pCtx, "구현 계획 승인", "Approve Implementation Plan")
 			}
 			outcome, err := req.requestApproval(pCtx, ToolApprovalRequest{
 				ThreadID:    req.ThreadID,
@@ -285,7 +286,7 @@ func (a *NativeAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 
 	promptText := strings.TrimSpace(req.Prompt)
 	if isFresh && len(sess.Messages) == 0 && strings.TrimSpace(req.HistorySummary) != "" {
-		promptText = PromptWithHistory(req.HistorySummary, promptText)
+		promptText = PromptWithHistoryCtx(ctx, req.HistorySummary, promptText)
 	}
 	userBlocks := make([]agent.ContentBlock, 0, 1+len(req.Images))
 	if promptText != "" {
@@ -433,7 +434,7 @@ func (a *NativeAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 			blk := &model.TurnBlock{
 				ID:           getBlockID(tc.ID),
 				Kind:         blkKind,
-				Title:        agent.ToolDisplayTitle(tc.Name, tc.Arguments),
+				Title:        agent.ToolDisplayTitleCtx(ctx, tc.Name, tc.Arguments),
 				Status:       "running",
 				Command:      cmdPreview,
 				ToolKind:     def.Kind,
@@ -459,7 +460,7 @@ func (a *NativeAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 				Block: &model.TurnBlock{
 					ID:       getBlockID(tc.ID),
 					Kind:     model.BlockTerminal,
-					Title:    agent.ToolDisplayTitle(tc.Name, tc.Arguments),
+					Title:    agent.ToolDisplayTitleCtx(ctx, tc.Name, tc.Arguments),
 					Status:   "running",
 					Command:  cmdPreview,
 					Stdout:   stdout,
@@ -498,7 +499,7 @@ func (a *NativeAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 				Block: &model.TurnBlock{
 					ID:           getBlockID(tc.ID),
 					Kind:         blkKind,
-					Title:        agent.ToolDisplayTitle(tc.Name, tc.Arguments),
+					Title:        agent.ToolDisplayTitleCtx(ctx, tc.Name, tc.Arguments),
 					Status:       status,
 					Content:      truncateStr(content, 4000),
 					Command:      cmdPreview,
@@ -869,7 +870,7 @@ func nativeBeforeTool(req TurnRequest, subagentRole string) func(context.Context
 		}
 
 		if def.Mutating && mode == model.AccessDefaultPermissions && req.hasApprovalHandler() {
-			tar := buildNativeApprovalRequest(req, tc, def, inputMap)
+			tar := buildNativeApprovalRequest(ctx, req, tc, def, inputMap)
 			if subagentRole != "" {
 				tar.Title = fmt.Sprintf("[Subagent: %s] %s", subagentRole, tar.Title)
 			}
@@ -878,7 +879,7 @@ func nativeBeforeTool(req TurnRequest, subagentRole string) func(context.Context
 				return agent.BeforeToolDecision{Allowed: false, Reason: fmt.Sprintf("Approval error: %v", err)}
 			}
 			if !outcome.Allowed() {
-				return agent.BeforeToolDecision{Allowed: false, Reason: denialMessage(outcome.Reason)}
+				return agent.BeforeToolDecision{Allowed: false, Reason: denialMessageCtx(ctx, outcome.Reason)}
 			}
 		}
 		return agent.BeforeToolDecision{Allowed: true}
@@ -900,7 +901,7 @@ func nativeAfterTool(req TurnRequest) func(context.Context, agent.ContentBlock, 
 	}
 }
 
-func buildNativeApprovalRequest(req TurnRequest, tc agent.ContentBlock, def agent.ToolDef, inputMap map[string]any) ToolApprovalRequest {
+func buildNativeApprovalRequest(ctx context.Context, req TurnRequest, tc agent.ContentBlock, def agent.ToolDef, inputMap map[string]any) ToolApprovalRequest {
 	tar := ToolApprovalRequest{
 		ThreadID:   req.ThreadID,
 		ProjectID:  req.ProjectID,
@@ -908,7 +909,7 @@ func buildNativeApprovalRequest(req TurnRequest, tc agent.ContentBlock, def agen
 		Target:     req.ExecutionTarget,
 		ActionKind: "tool_execution",
 		ToolName:   tc.Name,
-		Title:      agent.ToolDisplayTitle(tc.Name, tc.Arguments),
+		Title:      agent.ToolDisplayTitleCtx(ctx, tc.Name, tc.Arguments),
 		Payload:    truncateStr(string(tc.Arguments), 2000),
 	}
 	switch tc.Name {

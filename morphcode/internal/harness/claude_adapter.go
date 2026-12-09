@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
@@ -283,10 +284,10 @@ func (c *ClaudeCLIAdapter) runOnce(ctx context.Context, req TurnRequest, emit Em
 
 	promptText := req.Prompt
 	if !interactive && len(req.Images) > 0 {
-		promptText = withImagePathNote(promptText, req.Images)
+		promptText = withImagePathNote(ctx, promptText, req.Images)
 	}
 	if resumeID == "" && forkFrom == "" {
-		promptText = PromptWithHistory(req.HistorySummary, promptText)
+		promptText = PromptWithHistoryCtx(ctx, req.HistorySummary, promptText)
 	}
 
 	args := []string{"-p"}
@@ -372,7 +373,7 @@ func (c *ClaudeCLIAdapter) runOnce(ctx context.Context, req TurnRequest, emit Em
 			c.mu.Unlock()
 			live.close()
 		}()
-		if err := live.sendUser(claudeUserMessage(promptText, req.Images)); err != nil {
+		if err := live.sendUser(claudeUserMessage(ctx, promptText, req.Images)); err != nil {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
 			return nil, info, fmt.Errorf("send claude prompt: %w", err)
@@ -484,7 +485,7 @@ func claudeConfigDir(req TurnRequest) string {
 }
 
 // withImagePathNote names attached image files in front of a prompt for a CLI run that cannot take image blocks.
-func withImagePathNote(prompt string, images []model.ImageInput) string {
+func withImagePathNote(ctx context.Context, prompt string, images []model.ImageInput) string {
 	var paths []string
 	for _, img := range images {
 		if p := strings.TrimSpace(img.Path); p != "" {
@@ -494,11 +495,11 @@ func withImagePathNote(prompt string, images []model.ImageInput) string {
 	if len(paths) == 0 {
 		return prompt
 	}
-	return fmt.Sprintf("[첨부 이미지 파일: %s]\n\n%s", strings.Join(paths, ", "), prompt)
+	return i18n.Tf(ctx, "[첨부 이미지 파일: %s]\n\n%s", "[Attached image files: %s]\n\n%s", strings.Join(paths, ", "), prompt)
 }
 
 // claudeUserMessage is a stream-json user message with the text and the images as base64 blocks.
-func claudeUserMessage(text string, images []model.ImageInput) map[string]any {
+func claudeUserMessage(ctx context.Context, text string, images []model.ImageInput) map[string]any {
 	content := []map[string]any{}
 	var unreadable []model.ImageInput
 	for _, img := range images {
@@ -511,7 +512,7 @@ func claudeUserMessage(text string, images []model.ImageInput) map[string]any {
 			unreadable = append(unreadable, img)
 		}
 	}
-	content = append(content, map[string]any{"type": "text", "text": withImagePathNote(text, unreadable)})
+	content = append(content, map[string]any{"type": "text", "text": withImagePathNote(ctx, text, unreadable)})
 	return map[string]any{
 		"type":    "user",
 		"message": map[string]any{"role": "user", "content": content},
@@ -700,7 +701,7 @@ func (st *claudeStream) handle(ev map[string]any) {
 				blk := &model.TurnBlock{
 					ID:     id,
 					Kind:   model.BlockCompaction,
-					Title:  "컨텍스트 압축 중",
+					Title:  i18n.T(st.ctx, "컨텍스트 압축 중", "Compacting context"),
 					Status: "running",
 					Compaction: &model.CompactionMeta{
 						Trigger:   "auto",
@@ -733,7 +734,7 @@ func (st *claudeStream) handle(ev map[string]any) {
 			blk := &model.TurnBlock{
 				ID:     id,
 				Kind:   model.BlockCompaction,
-				Title:  "컨텍스트 압축됨",
+				Title:  i18n.T(st.ctx, "컨텍스트 압축됨", "Context compacted"),
 				Status: "ok",
 				Compaction: &model.CompactionMeta{
 					Trigger:   trigger,
@@ -1067,19 +1068,22 @@ func (c *ClaudeCLIAdapter) decidePermission(ctx context.Context, req TurnRequest
 			tar.Title = toolName + " " + filepath.Base(path)
 		}
 	}
-	tar.Summary = fmt.Sprintf("Claude가 %s 작업을 실행하려고 합니다.", tar.Title)
+	tar.Summary = i18n.Tf(ctx, "Claude가 %s 작업을 실행하려고 합니다.", "Claude wants to run %s.", tar.Title)
 	if desc := firstStringField(input, "description"); desc != "" {
 		tar.Summary = desc
 	}
 	outcome, err := req.requestApproval(ctx, tar)
 	if err != nil || !outcome.Allowed() {
-		return map[string]any{"behavior": "deny", "message": denialMessage(outcome.Reason)}
+		return map[string]any{"behavior": "deny", "message": denialMessageCtx(ctx, outcome.Reason)}
 	}
 	return allow
 }
 
 // planClearContextMessage is what Claude reads when the member approves its plan for a new session.
-const planClearContextMessage = "계획이 승인되어 새 컨텍스트에서 구현을 시작합니다."
+const (
+	planClearContextMessage   = "계획이 승인되어 새 컨텍스트에서 구현을 시작합니다."
+	planClearContextMessageEN = "Plan approved. Starting implementation in a fresh context."
+)
 
 // maxPlanFileBytes caps a plan file read for the plan approval card.
 const maxPlanFileBytes = 256 * 1024
@@ -1101,17 +1105,17 @@ func (c *ClaudeCLIAdapter) decidePlanApproval(ctx context.Context, req TurnReque
 		Target:      req.ExecutionTarget,
 		ActionKind:  "plan_approval",
 		ToolName:    "ExitPlanMode",
-		Title:       "구현 계획 승인",
-		Summary:     "에이전트가 작성한 구현 계획을 검토하고 실행 모드를 선택하세요.",
+		Title:       i18n.T(ctx, "구현 계획 승인", "Approve Implementation Plan"),
+		Summary:     i18n.T(ctx, "에이전트가 작성한 구현 계획을 검토하고 실행 모드를 선택하세요.", "Review the agent's implementation plan and choose an execution mode."),
 		Payload:     string(payload),
 		PlanContent: planText,
 	})
 	if err != nil || !outcome.Allowed() {
-		return map[string]any{"behavior": "deny", "message": denialMessage(outcome.Reason)}
+		return map[string]any{"behavior": "deny", "message": denialMessageCtx(ctx, outcome.Reason)}
 	}
 	if outcome.ClearContext {
 		st.recordPlanApproval(planText, outcome.TargetAccessMode)
-		return map[string]any{"behavior": "deny", "message": planClearContextMessage}
+		return map[string]any{"behavior": "deny", "message": i18n.T(ctx, planClearContextMessage, planClearContextMessageEN)}
 	}
 	return map[string]any{
 		"behavior":     "allow",
@@ -1232,11 +1236,11 @@ func (c *ClaudeCLIAdapter) answerQuestion(ctx context.Context, req TurnRequest, 
 		ThreadID:  req.ThreadID,
 		ProjectID: req.ProjectID,
 		MemberID:  req.MemberID,
-		Title:     "확인이 필요합니다",
+		Title:     i18n.T(ctx, "확인이 필요합니다", "Confirmation Required"),
 		Questions: items,
 	})
 	if err != nil || !strings.EqualFold(resp.Action, "accept") {
-		return map[string]any{"behavior": "deny", "message": "사용자가 질문에 답하지 않았습니다."}
+		return map[string]any{"behavior": "deny", "message": i18n.T(ctx, "사용자가 질문에 답하지 않았습니다.", "The user did not answer the question.")}
 	}
 	answers := make(map[string]any, len(items))
 	for _, item := range items {
@@ -1270,14 +1274,14 @@ func (c *ClaudeCLIAdapter) ResetThread(threadID string) {
 // Steer writes the input as a new user message into the thread's running interactive Claude run. A run in `-p`
 // mode, or one that already finished its last message, reports ErrSteerUnsupported and the server restarts the
 // call with the input instead.
-func (c *ClaudeCLIAdapter) Steer(_ context.Context, req TurnRequest, prompt string, images []model.ImageInput) error {
+func (c *ClaudeCLIAdapter) Steer(ctx context.Context, req TurnRequest, prompt string, images []model.ImageInput) error {
 	c.mu.Lock()
 	live := c.live[req.ThreadID]
 	c.mu.Unlock()
 	if live == nil {
 		return ErrSteerUnsupported
 	}
-	return live.sendUser(claudeUserMessage(prompt, images))
+	return live.sendUser(claudeUserMessage(ctx, prompt, images))
 }
 
 // ForkThread makes the thread's first run fork the source session with `--resume <source> --fork-session`.

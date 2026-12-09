@@ -506,11 +506,11 @@ public struct MorphCodeWorkspaceView: View {
             Image(systemName: isArchived ? "archivebox" : "moon.zzz")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(AnymorphColor.fgSecondary)
-            Text(isArchived ? "보관된 스레드입니다. 메시지를 보내면 목록으로 자동 복원됩니다." : "나중에 보기로 보류 중인 스레드입니다.")
+            Text(isArchived ? L("This thread is archived. Sending a message will automatically restore it to the list.") : L("This thread is snoozed."))
                 .anymorphText(.footnote, weight: .emphasis, color: AnymorphColor.fgSecondary)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            Button(isArchived ? "목록으로 되돌리기" : "보류 해제") {
+            Button(isArchived ? L("Unarchive") : L("Unsnooze")) {
                 Task {
                     if isArchived {
                         await state.archiveCodeThread(id: thread.id, archived: false)
@@ -542,7 +542,7 @@ public struct MorphCodeWorkspaceView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(AnymorphColor.fgTertiary)
-            TextField("대화에서 찾기", text: $state.codeThreadFindQuery)
+            TextField(L("Find in conversation"), text: $state.codeThreadFindQuery)
                 .textFieldStyle(.plain)
                 .font(AnymorphFonts.font(.callout, weight: .base))
                 .foregroundStyle(AnymorphColor.fgPrimary)
@@ -566,9 +566,9 @@ public struct MorphCodeWorkspaceView: View {
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary, tabular: true)
                     .fixedSize()
             }
-            findBarButton("chevron.up", label: "이전 결과", disabled: ids.isEmpty) { moveFindMatch(by: -1) }
-            findBarButton("chevron.down", label: "다음 결과", disabled: ids.isEmpty) { moveFindMatch(by: 1) }
-            findBarButton("xmark", label: "닫기 · Esc", disabled: false) { closeFind() }
+            findBarButton("chevron.up", label: L("Previous match"), disabled: ids.isEmpty) { moveFindMatch(by: -1) }
+            findBarButton("chevron.down", label: L("Next match"), disabled: ids.isEmpty) { moveFindMatch(by: 1) }
+            findBarButton("xmark", label: L("Close · Esc"), disabled: false) { closeFind() }
         }
         .padding(.leading, 12)
         .padding(.trailing, 4)
@@ -716,7 +716,7 @@ public struct MorphCodeWorkspaceView: View {
                         let isMatch = findMatches.contains(msg.id)
                         let isActiveMatch = msg.id == activeFindMatch
                         let scheduleTitle = msg.scheduleId.map { id in
-                            state.codeSchedules.first { $0.id == id }?.title ?? "예약 작업"
+                            state.codeSchedules.first { $0.id == id }?.title ?? L("Scheduled Task")
                         }
                         let rowKey = MorphCodeMessageRowKey(
                             message: msg,
@@ -768,7 +768,7 @@ public struct MorphCodeWorkspaceView: View {
                             CodeHoverActions {
                                 userPromptCard(prompt, attachedImages: run.pendingImages)
                             } actions: {
-                                lucideActionButton(.copy, label: "복사") {
+                                lucideActionButton(.copy, label: L("Copy")) {
                                     copyText(prompt)
                                 }
                             }
@@ -829,9 +829,9 @@ public struct MorphCodeWorkspaceView: View {
         .withoutAnimationOnThreadSwitch(threadId)
         .morphDialog(item: $revertCandidate) { reply in
             MorphDialogContent(
-                title: "이 작업의 파일 변경을 되돌릴까요?",
-                message: "이 작업이 바꾼 파일을 작업 전으로 돌립니다. 그 뒤에 다시 바뀐 파일은 그대로 둡니다.",
-                confirmTitle: "파일 \(reply.fileChanges?.count ?? 0)개 되돌리기",
+                title: L("Revert File Changes from This Turn?"),
+                message: L("Restores files modified in this turn to their prior state. Files modified afterward are left untouched."),
+                confirmTitle: L("Revert Files (%@)", reply.fileChanges?.count ?? 0),
                 isDestructive: true
             ) { _ in
                 await state.revertCodeTurn(threadId: reply.threadId, messageId: reply.id)
@@ -889,7 +889,7 @@ public struct MorphCodeWorkspaceView: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(3)
                 .frame(maxWidth: 360)
-            Button("다시 시도") {
+            Button(L("Retry")) {
                 Task { await state.hydrateAndLoadCodeMessages(threadId: thread.id) }
             }
             .morphPill(.secondary)
@@ -913,7 +913,7 @@ public struct MorphCodeWorkspaceView: View {
             if state.isLoadingOlderCodeMessages {
                 ProgressView().controlSize(.small)
             } else {
-                Button("이전 메시지 더 보기") {
+                Button(L("Load Older Messages")) {
                     if hiddenLocalCount > 0 {
                         revealLocalOlder(firstMessageId)
                     } else {
@@ -1030,7 +1030,7 @@ public struct MorphCodeWorkspaceView: View {
             Spacer(minLength: 24)
             VStack(spacing: 18) {
                 MorphAssistantMark(width: 52)
-                Text("What shall we build?")
+                Text(L("What shall we build?"))
                     .anymorphText(.title, weight: .emphasis, color: AnymorphColor.fgPrimary)
                     .multilineTextAlignment(.center)
                 if boundThreadId == nil,
@@ -1039,7 +1039,7 @@ public struct MorphCodeWorkspaceView: View {
                    state.isSyncingRemoteCodeWorkspace {
                     HStack(spacing: 6) {
                         MorphSyncIcon(size: 11.5, color: AnymorphColor.fgSecondary)
-                        MorphShimmerText("원격 스레드 동기화 중…", scale: .footnote, weight: .emphasis)
+                        MorphShimmerText(L("Syncing remote thread…"), scale: .footnote, weight: .emphasis)
                     }
                     .transition(.opacity)
                 }
@@ -1085,22 +1085,22 @@ public struct MorphCodeWorkspaceView: View {
     private func userMessageRow(_ msg: CodeMessage) -> some View {
         let userImages = (msg.blocks ?? []).filter { $0.kind == "image" || $0.artifactKind == "image" }
         // A scheduled task posts its prompt as the member would; the line above it names the task.
-        let scheduledBy = msg.scheduleId.map { id in state.codeSchedules.first { $0.id == id }?.title ?? "예약 작업" }
+        let scheduledBy = msg.scheduleId.map { id in state.codeSchedules.first { $0.id == id }?.title ?? L("Scheduled Task") }
         let canEdit = activeRun == nil
         return CodeHoverActions {
             userPromptCard(msg.content, imageBlocks: userImages, scheduledBy: scheduledBy)
         } actions: {
             copyButton(msg)
             if canEdit {
-                lucideActionButton(.pencil, label: "수정") {
+                lucideActionButton(.pencil, label: L("Edit__v2")) {
                     startEditing(msg)
                 }
             }
         }
         .contextMenu {
-            Button("복사") { copyText(msg.content) }
+            Button(L("Copy")) { copyText(msg.content) }
             if canEdit {
-                Button("수정") { startEditing(msg) }
+                Button(L("Edit__v2")) { startEditing(msg) }
             }
         }
     }
@@ -1117,7 +1117,7 @@ public struct MorphCodeWorkspaceView: View {
         let changedFiles = filesChanged(from: msg)
         let edited = editingText.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .trailing, spacing: 10) {
-            TextField("요청", text: $editingText, axis: .vertical)
+            TextField(L("Request"), text: $editingText, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(AnymorphFonts.font(.reading, weight: .base))
                 .foregroundStyle(AnymorphColor.fgPrimary)
@@ -1135,16 +1135,16 @@ public struct MorphCodeWorkspaceView: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     if changedFiles > 0 {
-                        Toggle("파일도 되돌리기", isOn: $editRestoresFiles)
+                        Toggle(L("Also revert files"), isOn: $editRestoresFiles)
                             .toggleStyle(AnymorphSwitchStyle())
-                        Text("파일 \(changedFiles)개도 이 요청 전으로 되돌리기")
+                        Text(L("Also revert files (%@) to before this request", changedFiles))
                             .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgSecondary)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 8)
-                    Button("취소") { editingMessageId = nil }
+                    Button(L("Cancel")) { editingMessageId = nil }
                         .anymorphButton(size: .md, appearance: .ghost)
-                    Button("다시 보내기") {
+                    Button(L("Resend")) {
                         let restore = editRestoresFiles && changedFiles > 0
                         editingMessageId = nil
                         Task { await state.editCodeMessage(threadId: msg.threadId, messageId: msg.id, prompt: edited, restoreFiles: restore) }
@@ -1155,19 +1155,19 @@ public struct MorphCodeWorkspaceView: View {
                 VStack(alignment: .trailing, spacing: 8) {
                     if changedFiles > 0 {
                         HStack(spacing: 8) {
-                            Toggle("파일도 되돌리기", isOn: $editRestoresFiles)
+                            Toggle(L("Also revert files"), isOn: $editRestoresFiles)
                                 .toggleStyle(AnymorphSwitchStyle())
                                 .labelsHidden()
-                            Text("파일 \(changedFiles)개도 이 요청 전으로 되돌리기")
+                            Text(L("Also revert files (%@) to before this request", changedFiles))
                                 .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgSecondary)
                             Spacer(minLength: 0)
                         }
                     }
                     HStack(spacing: 8) {
                         Spacer(minLength: 0)
-                        Button("취소") { editingMessageId = nil }
+                        Button(L("Cancel")) { editingMessageId = nil }
                             .anymorphButton(size: .md, appearance: .ghost)
-                        Button("다시 보내기") {
+                        Button(L("Resend")) {
                             let restore = editRestoresFiles && changedFiles > 0
                             editingMessageId = nil
                             Task { await state.editCodeMessage(threadId: msg.threadId, messageId: msg.id, prompt: edited, restoreFiles: restore) }
@@ -1177,7 +1177,7 @@ public struct MorphCodeWorkspaceView: View {
                     }
                 }
             }
-            Text("이 요청 뒤의 대화는 지우고 고친 요청부터 다시 실행합니다.")
+            Text(L("Messages after this request will be removed, and the run will restart from your edited message."))
                 .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
         }
         .frame(maxWidth: 660, alignment: .trailing)
@@ -1207,7 +1207,7 @@ public struct MorphCodeWorkspaceView: View {
                 } label: {
                     HStack(spacing: 4) {
                         MorphLucideIcon(.redo, size: 11.5)
-                        Text("다시 적용")
+                        Text(L("Reapply"))
                             .anymorphText(.caption, weight: .base, color: AnymorphColor.fgQuaternary)
                     }
                     .foregroundStyle(AnymorphColor.fgQuaternary)
@@ -1244,7 +1244,7 @@ public struct MorphCodeWorkspaceView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "clock")
                         .font(.system(size: 10, weight: .regular))
-                    Text("예약 실행 · \(scheduledBy)")
+                    Text(L("Scheduled Run · %@", scheduledBy))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                         .lineLimit(1)
                 }
@@ -1340,7 +1340,11 @@ public struct MorphCodeWorkspaceView: View {
             }
 
             let elapsedSeconds = turnSeconds(msg, previous: previous)
-            let isStoppedOrFailed = msg.content == "작업을 중지했습니다." || msg.content.hasPrefix("작업이 실패했습니다.")
+            let isStoppedOrFailed = msg.content == "작업을 중지했습니다."
+                || msg.content == "Task stopped."
+                || msg.content.hasPrefix("작업이 실패했습니다.")
+                || msg.content.hasPrefix("Task failed.")
+                || msg.content.hasPrefix("Task failed:")
             let hasActionWork = workItems.contains {
                 if case .thinking = $0 { return false }
                 return true
@@ -1366,7 +1370,10 @@ public struct MorphCodeWorkspaceView: View {
                thread.accessMode == .plan || msg.accessMode == .plan,
                !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                msg.content != "작업을 중지했습니다.",
+               msg.content != "Task stopped.",
                !msg.content.hasPrefix("작업이 실패했습니다."),
+               !msg.content.hasPrefix("Task failed."),
+               !msg.content.hasPrefix("Task failed:"),
                !hasPendingPlanApproval(threadId: thread.id) {
                 planReviewBar(msg, thread: thread)
             }
@@ -1440,10 +1447,10 @@ public struct MorphCodeWorkspaceView: View {
         guard !state.isLocalCodeThread(threadId) else { return nil }
         guard let item = block.questions?.first else { return nil }
         if let preset = item.cliPreset?.trimmingCharacters(in: .whitespacesAndNewlines), !preset.isEmpty {
-            return "Mac \(preset) 인증 동기화"
+            return L("Sync Mac %@ Auth", preset)
         }
         if let key = item.envKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
-            return "Mac에서 \(key) 가져오기"
+            return L("Import %@ from Mac", key)
         }
         return nil
         #else
@@ -1492,7 +1499,7 @@ public struct MorphCodeWorkspaceView: View {
                     Image(systemName: "photo")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(AnymorphColor.fgTertiary)
-                    Text(block.title ?? block.filePath ?? "생성된 이미지")
+                    Text(block.title ?? block.filePath ?? L("Generated Image"))
                         .anymorphText(.footnote, weight: .strong, color: AnymorphColor.fgPrimary)
                         .lineLimit(1)
                     Spacer()
@@ -1527,7 +1534,7 @@ public struct MorphCodeWorkspaceView: View {
                 }
                 openedFile = MorphFileItem(
                     id: block.id,
-                    name: block.title ?? block.filePath.map { ($0 as NSString).lastPathComponent } ?? "문서",
+                    name: block.title ?? block.filePath.map { ($0 as NSString).lastPathComponent } ?? L("Document"),
                     path: block.filePath,
                     mimeType: block.mimeType,
                     text: block.content,
@@ -1541,15 +1548,15 @@ public struct MorphCodeWorkspaceView: View {
                         .foregroundStyle(AnymorphColor.fgSecondary)
                         .frame(width: 26, height: 26)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(block.title ?? "문서 산출물")
+                        Text(block.title ?? L("Document Artifact"))
                             .anymorphText(.footnote, weight: .strong, color: AnymorphColor.fgPrimary)
                             .lineLimit(1)
-                        Text(block.filePath ?? block.mimeType ?? "미리보기 열기")
+                        Text(block.filePath ?? block.mimeType ?? L("Open Preview"))
                             .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary, monospaced: true)
                             .lineLimit(1)
                     }
                     Spacer()
-                    Text("미리보기")
+                    Text(L("Preview"))
                         .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
@@ -1569,16 +1576,16 @@ public struct MorphCodeWorkspaceView: View {
             HStack(spacing: 10) {
                 MorphServiceIcon("safari")
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(block.title ?? "Browser Session")
+                    Text(block.title ?? L("Browser Session"))
                         .anymorphText(.footnote, weight: .strong, color: AnymorphColor.fgPrimary)
                     if let profile = block.browserProfile {
-                        Text("Profile \(profile)")
+                        Text(L("Profile %@", profile))
                             .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary, monospaced: true)
                     }
                 }
                 Spacer()
                 if let fallbackURL = block.liveViewUrl.flatMap(URL.init(string:)) {
-                    Button("Open Live View") {
+                    Button(L("Open Live View")) {
                         openURL(fallbackURL)
                     }
                     .anymorphButton(size: .md, appearance: .solid)
@@ -1615,7 +1622,7 @@ public struct MorphCodeWorkspaceView: View {
             memberId: thread?.memberId ?? "",
             target: thread?.executionTarget ?? .local,
             actionKind: "plan_approval",
-            title: block.title ?? "구현 계획",
+            title: block.title ?? L("Implementation Plan"),
             summary: block.content ?? "",
             payload: block.content ?? "",
             allowThreadAllowed: false,
@@ -1646,10 +1653,10 @@ public struct MorphCodeWorkspaceView: View {
             if !summary.isEmpty { return summary }
             if !command.isEmpty {
                 let firstLine = command.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? command
-                return "터미널 명령을 실행합니다: \(firstLine.prefix(80))"
+                return L("Run terminal command: %@", firstLine.prefix(80))
             }
             if !diff.isEmpty {
-                return "워크스페이스 파일 변경을 적용합니다."
+                return L("Apply file changes to the workspace.")
             }
             return fallback
         }()
@@ -1663,12 +1670,12 @@ public struct MorphCodeWorkspaceView: View {
                     weight: .semibold,
                     color: AnymorphColor.fgPrimary
                 )
-                Text(block.title ?? "실행 승인 요청")
+                Text(block.title ?? L("Approval Required"))
                     .anymorphText(.footnote, weight: .strong, color: AnymorphColor.fgPrimary)
                 Spacer()
                 #if os(macOS)
                 if isPending {
-                    Text("Y 허용 · N 거절")
+                    Text(L("Y Allow · N Deny"))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgQuaternary, monospaced: true)
                 }
                 #endif
@@ -1696,7 +1703,7 @@ public struct MorphCodeWorkspaceView: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Text("세부 내용 보기")
+                        Text(L("Show Details"))
                             .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
                         CodeDisclosureChevron(expanded: detailsExpanded)
                     }
@@ -1740,7 +1747,7 @@ public struct MorphCodeWorkspaceView: View {
             MorphHaptics.success()
             Task { await state.decideCodeApproval(id: aprId, decision: "allow_once", threadId: threadId) }
         } label: {
-            Text("한 번 허용")
+            Text(L("Allow Once"))
                 .frame(maxWidth: .infinity)
         }
         .anymorphButton(size: .md, appearance: .solid)
@@ -1750,7 +1757,7 @@ public struct MorphCodeWorkspaceView: View {
                 MorphHaptics.success()
                 Task { await state.decideCodeApproval(id: aprId, decision: "allow_thread", threadId: threadId) }
             } label: {
-                Text("이번 스레드 허용")
+                Text(L("Allow for This Thread"))
                     .frame(maxWidth: .infinity)
             }
             .anymorphButton(size: .md, appearance: .secondary)
@@ -1770,7 +1777,7 @@ public struct MorphCodeWorkspaceView: View {
                 }
             } label: {
                 // As wide as the prefix up to 220 points, then truncated in the middle.
-                Text("항상 허용: \(prefix)")
+                Text(L("Always Allow: %@", prefix))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: 220)
@@ -1778,14 +1785,14 @@ public struct MorphCodeWorkspaceView: View {
                     .frame(maxWidth: .infinity)
             }
             .anymorphButton(size: .md, appearance: .secondary)
-            .help("이 프로젝트에서 \(prefix)로 시작하는 명령은 묻지 않고 실행합니다")
+            .help(L("Run commands starting with %@ in this project without asking", prefix))
         }
 
         Button {
             approvalFeedback = ""
             feedbackApprovalId = aprId
         } label: {
-            Text("거절")
+            Text(L("Deny__v2"))
                 .frame(maxWidth: .infinity)
         }
         .anymorphButton(size: .md, appearance: .secondary)
@@ -1794,7 +1801,7 @@ public struct MorphCodeWorkspaceView: View {
     /// The optional reason field that 거절 opens in place of the buttons, with 거절 and 취소 under it.
     private func rejectionField(aprId: String, threadId: String?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField("거절 이유나 다른 방법 (선택)", text: $approvalFeedback, axis: .vertical)
+            TextField(L("Reason for denying or alternative approach (optional)"), text: $approvalFeedback, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(AnymorphFonts.font(.callout, weight: .base))
                 .foregroundStyle(AnymorphColor.fgPrimary)
@@ -1812,7 +1819,7 @@ public struct MorphCodeWorkspaceView: View {
                 Button {
                     sendRejection(aprId: aprId, threadId: threadId)
                 } label: {
-                    Text("거절")
+                    Text(L("Deny__v2"))
                         .frame(maxWidth: .infinity)
                 }
                 .anymorphButton(size: .md, appearance: .solid)
@@ -1820,7 +1827,7 @@ public struct MorphCodeWorkspaceView: View {
                     feedbackApprovalId = nil
                     approvalFeedback = ""
                 } label: {
-                    Text("취소")
+                    Text(L("Cancel"))
                         .frame(maxWidth: .infinity)
                 }
                 .anymorphButton(size: .md, appearance: .secondary)
@@ -1865,7 +1872,7 @@ public struct MorphCodeWorkspaceView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 CodeApprovalIcon(actionKind: "plan_approval", size: 13, weight: .semibold, color: AnymorphColor.fgPrimary)
-                Text("Review plan · Ready to implement")
+                Text(L("Review plan · Ready to implement"))
                     .anymorphText(.footnote, weight: .strong, color: AnymorphColor.fgPrimary)
             }
             ViewThatFits(in: .horizontal) {
@@ -1886,11 +1893,11 @@ public struct MorphCodeWorkspaceView: View {
 
     @ViewBuilder
     private func planImplementButtons(_ msg: CodeMessage, thread: CodeThread) -> some View {
-        Button("Implement (Ask first)") {
+        Button(L("Implement (Ask first)")) {
             implementPlan(msg, thread: thread, accessMode: .defaultPermissions, clearContext: false)
         }
         .anymorphButton(size: .md, appearance: .solid)
-        .help("Implement with default permissions, asking before risky actions")
+        .help(L("Implement with default permissions, asking before risky actions"))
         Button {
             implementPlan(msg, thread: thread, accessMode: .fullAccess, clearContext: false)
         } label: {
@@ -1898,25 +1905,25 @@ public struct MorphCodeWorkspaceView: View {
                 Image(systemName: "bolt")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(AnymorphColor.accessFull)
-                Text("Full access")
+                Text(L("Full access"))
             }
         }
         .anymorphButton(size: .md, appearance: .secondary)
-        .help("Implement with full workspace access without prompting")
-        Button("Fresh context") {
+        .help(L("Implement with full workspace access without prompting"))
+        Button(L("Fresh context")) {
             implementPlan(msg, thread: thread, accessMode: .defaultPermissions, clearContext: true)
         }
         .anymorphButton(size: .md, appearance: .secondary)
-        .help("Compact conversation and implement this plan in a fresh context")
+        .help(L("Compact conversation and implement this plan in a fresh context"))
     }
 
     private var planRevisionButton: some View {
-        Button("Request changes") {
+        Button(L("Request changes")) {
             accessModeBinding.wrappedValue = .plan
             composerFocused = true
         }
         .anymorphButton(size: .md, appearance: .ghost)
-        .help("Stay in Plan mode and focus the composer to request plan changes")
+        .help(L("Stay in Plan mode and focus the composer to request plan changes"))
     }
 
     private func implementPlan(_ msg: CodeMessage, thread: CodeThread, accessMode: CodeAccessMode, clearContext: Bool) {
@@ -1939,13 +1946,13 @@ public struct MorphCodeWorkspaceView: View {
             copyButton(msg)
         }
         if activeRun == nil {
-            lucideActionButton(.gitBranch, label: "여기서 대화 분기") {
+            lucideActionButton(.gitBranch, label: L("Branch Thread Here")) {
                 Task { await state.forkCodeThread(threadId: msg.threadId, messageId: msg.id) }
             }
         }
         if let changes = msg.fileChanges, !changes.isEmpty {
             if msg.checkpointId != nil, activeRun == nil, changesInPlace(msg) {
-                lucideActionButton(.undo, label: "파일 되돌리기") {
+                lucideActionButton(.undo, label: L("Revert Files")) {
                     revertCandidate = msg
                 }
             }
@@ -1964,7 +1971,7 @@ public struct MorphCodeWorkspaceView: View {
     /// Lucide copy icon, which turns into a check for a moment after copying.
     private func copyButton(_ msg: CodeMessage) -> some View {
         let copied = copiedMessageId == msg.id
-        return lucideActionButton(copied ? .check : .copy, label: copied ? "복사됨" : "복사") {
+        return lucideActionButton(copied ? .check : .copy, label: copied ? L("Copied") : L("Copy")) {
             copyMessage(msg)
         }
     }
@@ -1973,7 +1980,7 @@ public struct MorphCodeWorkspaceView: View {
     private func fileChangeSummary(_ changes: [CodeGitFileChange]) -> String {
         let added = changes.reduce(0) { $0 + $1.additions }
         let removed = changes.reduce(0) { $0 + $1.deletions }
-        return "파일 \(changes.count)개 변경 +\(added) −\(removed)"
+        return L("Files changed (%1$@) +%2$@ −%3$@", changes.count, added, removed)
     }
 
     private func copyMessage(_ msg: CodeMessage) {
@@ -2150,7 +2157,7 @@ public struct MorphCodeWorkspaceView: View {
             }
             if !unreadable.isEmpty {
                 let names = unreadable.map { "‘\($0)’" }.joined(separator: ", ")
-                state.showError("이미지를 첨부하지 못했습니다: \(names). PNG, JPEG, HEIC 같은 이미지 파일인지 확인해 주세요.")
+                state.showError(L("Couldn't attach image: %@. Make sure it's a valid image file such as PNG, JPEG, or HEIC.", names))
             }
         }
     }
@@ -2178,7 +2185,7 @@ public struct MorphCodeWorkspaceView: View {
             }
             if !failed.isEmpty {
                 let names = failed.map { "‘\($0)’" }.joined(separator: ", ")
-                state.showError("파일을 첨부하지 못했습니다: \(names) (15MB 이하 파일만 지원합니다).")
+                state.showError(L("Couldn't attach files: %@ (maximum size is 15 MB).", names))
             }
         }
     }
@@ -2353,13 +2360,13 @@ public struct MorphCodeWorkspaceView: View {
                     guard let threadId = activeRun?.threadId else { return }
                     Task { await state.cancelCodeTurn(threadId: threadId) }
                 },
-                alternateSend: MorphComposerAlternateSend(title: alternate == .queue ? "Add to Queue" : "Steer Now") {
+                alternateSend: MorphComposerAlternateSend(title: alternate == .queue ? L("Add to Queue") : L("Steer Now")) {
                     submitPrompt(mode: alternate)
                 },
                 onCycleMode: {
                     let mode = accessModeBinding
                     mode.wrappedValue = mode.wrappedValue.next
-                    state.showInfo("권한 모드: \(mode.wrappedValue.label)")
+                    state.showInfo(L("Permission mode: %@", mode.wrappedValue.label))
                 },
                 onMoveSelection: { delta in
                     let count = hasSlash ? slashMatches.count : (hasMention ? mentionMatches.count : 0)
@@ -2403,7 +2410,7 @@ public struct MorphCodeWorkspaceView: View {
                     onDropTargetChange: { isFieldDropTargeted = $0 }
                 ),
                 isDropTargeted: isWorkspaceDropTargeted || isFieldDropTargeted,
-                dropLabel: "파일을 놓아 첨부하세요",
+                dropLabel: L("Drop files to attach"),
                 showsShelf: activeThread == nil && activeRun == nil,
                 queueTray: composerQueueTray,
                 onHistory: { delta in
@@ -2575,7 +2582,7 @@ public struct MorphCodeWorkspaceView: View {
     private func poolRecoveryBanner(_ banner: RecoveryBannerModel) -> some View {
         let actionButtons = HStack(spacing: 6) {
             if let fallback = banner.fallback {
-                Button("Switch to \(CodeModelMenu.name(fallback))") {
+                Button(L("Switch to %@", CodeModelMenu.name(fallback))) {
                     modelBinding.wrappedValue = fallback.id
                     effortBinding.wrappedValue = effortBinding.wrappedValue.nearest(
                         in: CodeModelMenu.efforts(of: fallback.id, in: state.availableCodeModels)
@@ -2584,7 +2591,7 @@ public struct MorphCodeWorkspaceView: View {
                 }
                 .morphPill(.primary)
             }
-            Button("Providers") {
+            Button(L("Providers")) {
                 state.openSettings(.providers)
             }
             .morphPill(.secondary)
@@ -2631,14 +2638,14 @@ public struct MorphCodeWorkspaceView: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 #if os(macOS)
-                Text("빠른 명령어 (↑↓ 선택 · Enter 실행)")
+                Text(L("Quick Commands (↑↓ Select · Enter Run)"))
                     .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
                 #else
-                Text("빠른 명령어")
+                Text(L("Quick Commands"))
                     .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
                 #endif
                 Spacer()
-                Button("닫기") {
+                Button(L("Close")) {
                     composerText = ""
                     popoverHighlightedIndex = 0
                 }
@@ -2700,17 +2707,17 @@ public struct MorphCodeWorkspaceView: View {
         switch cmd.action {
         case .accessMode(let mode):
             accessModeBinding.wrappedValue = mode
-            state.showInfo("\(mode.label) 모드로 전환했습니다.")
+            state.showInfo(L("Switched to %@ mode.", mode.label))
         case .effort(let effort):
             // A level the model does not run at moves to its nearest level, as the Effort menu offers.
             let picked = effort.nearest(in: CodeModelMenu.efforts(of: modelBinding.wrappedValue, in: state.availableCodeModels))
             effortBinding.wrappedValue = picked
-            state.showInfo("추론 강도: \(picked.label)")
+            state.showInfo(L("Effort: %@", picked.label))
         case .compact:
             if let threadId = activeThread?.id {
                 Task { await state.compactCodeThread(threadId: threadId) }
             } else {
-                state.showInfo("압축할 대화가 없습니다.")
+                state.showInfo(L("No conversation to compact."))
             }
         case .loop:
             composerText = "/loop 5m "
@@ -2740,12 +2747,12 @@ public struct MorphCodeWorkspaceView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(AnymorphColor.fgSecondary)
             if let first = loops.first {
-                Text(loops.count == 1 ? "반복 루프 · \(first.title)" : "반복 루프 \(loops.count)개 활성 · \(first.title)")
+                Text(loops.count == 1 ? L("Loop · %@", first.title) : L("%1$@ Active Loops · %2$@", loops.count, first.title))
                     .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgPrimary)
                     .lineLimit(1)
             }
             Spacer(minLength: 6)
-            Button("중지") {
+            Button(L("Stop")) {
                 Task {
                     await state.handleCodeLoopCommand(
                         .stop,
@@ -2774,10 +2781,10 @@ public struct MorphCodeWorkspaceView: View {
     private func fileMentionPopover(mention: MorphComposerMention, items: [MorphComposerMentionItem]) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text(mention.isFolderSearch ? "폴더 멘션 @\(mention.searchText)" : "멘션 @\(mention.query)")
+                Text(mention.isFolderSearch ? L("Folder Mention @%@", mention.searchText) : L("Mention @%@", mention.query))
                     .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
                 Spacer()
-                Button("닫기") {
+                Button(L("Close")) {
                     activeMention = nil
                     popoverHighlightedIndex = 0
                 }
@@ -2855,27 +2862,27 @@ public struct MorphCodeWorkspaceView: View {
     private var attachActions: [MorphComposerAttachAction] {
         #if os(macOS)
         [
-            MorphComposerAttachAction(id: "file", title: "파일·이미지 첨부…", icon: "paperclip", perform: pickFilesOnMac),
-            MorphComposerAttachAction(id: "paste", title: "클립보드에서 첨부", icon: "doc.on.clipboard", shortcut: "⌘V", perform: pasteAttachmentsFromClipboard),
+            MorphComposerAttachAction(id: "file", title: L("Attach Files or Images…"), icon: "paperclip", perform: pickFilesOnMac),
+            MorphComposerAttachAction(id: "paste", title: L("Attach from Clipboard"), icon: "doc.on.clipboard", shortcut: "⌘V", perform: pasteAttachmentsFromClipboard),
         ]
         #else
         var items: [MorphComposerAttachAction] = [
-            MorphComposerAttachAction(id: "photos", title: "사진 보관함", icon: "photo.on.rectangle", perform: { presentAfterMenu { showPhotoPicker = true } }),
+            MorphComposerAttachAction(id: "photos", title: L("Photo Library"), icon: "photo.on.rectangle", perform: { presentAfterMenu { showPhotoPicker = true } }),
         ]
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
-            items.append(MorphComposerAttachAction(id: "camera", title: "카메라 촬영", icon: "camera", perform: { presentAfterMenu { showCameraPicker = true } }))
+            items.append(MorphComposerAttachAction(id: "camera", title: L("Take Photo"), icon: "camera", perform: { presentAfterMenu { showCameraPicker = true } }))
         }
-        items.append(MorphComposerAttachAction(id: "files", title: "파일 선택", icon: "folder", perform: { presentAfterMenu { showFileImporter = true } }))
-        items.append(MorphComposerAttachAction(id: "paste", title: "클립보드 이미지 붙여넣기", icon: "doc.on.clipboard", perform: pasteAttachmentsFromClipboard))
+        items.append(MorphComposerAttachAction(id: "files", title: L("Choose Files"), icon: "folder", perform: { presentAfterMenu { showFileImporter = true } }))
+        items.append(MorphComposerAttachAction(id: "paste", title: L("Paste Image from Clipboard"), icon: "doc.on.clipboard", perform: pasteAttachmentsFromClipboard))
         return items
         #endif
     }
 
     private var composerPlaceholder: String {
         if activeRun != nil {
-            return state.codeFollowUpMode == .steer ? "진행 중인 작업에 지시하세요" : "다음에 할 작업을 추가하세요"
+            return state.codeFollowUpMode == .steer ? L("Steer the running task") : L("Queue the next task")
         }
-        return accessModeBinding.wrappedValue == .plan ? "Ask Morph Code to analyze and plan…" : "Ask Morph Code to build, fix, or explain…"
+        return accessModeBinding.wrappedValue == .plan ? L("Ask Morph Code to analyze and plan…") : L("Ask Morph Code to build, fix, or explain…")
     }
 
     private func copyText(_ text: String) {
@@ -2964,10 +2971,10 @@ public struct MorphCodeWorkspaceView: View {
     /// What `@diff` puts in the request: the working tree's `git diff`, with the changed files when known.
     private var diffMentionText: String {
         let files = activeProject.flatMap { state.codeGitStatusByProject[$0.id]?.files } ?? []
-        guard !files.isEmpty else { return "@diff(작업 트리의 현재 `git diff` 변경사항)" }
+        guard !files.isEmpty else { return L("@diff(current `git diff` changes in the working tree)") }
         let names = files.prefix(5).map(\.path).joined(separator: ", ")
-        let more = files.count > 5 ? " 외 \(files.count - 5)개" : ""
-        return "@diff(현재 `git diff` 변경 파일 \(files.count)개: \(names)\(more))"
+        let more = files.count > 5 ? L(" and %@ more", files.count - 5) : ""
+        return L("@diff(Current `git diff` changed files (%1$@): %2$@%3$@)", files.count, names, more)
     }
 
     #if os(macOS)
@@ -2979,8 +2986,8 @@ public struct MorphCodeWorkspaceView: View {
             panel.allowsMultipleSelection = true
             panel.canChooseDirectories = false
             panel.canChooseFiles = true
-            panel.prompt = "첨부"
-            panel.message = "요청과 함께 보낼 이미지나 파일을 고르세요."
+            panel.prompt = L("Attach")
+            panel.message = L("Choose images or files to send with your request.")
             let attach: (NSApplication.ModalResponse) -> Void = { response in
                 guard response == .OK, !panel.urls.isEmpty else { return }
                 attachFiles(panel.urls)
@@ -3007,7 +3014,7 @@ public struct MorphCodeWorkspaceView: View {
             return
         }
         guard let picked = MorphPasteboardImages.anyImages(.general) else {
-            state.showInfo("클립보드에 첨부할 파일이나 이미지가 없습니다.")
+            state.showInfo(L("No files or images to attach on the clipboard."))
             return
         }
         attachImages(picked)
@@ -3018,7 +3025,7 @@ public struct MorphCodeWorkspaceView: View {
         let images = UIPasteboard.general.images ?? []
         let picked = images.compactMap { $0.pngData() }.map { MorphPickedImage.data($0, name: nil) }
         guard !picked.isEmpty else {
-            state.showInfo("클립보드에 이미지가 없습니다.")
+            state.showInfo(L("No image on the clipboard."))
             return
         }
         attachImages(picked)
@@ -3033,7 +3040,7 @@ public struct MorphCodeWorkspaceView: View {
                 }
             }
             if picked.count < items.count {
-                state.showError("사진 \(items.count - picked.count)장을 불러오지 못했습니다.")
+                state.showError(L("Failed to load %@ photo(s).", items.count - picked.count))
             }
             attachImages(picked)
         }
@@ -3132,10 +3139,10 @@ struct CodeContextUsageMeter: View {
     private var segments: [Segment] {
         guard let breakdown = usage.breakdown else { return [] }
         let parts = [
-            Segment(id: "system", label: "시스템", tokens: breakdown.systemTokens ?? 0, tint: AnymorphColor.fgQuaternary),
-            Segment(id: "tools", label: "도구", tokens: breakdown.toolTokens ?? 0, tint: AnymorphColor.fgTertiary),
-            Segment(id: "cache", label: "캐시", tokens: breakdown.cacheTokens ?? 0, tint: AnymorphColor.fgDisabled),
-            Segment(id: "conversation", label: "대화", tokens: breakdown.conversationTokens ?? 0, tint: AnymorphColor.fgSecondary),
+            Segment(id: "system", label: L("System"), tokens: breakdown.systemTokens ?? 0, tint: AnymorphColor.fgQuaternary),
+            Segment(id: "tools", label: L("Tool"), tokens: breakdown.toolTokens ?? 0, tint: AnymorphColor.fgTertiary),
+            Segment(id: "cache", label: L("Cache"), tokens: breakdown.cacheTokens ?? 0, tint: AnymorphColor.fgDisabled),
+            Segment(id: "conversation", label: L("Conversation"), tokens: breakdown.conversationTokens ?? 0, tint: AnymorphColor.fgSecondary),
         ]
         return parts.contains { $0.tokens > 0 } ? parts : []
     }
@@ -3151,8 +3158,8 @@ struct CodeContextUsageMeter: View {
             details
             MorphMenuDivider()
             MorphMenuItem(
-                "지금 압축",
-                subtitle: "CLI 기본 방식으로 압축합니다",
+                L("Compact Now"),
+                subtitle: L("Compacts using the default CLI method"),
                 icon: .symbol("arrow.down.right.and.arrow.up.left"),
                 trailing: "/compact",
                 isEnabled: !state.isCompactingCodeThread
@@ -3162,9 +3169,9 @@ struct CodeContextUsageMeter: View {
         } label: {
             label
         }
-        .help("컨텍스트 \(percent)% · \(MorphCodeContextMeter.tokens(usage.contextTokens))/\(MorphCodeContextMeter.tokens(usage.contextWindow)) · 자세히 보기")
-        .accessibilityLabel("컨텍스트 \(percent)% 사용")
-        .accessibilityHint("구성과 비용을 엽니다")
+        .help(L("Context %1$@%% · %2$@/%3$@ · View details", percent, MorphCodeContextMeter.tokens(usage.contextTokens), MorphCodeContextMeter.tokens(usage.contextWindow)))
+        .accessibilityLabel(L("%@%% context used", percent))
+        .accessibilityHint(L("Opens context breakdown and cost"))
     }
 
     private var label: some View {
@@ -3189,16 +3196,16 @@ struct CodeContextUsageMeter: View {
     private var details: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
-                Text("컨텍스트")
+                Text(L("Context"))
                     .anymorphText(.callout, weight: .strong, color: AnymorphColor.fgPrimary)
                 Spacer(minLength: 12)
-                Text("\(percent)% 사용")
+                Text(L("%@%% used", percent))
                     .anymorphText(.callout, weight: .emphasis, color: usage.contextFraction > 0.75 ? AnymorphColor.caution : AnymorphColor.fgSecondary, tabular: true)
             }
 
             VStack(alignment: .leading, spacing: 8) {
                 compositionBar
-                Text("\(usage.contextTokens.formatted()) / \(usage.contextWindow.formatted()) 토큰")
+                Text(L("%1$@ / %2$@ tokens", usage.contextTokens.formatted(), usage.contextWindow.formatted()))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary, tabular: true)
             }
 
@@ -3214,17 +3221,17 @@ struct CodeContextUsageMeter: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 if cost > 0 {
-                    detailRow("누적 비용 (추정)", value: Self.costLabel(cost))
+                    detailRow(L("Total Cost (Est.)"), value: Self.costLabel(cost))
                 }
                 detailRow(
-                    "입력 · 출력",
+                    L("Input · Output"),
                     value: "\(MorphCodeContextMeter.tokens(usage.inputTokens)) · \(MorphCodeContextMeter.tokens(usage.outputTokens))"
                 )
                 if let cacheRead = usage.cacheReadTokens, cacheRead > 0 {
-                    detailRow("캐시 읽기", value: MorphCodeContextMeter.tokens(cacheRead))
+                    detailRow(L("Cache Read"), value: MorphCodeContextMeter.tokens(cacheRead))
                 }
                 if let reasoning = usage.reasoningTokens, reasoning > 0 {
-                    detailRow("사고 토큰 (컨텍스트 제외)", value: MorphCodeContextMeter.tokens(reasoning))
+                    detailRow(L("Reasoning (Excl. Context)"), value: MorphCodeContextMeter.tokens(reasoning))
                 }
             }
 
@@ -3299,15 +3306,15 @@ struct CodeContextUsageMeter: View {
     }
 
     private var autoCompactTitle: String {
-        guard let config = state.codeHarnessConfig else { return "자동 압축" }
-        guard config.autoCompactEnabled ?? true else { return "자동 압축 꺼짐" }
-        return "자동 압축 \(CodeHarnessConfig.tokenLimitLabel(config.effectiveAutoCompactTokens))"
+        guard let config = state.codeHarnessConfig else { return L("Auto-Compact") }
+        guard config.autoCompactEnabled ?? true else { return L("Auto-Compact Off") }
+        return L("Auto-Compact %@", CodeHarnessConfig.tokenLimitLabel(config.effectiveAutoCompactTokens))
     }
 
     private var autoCompactDetail: String {
-        guard let config = state.codeHarnessConfig else { return "설정을 불러오는 중입니다." }
-        guard config.autoCompactEnabled ?? true else { return "설정에서 켤 수 있습니다." }
-        return "컨텍스트가 \(CodeHarnessConfig.tokenLimitLabel(config.effectiveAutoCompactTokens)) 토큰에 이르면 자동 압축합니다. 창이 더 작은 모델은 창 크기 기준을 따릅니다."
+        guard let config = state.codeHarnessConfig else { return L("Loading settings.") }
+        guard config.autoCompactEnabled ?? true else { return L("You can enable this in Settings.") }
+        return L("Auto-compacts when context reaches %@ tokens. Models with smaller windows use their window limit.", CodeHarnessConfig.tokenLimitLabel(config.effectiveAutoCompactTokens))
     }
 }
 

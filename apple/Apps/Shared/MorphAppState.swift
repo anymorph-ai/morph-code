@@ -19,6 +19,19 @@ public final class MorphAppState {
             UserDefaults.standard.set(themeMode.rawValue, forKey: Self.savedThemeModeKey)
         }
     }
+    public var appLanguage: MorphAppLanguage = MorphLocalization.preference {
+        didSet {
+            guard appLanguage != oldValue else { return }
+            MorphLocalization.setLanguage(appLanguage)
+            Task { [weak self] in
+                await self?.refreshCodeStateQuietly()
+            }
+        }
+    }
+    public var effectiveLocale: Locale {
+        _ = appLanguage
+        return MorphLocalization.effectiveLocale
+    }
 
     // Morph Code workspace state (projects, threads, streaming, approvals, schedules, providers)
     @ObservationIgnored var suppressCodeStateDiskCache = false

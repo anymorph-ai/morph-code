@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/gitops"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
@@ -466,6 +467,7 @@ func stringField(m map[string]any, key string) string {
 }
 
 func (s *Server) applyPRUpdateToThread(th model.Thread, ev prUpdateEvent) {
+	langCtx := s.langContext(th.MemberID)
 	var actionReason string
 	var settled bool
 	var matchedNumber int
@@ -517,16 +519,36 @@ func (s *Server) applyPRUpdateToThread(th model.Thread, ev prUpdateEvent) {
 				t.UnreadCount = 0
 				settled = true
 			case ev.HasConflicts:
-				actionReason = fmt.Sprintf("PR #%d에 머지 충돌이 발생했습니다. 충돌을 해결해 주세요.", list[i].Number)
+				actionReason = i18n.Tf(langCtx,
+					"PR #%d에 머지 충돌이 발생했습니다. 충돌을 해결해 주세요.",
+					"PR #%d has merge conflicts. Please resolve them.",
+					list[i].Number,
+				)
 			case ev.ChecksState == "failing" && prevChecks != "failing":
-				actionReason = fmt.Sprintf("PR #%d의 CI 체크가 실패했습니다. 로그를 확인하고 수정해 주세요.", list[i].Number)
+				actionReason = i18n.Tf(langCtx,
+					"PR #%d의 CI 체크가 실패했습니다. 로그를 확인하고 수정해 주세요.",
+					"CI checks failed on PR #%d. Please inspect the logs and fix the issue.",
+					list[i].Number,
+				)
 			case strings.EqualFold(ev.ReviewDecision, "CHANGES_REQUESTED") && !strings.EqualFold(prevReview, "CHANGES_REQUESTED"):
-				actionReason = fmt.Sprintf("PR #%d에 리뷰 변경 요청이 등록되었습니다. 코멘트를 확인해 주세요.", list[i].Number)
+				actionReason = i18n.Tf(langCtx,
+					"PR #%d에 리뷰 변경 요청이 등록되었습니다. 코멘트를 확인해 주세요.",
+					"Changes were requested on PR #%d. Please review the comments.",
+					list[i].Number,
+				)
 			case ev.ChecksState == "passing" && prevChecks != "passing" && list[i].WatchUntil == "checks":
 				list[i].Watched = false
-				actionReason = fmt.Sprintf("PR #%d의 모든 필수 CI 체크가 통과했습니다.", list[i].Number)
+				actionReason = i18n.Tf(langCtx,
+					"PR #%d의 모든 필수 CI 체크가 통과했습니다.",
+					"All required CI checks passed on PR #%d.",
+					list[i].Number,
+				)
 			case ev.Summary != "" && prevState == list[i].State:
-				actionReason = fmt.Sprintf("PR #%d에 새 업데이트가 있습니다: %s", list[i].Number, ev.Summary)
+				actionReason = i18n.Tf(langCtx,
+					"PR #%d에 새 업데이트가 있습니다: %s",
+					"PR #%d has a new update: %s",
+					list[i].Number, ev.Summary,
+				)
 			}
 			break
 		}
@@ -543,7 +565,11 @@ func (s *Server) applyPRUpdateToThread(th model.Thread, ev prUpdateEvent) {
 		msg, mErr := s.store.AppendMessage(model.Message{
 			ThreadID: th.ID,
 			Role:     "system",
-			Content:  fmt.Sprintf("PR #%d가 머지되어 스레드를 자동 보관했습니다.", prNum),
+			Content: i18n.Tf(langCtx,
+				"PR #%d가 머지되어 스레드를 자동 보관했습니다.",
+				"PR #%d was merged; thread archived automatically.",
+				prNum,
+			),
 		})
 		if mErr == nil {
 			s.broadcast(model.StreamEvent{
@@ -567,7 +593,7 @@ func (s *Server) applyPRUpdateToThread(th model.Thread, ev prUpdateEvent) {
 		Delta:     actionReason,
 		Timestamp: now,
 	})
-	lt, ok := s.reserveTurn(th.ID)
+	lt, ok := s.reserveTurn(th.ID, langCtx)
 	if !ok {
 		return
 	}
@@ -667,18 +693,38 @@ func (s *Server) handleGeneratePRGuide(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	ctx := r.Context()
 	summary := latestThreadSummary(msgs)
 	if summary == "" {
-		summary = fmt.Sprintf("브랜치 %s에서 %d개 파일이 변경되었습니다.", firstNonEmpty(th.Branch, "HEAD"), len(keyFiles))
+		branchName := firstNonEmpty(th.Branch, "HEAD")
+		if i18n.FromContext(ctx) == i18n.LangEN {
+			fileWord := "files"
+			if len(keyFiles) == 1 {
+				fileWord = "file"
+			}
+			summary = fmt.Sprintf("%d %s changed on branch %s.", len(keyFiles), fileWord, branchName)
+		} else {
+			summary = fmt.Sprintf("브랜치 %s에서 %d개 파일이 변경되었습니다.", branchName, len(keyFiles))
+		}
 	}
 	var risks []string
 	if len(keyFiles) > 10 {
-		risks = append(risks, fmt.Sprintf("변경 파일 수가 많음(%d개): 회귀 테스트 범위를 확인하세요.", len(keyFiles)))
+		risks = append(risks, i18n.Tf(ctx,
+			"변경 파일 수가 많음(%d개): 회귀 테스트 범위를 확인하세요.",
+			"Large number of changed files (%d): verify regression test coverage.",
+			len(keyFiles),
+		))
 	}
 	if strings.Contains(strings.ToLower(diffText), "migration") || strings.Contains(strings.ToLower(diffText), "alter table") {
-		risks = append(risks, "DB 스키마/마이그레이션 변경 포함: 기존 데이터 호환성을 확인하세요.")
+		risks = append(risks, i18n.T(ctx,
+			"DB 스키마/마이그레이션 변경 포함: 기존 데이터 호환성을 확인하세요.",
+			"Includes DB schema/migration changes: verify backward compatibility with existing data.",
+		))
 	}
-	verification := "관련 단위 테스트 및 빌드 검증 결과를 PR 코멘트와 CI 체크에서 확인하세요."
+	verification := i18n.T(ctx,
+		"관련 단위 테스트 및 빌드 검증 결과를 PR 코멘트와 CI 체크에서 확인하세요.",
+		"Verify relevant unit tests and build results in the PR comments and CI checks.",
+	)
 	var prNum int
 	var prURL string
 	if len(th.LinkedPRs) > 0 {
@@ -687,26 +733,26 @@ func (s *Server) handleGeneratePRGuide(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var md strings.Builder
-	fmt.Fprintf(&md, "## PR 리뷰 가이드: %s\n\n", th.Title)
-	fmt.Fprintf(&md, "### 변경 요약\n%s\n\n", summary)
+	fmt.Fprintf(&md, i18n.T(ctx, "## PR 리뷰 가이드: %s\n\n", "## PR Review Guide: %s\n\n"), th.Title)
+	fmt.Fprintf(&md, i18n.T(ctx, "### 변경 요약\n%s\n\n", "### Summary of Changes\n%s\n\n"), summary)
 	if why != "" {
-		fmt.Fprintf(&md, "### 배경 / 요청\n%s\n\n", why)
+		fmt.Fprintf(&md, i18n.T(ctx, "### 배경 / 요청\n%s\n\n", "### Background / Request\n%s\n\n"), why)
 	}
 	if len(keyFiles) > 0 {
-		md.WriteString("### 주요 변경 파일\n")
+		md.WriteString(i18n.T(ctx, "### 주요 변경 파일\n", "### Key Changed Files\n"))
 		for _, f := range keyFiles {
 			fmt.Fprintf(&md, "- `%s`\n", f)
 		}
 		md.WriteString("\n")
 	}
 	if len(risks) > 0 {
-		md.WriteString("### 리스크 및 확인 포인트\n")
+		md.WriteString(i18n.T(ctx, "### 리스크 및 확인 포인트\n", "### Risks & Checkpoints\n"))
 		for _, rk := range risks {
 			fmt.Fprintf(&md, "- %s\n", rk)
 		}
 		md.WriteString("\n")
 	}
-	fmt.Fprintf(&md, "### 검증 방법\n%s\n", verification)
+	fmt.Fprintf(&md, i18n.T(ctx, "### 검증 방법\n%s\n", "### Verification\n%s\n"), verification)
 
 	guide := &model.ThreadPRGuide{
 		HeadSHA:      headSHA,

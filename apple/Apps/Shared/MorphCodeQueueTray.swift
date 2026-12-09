@@ -38,7 +38,7 @@ struct MorphCodeQueueTray: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("대기 중인 요청 \(queue.count)개")
+        .accessibilityLabel(L("Queued requests: %@", queue.count))
     }
 }
 
@@ -76,7 +76,7 @@ private struct MorphCodeQueueRow: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let images = item.images, !images.isEmpty {
-                Text("이미지 \(images.count)")
+                Text(L("Images (%@)", images.count))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                     .monospacedDigit()
                     .fixedSize()
@@ -98,36 +98,36 @@ private struct MorphCodeQueueRow: View {
         .animation(AnymorphMotion.fast, value: hovered)
         .contextMenu { menu }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("대기 중: \(item.previewLine)")
-        .accessibilityAction(named: "지금 보내기") { actions.sendNow(item) }
-        .accessibilityAction(named: "수정") { actions.beginEdit(item) }
-        .accessibilityAction(named: "삭제") { actions.delete(item) }
+        .accessibilityLabel(L("Queued: %@", item.previewLine))
+        .accessibilityAction(named: L("Send Now")) { actions.sendNow(item) }
+        .accessibilityAction(named: L("Edit__v2")) { actions.beginEdit(item) }
+        .accessibilityAction(named: L("Remove")) { actions.delete(item) }
     }
 
     private var controls: some View {
         HStack(spacing: 0) {
             if showsReorder {
-                iconButton(.arrowUp, label: "위로", disabled: !canMoveUp) { actions.move(item.id, -1) }
-                iconButton(.arrowDown, label: "아래로", disabled: !canMoveDown) { actions.move(item.id, 1) }
+                iconButton(.arrowUp, label: L("Move Up"), disabled: !canMoveUp) { actions.move(item.id, -1) }
+                iconButton(.arrowDown, label: L("Move Down"), disabled: !canMoveDown) { actions.move(item.id, 1) }
             }
-            iconButton(.pencil, label: "수정") { actions.beginEdit(item) }
-            iconButton(.cornerDownRight, label: "지금 보내기") { actions.sendNow(item) }
-            iconButton(.x, label: "삭제") { actions.delete(item) }
+            iconButton(.pencil, label: L("Edit__v2")) { actions.beginEdit(item) }
+            iconButton(.cornerDownRight, label: L("Send Now")) { actions.sendNow(item) }
+            iconButton(.x, label: L("Remove")) { actions.delete(item) }
         }
     }
 
     @ViewBuilder
     private var menu: some View {
-        Button("지금 보내기") { actions.sendNow(item) }
-        Button("수정") { actions.beginEdit(item) }
+        Button(L("Send Now")) { actions.sendNow(item) }
+        Button(L("Edit__v2")) { actions.beginEdit(item) }
         if canMoveUp {
-            Button("위로") { actions.move(item.id, -1) }
+            Button(L("Move Up")) { actions.move(item.id, -1) }
         }
         if canMoveDown {
-            Button("아래로") { actions.move(item.id, 1) }
+            Button(L("Move Down")) { actions.move(item.id, 1) }
         }
         Divider()
-        Button("삭제") { actions.delete(item) }
+        Button(L("Remove")) { actions.delete(item) }
     }
 
     private func iconButton(_ kind: MorphLucideKind, label: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
@@ -158,7 +158,7 @@ private struct MorphCodeQueueEditRow: View {
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(AnymorphColor.fgTertiary)
                 .frame(width: 14, height: 24)
-            TextField("요청", text: $text, axis: .vertical)
+            TextField(L("Request"), text: $text, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(AnymorphFonts.font(.callout, weight: .base))
                 .foregroundStyle(AnymorphColor.fgPrimary)
@@ -170,9 +170,9 @@ private struct MorphCodeQueueEditRow: View {
                 #endif
                 .padding(.vertical, 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button("취소", action: onCancel)
+            Button(L("Cancel"), action: onCancel)
                 .anymorphButton(size: .inline, appearance: .ghost)
-            Button("저장", action: onSave)
+            Button(L("Save"), action: onSave)
                 .anymorphButton(size: .inline, appearance: .solid)
                 .disabled(!canSave)
         }

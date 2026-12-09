@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
@@ -615,7 +616,7 @@ func (a *AgyACPAdapter) handleAgyRequest(w *warmAgyWorker, client *JSONRPCClient
 				}
 				title := strings.TrimSpace(req.ToolCall.Title)
 				if title == "" {
-					title = "Tool execution approval"
+					title = i18n.T(state.ctx, "도구 실행 승인", "Tool execution approval")
 				}
 				payloadBytes, _ := json.Marshal(req.ToolCall.RawInput)
 				tar := ToolApprovalRequest{
@@ -625,7 +626,7 @@ func (a *AgyACPAdapter) handleAgyRequest(w *warmAgyWorker, client *JSONRPCClient
 					Target:     state.req.ExecutionTarget,
 					ActionKind: actionKind,
 					Title:      title,
-					Summary:    fmt.Sprintf("Antigravity wants to run %s.", title),
+					Summary:    i18n.Tf(state.ctx, "Antigravity가 %s 작업을 실행하려고 합니다.", "Antigravity wants to run %s.", title),
 					Payload:    string(payloadBytes),
 				}
 				if cmd := firstStringField(req.ToolCall.RawInput, "CommandLine", "command"); cmd != "" {
@@ -671,7 +672,11 @@ func (a *AgyACPAdapter) handleAgyRequest(w *warmAgyWorker, client *JSONRPCClient
 		},
 	}
 	if reason != "" {
-		response["_meta"] = map[string]any{"morph/rejectionReason": denialMessage(reason)}
+		var dctx context.Context
+		if state != nil {
+			dctx = state.ctx
+		}
+		response["_meta"] = map[string]any{"morph/rejectionReason": denialMessageCtx(dctx, reason)}
 	}
 	_ = client.Respond(id, response)
 }
@@ -1162,7 +1167,7 @@ func (a *AgyACPAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 	buildPromptText := func(includeHistory bool) string {
 		text := req.Prompt
 		if includeHistory {
-			text = PromptWithHistory(req.HistorySummary, req.Prompt)
+			text = PromptWithHistoryCtx(ctx, req.HistorySummary, req.Prompt)
 		}
 		if feedback != "" {
 			text = "[Previous denial feedback] " + feedback + "\n\n" + text

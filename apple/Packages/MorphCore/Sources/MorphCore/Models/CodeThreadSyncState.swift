@@ -33,36 +33,36 @@ public enum CodeThreadSyncSource: String, Sendable, Equatable {
     /// Primary headline shown centered in an empty conversation canvas while syncing.
     public var emptySyncTitle: String {
         switch self {
-        case .cloud: return "클라우드 스레드 동기화 중…"
-        case .macRelay: return "Mac 스레드 동기화 중…"
-        case .localBridge: return "대화 불러오는 중…"
+        case .cloud: return L("Syncing cloud thread…")
+        case .macRelay: return L("Syncing Mac thread…")
+        case .localBridge: return L("Loading conversation…")
         }
     }
 
     /// Secondary caption shown under the centered sync title.
     public var emptySyncSubtitle: String {
         switch self {
-        case .cloud: return "원격 서버에서 최신 대화 내역을 가져오고 있습니다."
-        case .macRelay: return "연결된 Mac에서 최신 대화 내역을 가져오고 있습니다."
-        case .localBridge: return "대화 내역을 불러오고 있습니다."
+        case .cloud: return L("Fetching the latest messages from the remote server.")
+        case .macRelay: return L("Fetching the latest messages from your connected Mac.")
+        case .localBridge: return L("Loading conversation history.")
         }
     }
 
     /// Compact label for the top floating sync pill while messages or a live turn are already visible.
     public var inlineSyncLabel: String {
         switch self {
-        case .cloud: return "클라우드 동기화 중"
-        case .macRelay: return "Mac 동기화 중"
-        case .localBridge: return "동기화 중"
+        case .cloud: return L("Syncing cloud")
+        case .macRelay: return L("Syncing Mac")
+        case .localBridge: return L("Syncing")
         }
     }
 
     /// Error headline when an empty thread fails to sync.
     public var emptyErrorTitle: String {
         switch self {
-        case .cloud: return "클라우드 대화를 불러오지 못했습니다."
-        case .macRelay: return "Mac 대화를 불러오지 못했습니다."
-        case .localBridge: return "대화를 불러오지 못했습니다."
+        case .cloud: return L("Failed to load cloud conversation.")
+        case .macRelay: return L("Failed to load Mac conversation.")
+        case .localBridge: return L("Failed to load conversation.")
         }
     }
 }

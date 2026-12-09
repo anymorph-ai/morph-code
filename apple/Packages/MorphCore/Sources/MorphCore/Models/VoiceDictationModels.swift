@@ -79,10 +79,10 @@ public enum RealtimeTranscriptionEvent: Sendable, Equatable {
             return .completed(itemId: itemId, transcript: transcript)
         case "conversation.item.input_audio_transcription.failed":
             let itemId = object["item_id"] as? String
-            let message = Self.extractErrorMessage(from: object) ?? "음성 전사에 실패했습니다."
+            let message = Self.extractErrorMessage(from: object) ?? L("Voice transcription failed.")
             return .failed(itemId: itemId, message: message)
         case "error":
-            let message = Self.extractErrorMessage(from: object) ?? "실시간 음성 인식 오류가 발생했습니다."
+            let message = Self.extractErrorMessage(from: object) ?? L("A live voice recognition error occurred.")
             return .error(message: message)
         default:
             return .ignored(type: type)

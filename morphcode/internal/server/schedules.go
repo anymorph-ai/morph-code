@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/agent"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/router"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/schedule"
@@ -48,7 +49,7 @@ func (s *Server) RunScheduler(ctx context.Context) {
 
 func (s *Server) runDueSchedules(now time.Time) {
 	for _, sc := range s.store.ClaimDueSchedules(now, nextRunAt) {
-		s.startScheduledRun(sc, "schedule")
+		s.startScheduledRun(s.langContext(sc.MemberID), sc, "schedule")
 	}
 }
 
@@ -85,12 +86,12 @@ func nextRunAt(sc model.Schedule, after time.Time) string {
 
 // startScheduledRun runs a task once, in its thread or in a new thread of its project, and records the run. A thread
 // still busy with an earlier turn skips the run.
-func (s *Server) startScheduledRun(sc model.Schedule, trigger string) model.ScheduleRun {
+func (s *Server) startScheduledRun(ctx context.Context, sc model.Schedule, trigger string) model.ScheduleRun {
 	run := model.ScheduleRun{Trigger: trigger, Status: model.ScheduleRunStarted}
-	if err := s.launchScheduledRun(sc, &run); err != nil {
+	if err := s.launchScheduledRun(ctx, sc, &run); err != nil {
 		if errors.Is(err, errThreadBusy) {
 			run.Status = model.ScheduleRunSkipped
-			run.Note = "이전 실행이 아직 끝나지 않아 건너뛰었습니다."
+			run.Note = i18n.T(ctx, "이전 실행이 아직 끝나지 않아 건너뛰었습니다.", "Skipped because the previous run is still in progress.")
 		} else {
 			run.Status = model.ScheduleRunFailed
 			run.Note = redactCredentials(err.Error())
@@ -103,7 +104,7 @@ func (s *Server) startScheduledRun(sc model.Schedule, trigger string) model.Sche
 	return run
 }
 
-func (s *Server) launchScheduledRun(sc model.Schedule, run *model.ScheduleRun) error {
+func (s *Server) launchScheduledRun(ctx context.Context, sc model.Schedule, run *model.ScheduleRun) error {
 	proj, err := s.store.GetProject(sc.ProjectID)
 	if err != nil {
 		return fmt.Errorf("project %s no longer exists", sc.ProjectID)
@@ -121,7 +122,7 @@ func (s *Server) launchScheduledRun(sc model.Schedule, run *model.ScheduleRun) e
 		target = th.ExecutionTarget
 	} else {
 		provider, _ := router.ResolveModelProvider(modelID, sc.Prompt)
-		th, err = s.createThread(context.Background(), proj, model.Thread{
+		th, err = s.createThread(ctx, proj, model.Thread{
 			ProjectID:       proj.ID,
 			MemberID:        sc.MemberID,
 			Title:           sc.Title,
@@ -137,7 +138,7 @@ func (s *Server) launchScheduledRun(sc model.Schedule, run *model.ScheduleRun) e
 		}
 		run.ThreadID = th.ID
 	}
-	lt, ok := s.reserveTurn(th.ID)
+	lt, ok := s.reserveTurn(th.ID, ctx)
 	if !ok {
 		return errThreadBusy
 	}
@@ -390,7 +391,7 @@ func (s *Server) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run := s.startScheduledRun(sc, "manual")
+	run := s.startScheduledRun(r.Context(), sc, "manual")
 	updated, _ := s.store.GetSchedule(sc.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"schedule": updated, "run": run})
 }

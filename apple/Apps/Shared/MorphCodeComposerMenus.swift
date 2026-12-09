@@ -42,8 +42,8 @@ struct MorphCodeModelMenu: View {
                 showsChevron: false
             )
         }
-        .help(unavailableReason.map { "\(name): \($0)" } ?? "모델 선택")
-        .accessibilityLabel("모델 \(name)")
+        .help(unavailableReason.map { "\(name): \($0)" } ?? L("Select Model"))
+        .accessibilityLabel(L("Model %@", name))
     }
 
     /// Picks a model. An effort the model does not run at moves to the model's nearest level.
@@ -72,8 +72,8 @@ struct MorphCodeEffortMenu: View {
                     .contentShape(Rectangle())
                     .modifier(MorphComposerHoverPlate())
             }
-            .help("Effort: \(active.label)")
-            .accessibilityLabel("Effort \(active.label)")
+            .help(L("Effort: %@", active.label))
+            .accessibilityLabel(L("Effort %@", active.label))
         }
     }
 }
@@ -185,11 +185,11 @@ private struct MorphEffortGaugeDial: View {
 
     private func subtitle(for effort: CodeReasoningEffort) -> String {
         switch effort {
-        case .low: return "가볍고 즉시 응답"
-        case .medium: return "속도와 품질의 기본 균형"
-        case .high: return "복잡한 디버깅과 설계"
-        case .xhigh: return "여러 경로를 꼼꼼히 검증"
-        case .max: return "가능한 최고 깊이로 사고"
+        case .low: return L("Fast, lightweight responses")
+        case .medium: return L("Balanced speed and quality")
+        case .high: return L("Complex debugging and architecture")
+        case .xhigh: return L("Thorough verification across paths")
+        case .max: return L("Maximum reasoning depth")
         }
     }
 
@@ -396,7 +396,7 @@ struct MorphCodeMoreModels: View {
     var body: some View {
         if !groups.isEmpty {
             MorphMenuDivider()
-            MorphMenuSubmenu("다른 모델", width: 280, id: "more-models") {
+            MorphMenuSubmenu(L("More Models"), width: 280, id: "more-models") {
                 MorphCodeModelGroups(groups: groups, selection: selection, onSelect: onSelect)
             }
         }
@@ -451,11 +451,11 @@ struct MorphEffortRows: View {
     let onSelect: (CodeReasoningEffort) -> Void
 
     var body: some View {
-        MorphMenuNote("높일수록 더 꼼꼼하게 작업하지만 오래 걸리고 한도를 더 빨리 씁니다.")
+        MorphMenuNote(L("Higher effort works more thoroughly, takes longer, and uses more quota."))
         ForEach(levels) { effort in
             MorphMenuItem(
                 effort.label,
-                tag: effort == .medium ? MorphMenuTag("추천") : nil,
+                tag: effort == .medium ? MorphMenuTag(L("Recommended")) : nil,
                 isSelected: effort == selection,
                 id: "effort-\(effort.rawValue)"
             ) {
@@ -480,7 +480,7 @@ struct MorphCodeAccessModeMenu: View {
             }
             #if os(macOS)
             MorphMenuDivider()
-            MorphMenuNote("입력창에서 ⇧⇥를 누르면 다음 모드로 바뀝니다.")
+            MorphMenuNote(L("Press ⇧⇥ in the composer to cycle modes."))
             #endif
         } label: {
             MorphComposerControlLabel(
@@ -492,11 +492,11 @@ struct MorphCodeAccessModeMenu: View {
             )
         }
         #if os(macOS)
-        .help("권한 모드 · ⇧⇥")
+        .help(L("Permission Mode · ⇧⇥"))
         #else
-        .help("권한 모드")
+        .help(L("Permission Mode"))
         #endif
-        .accessibilityLabel("권한 모드 \(mode.label)")
+        .accessibilityLabel(L("Permission Mode %@", mode.label))
     }
 
     /// An iPhone's composer has room for the model and its effort only with the mode's short name, Default.
@@ -550,11 +550,11 @@ struct MorphCodeToolsMenu: View {
                 MorphMenuItem(attach.title, icon: .symbol(attach.icon), trailing: attach.shortcut, action: attach.perform)
             }
             MorphMenuDivider()
-            MorphMenuItem("터미널 패널 열기", icon: .symbol("terminal")) {
+            MorphMenuItem(L("Open Terminal Panel"), icon: .symbol("terminal")) {
                 state.codeInspectorSection = .terminal
                 state.isCodeInspectorPresented = true
             }
-            MorphMenuItem("문서·산출물 보기", icon: .symbol("doc.text")) {
+            MorphMenuItem(L("View Docs & Artifacts"), icon: .symbol("doc.text")) {
                 state.codeInspectorSection = .artifacts
                 state.isCodeInspectorPresented = true
             }
@@ -565,8 +565,8 @@ struct MorphCodeToolsMenu: View {
         } label: {
             MorphComposerPlusLabel()
         }
-        .help("첨부 · 도구")
-        .accessibilityLabel("첨부 · 도구")
+        .help(L("Attach · Tools"))
+        .accessibilityLabel(L("Attach · Tools"))
     }
 }
 
@@ -588,7 +588,7 @@ struct MorphCodeProjectMenu: View {
                 titleWeight: .base
             )
         }
-        .help("프로젝트")
+        .help(L("Project"))
     }
 }
 
@@ -603,7 +603,7 @@ struct MorphCodeProjectRows: View {
     var body: some View {
         let projects = state.codeFolderProjects
         if !projects.isEmpty {
-            MorphMenuSectionHeader("프로젝트")
+            MorphMenuSectionHeader(L("Project"))
             ForEach(projects) { option in
                 MorphMenuItem(option.name, icon: .symbol("folder"), isSelected: isChecked(option.id), id: option.id) {
                     onSelect(option.id)
@@ -611,7 +611,7 @@ struct MorphCodeProjectRows: View {
             }
             MorphMenuDivider()
         }
-        MorphMenuItem("폴더 추가…", icon: .symbol("folder.badge.plus"), id: "add-folder") {
+        MorphMenuItem(L("Add Folder…"), icon: .symbol("folder.badge.plus"), id: "add-folder") {
             state.pickCodeFolder()
         }
     }
@@ -645,7 +645,7 @@ struct MorphCodeRunModeMenu: View {
             )
             .symbolRenderingMode(.monochrome)
         }
-        .help("Execution mode")
+        .help(L("Execution mode"))
         .task(id: draft?.projectId) {
             guard let projectId = draft?.projectId else { return }
             await state.refreshCodeGitStatus(projectId: projectId)
@@ -655,9 +655,9 @@ struct MorphCodeRunModeMenu: View {
     private func detail(_ mode: CodeNewThreadMode) -> String {
         switch mode {
         case .local:
-            return "Work directly in the local repository folder"
+            return L("Work directly in the local repository folder")
         case .worktree:
-            return "Create an isolated git worktree on a new branch"
+            return L("Create an isolated git worktree on a new branch")
         }
     }
 }
@@ -691,58 +691,58 @@ struct MorphCodeThreadActionsMenu: View {
     var body: some View {
         MorphDropdown(placement: .belowLeading, width: 236, name: "code-thread-actions") {
             if includesMainWindowActions {
-                MorphMenuItem("이름 변경…", icon: .symbol("pencil")) {
+                MorphMenuItem(L("Rename…"), icon: .symbol("pencil")) {
                     state.codeThreadPendingRename = thread
                 }
-                MorphMenuItem("제목 다시 짓기", icon: .symbol("sparkles")) {
+                MorphMenuItem(L("Regenerate Title"), icon: .symbol("sparkles")) {
                     Task { await state.regenerateCodeThreadTitle(id: thread.id) }
                 }
                 if thread.isSnoozed {
-                    MorphMenuItem("보류 해제", icon: .symbol("sun.max")) {
+                    MorphMenuItem(L("Unsnooze"), icon: .symbol("sun.max")) {
                         Task { await state.snoozeCodeThread(id: thread.id, until: nil) }
                     }
                 } else {
-                    MorphMenuItem("1시간 뒤 다시 보기", icon: .symbol("moon.zzz")) {
+                    MorphMenuItem(L("Snooze for 1 Hour"), icon: .symbol("moon.zzz")) {
                         Task { await state.snoozeCodeThread(id: thread.id, until: MorphAppState.snoozeOneHourISO()) }
                     }
-                    MorphMenuItem("내일 오전 9시 다시 보기", icon: .symbol("sunrise")) {
+                    MorphMenuItem(L("Snooze Until Tomorrow 9 AM"), icon: .symbol("sunrise")) {
                         Task { await state.snoozeCodeThread(id: thread.id, until: MorphAppState.snoozeTomorrowMorningISO()) }
                     }
                 }
-                MorphMenuItem("위임 작업 시작…", icon: .symbol("arrow.triangle.branch")) {
+                MorphMenuItem(L("Start Delegated Task…"), icon: .symbol("arrow.triangle.branch")) {
                     state.codeThreadPendingDelegate = thread
                 }
-                MorphMenuItem("이 스레드에서 예약…", icon: .symbol("clock")) {
+                MorphMenuItem(L("Schedule in This Thread…"), icon: .symbol("clock")) {
                     state.editCodeSchedule(threadId: thread.id)
                 }
             }
-            MorphMenuItem("Markdown 내보내기", icon: .symbol("square.and.arrow.down")) {
+            MorphMenuItem(L("Export Markdown"), icon: .symbol("square.and.arrow.down")) {
                 exportMarkdown()
             }
             if thread.provider.lowercased() == "claude" || thread.provider.lowercased() == "codex" {
-                MorphMenuItem("터미널 CLI에서 이어서 하기", icon: .symbol("terminal")) {
+                MorphMenuItem(L("Continue in Terminal CLI"), icon: .symbol("terminal")) {
                     continueInCLI()
                 }
             }
             MorphMenuDivider()
-            MorphMenuItem("대화 분기", icon: .symbol("arrow.triangle.branch")) {
+            MorphMenuItem(L("Fork Conversation"), icon: .symbol("arrow.triangle.branch")) {
                 Task { await state.forkCodeThread(threadId: thread.id) }
             }
             if state.codeGitStatusByProject[thread.projectId]?.isRepo != false {
-                MorphMenuItem("새 Worktree로 분기", icon: .symbol("arrow.triangle.pull")) {
+                MorphMenuItem(L("Fork into New Worktree"), icon: .symbol("arrow.triangle.pull")) {
                     Task { await state.forkCodeThreadWithOptions(threadId: thread.id, createWorktree: true) }
                 }
             }
             MorphMenuDivider()
             MorphMenuItem(
-                thread.isEffectivelyArchived ? "목록으로 되돌리기" : "보관",
+                thread.isEffectivelyArchived ? L("Unarchive") : L("Archive__v2"),
                 icon: .symbol(thread.isEffectivelyArchived ? "tray.and.arrow.up" : "archivebox")
             ) {
                 Task { await state.archiveCodeThread(id: thread.id, archived: !thread.isEffectivelyArchived) }
             }
             if includesMainWindowActions {
                 MorphMenuDivider()
-                MorphMenuItem("삭제", icon: .symbol("trash")) {
+                MorphMenuItem(L("Remove"), icon: .symbol("trash")) {
                     state.codeThreadPendingDelete = thread
                 }
             }
@@ -753,8 +753,8 @@ struct MorphCodeThreadActionsMenu: View {
                 .frame(width: 26, height: 26)
                 .modifier(MorphComposerHoverPlate(cornerRadius: AnymorphRadius.xxl))
         }
-        .help("스레드 작업")
-        .accessibilityLabel("스레드 작업")
+        .help(L("Thread Actions"))
+        .accessibilityLabel(L("Thread Actions"))
     }
 
     private func continueInCLI() {
@@ -764,7 +764,7 @@ struct MorphCodeThreadActionsMenu: View {
             let command = handoff.command?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard handoff.available, !command.isEmpty else {
                 let reason = handoff.reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                state.showInfo(reason.isEmpty ? "이 스레드는 터미널 CLI에서 이어갈 수 없습니다." : reason)
+                state.showInfo(reason.isEmpty ? L("This thread can't be continued in Terminal CLI.") : reason)
                 return
             }
             #if os(macOS)
@@ -773,7 +773,7 @@ struct MorphCodeThreadActionsMenu: View {
             #else
             UIPasteboard.general.string = command
             #endif
-            state.showInfo("터미널 CLI 재개 명령을 복사했습니다.")
+            state.showInfo(L("Copied Terminal CLI resume command."))
         }
     }
 
@@ -787,14 +787,14 @@ struct MorphCodeThreadActionsMenu: View {
             panel.nameFieldStringValue = export.filename
             panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
             panel.canCreateDirectories = true
-            panel.prompt = "저장"
+            panel.prompt = L("Save")
             let save: (NSApplication.ModalResponse) -> Void = { response in
                 guard response == .OK, let url = panel.url else { return }
                 do {
                     try export.markdown.write(to: url, atomically: true, encoding: .utf8)
-                    state.showInfo("\(url.lastPathComponent)(으)로 내보냈습니다.")
+                    state.showInfo(L("Exported to %@.", url.lastPathComponent))
                 } catch {
-                    state.showError("Markdown 파일을 저장하지 못했습니다. \(error.localizedDescription)")
+                    state.showError(L("Couldn't save Markdown file. %@", error.localizedDescription))
                 }
             }
             if let window = NSApp.keyWindow ?? NSApp.mainWindow {
@@ -804,7 +804,7 @@ struct MorphCodeThreadActionsMenu: View {
             }
             #else
             MorphClipboard.copy(export.markdown)
-            state.showInfo("대화를 Markdown으로 클립보드에 복사했습니다.")
+            state.showInfo(L("Copied conversation as Markdown."))
             #endif
         }
     }
@@ -820,7 +820,7 @@ struct MorphCodeBaseBranchMenu: View {
         let branches = status?.branches ?? []
         let current = state.codeNewThreadBaseBranch ?? status?.branch ?? "main"
         MorphDropdown(placement: .aboveLeading, width: 260, name: "code-base-branch") {
-            MorphMenuSectionHeader("기준 브랜치")
+            MorphMenuSectionHeader(L("Base Branch"))
             ForEach(branches, id: \.self) { branch in
                 MorphMenuItem(branch, icon: .symbol("arrow.triangle.branch"), isSelected: branch == current, id: "base-\(branch)") {
                     state.codeNewThreadBaseBranch = branch
@@ -829,14 +829,14 @@ struct MorphCodeBaseBranchMenu: View {
         } label: {
             MorphComposerControlLabel(
                 glyph: .symbol("arrow.triangle.branch"),
-                title: "기준 브랜치: \(current)",
+                title: L("Base Branch: %@", current),
                 shortTitle: current,
                 tint: AnymorphColor.fgSecondary,
                 titleWeight: .base
             )
         }
         .disabled(branches.isEmpty)
-        .help("새 worktree가 시작할 브랜치")
+        .help(L("Base branch for the new Worktree"))
     }
 }
 
@@ -877,21 +877,21 @@ struct MorphCodeContextMeter: View {
             if state.isCompactingCodeThread {
                 ProgressView().controlSize(.mini)
             } else {
-                Button("압축") {
+                Button(L("Compact")) {
                     Task { await state.compactCodeThread(threadId: threadId) }
                 }
                 .buttonStyle(.morphPlain)
                 .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
-                .help("대화를 요약해 컨텍스트 여유를 확보합니다 (/compact)")
+                .help(L("Summarize the conversation to free up context (/compact)"))
             }
         }
         .padding(.horizontal, 7)
         .frame(height: 28)
         .fixedSize()
         .modifier(MorphComposerHoverPlate())
-        .help("컨텍스트 \(Self.tokens(usage.contextTokens)) / \(Self.tokens(usage.contextWindow)) 토큰")
+        .help(L("Context: %1$@ / %2$@ tokens", Self.tokens(usage.contextTokens), Self.tokens(usage.contextWindow)))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("컨텍스트 \(percent)% 사용")
+        .accessibilityLabel(L("%@%% context used", percent))
     }
 }
 
@@ -920,24 +920,26 @@ struct MorphCodeSlashCommand: Identifiable {
     let icon: String
     let action: Action
 
-    static let builtIns: [MorphCodeSlashCommand] = [
-        MorphCodeSlashCommand(id: "plan", command: "/plan", title: "계획 모드", detail: "읽기 전용 분석·설계 후 승인 구현", icon: "list.bullet.clipboard", action: .accessMode(.plan)),
-        MorphCodeSlashCommand(id: "default", command: "/default", title: "기본 권한 모드", detail: "위험 작업 실행 전 승인 요청", icon: "checkmark.shield", action: .accessMode(.defaultPermissions)),
-        MorphCodeSlashCommand(id: "full", command: "/full", title: "전체 접근 모드", detail: "워크스페이스 자동 실행 허용", icon: "bolt", action: .accessMode(.fullAccess)),
-        MorphCodeSlashCommand(id: "low", command: "/low", title: "추론 강도: Low", detail: "가장 빠른 응답", icon: "gauge.low", action: .effort(.low)),
-        MorphCodeSlashCommand(id: "medium", command: "/medium", title: "추론 강도: Medium", detail: "속도·품질 균형 기본값", icon: "gauge.medium", action: .effort(.medium)),
-        MorphCodeSlashCommand(id: "high", command: "/high", title: "추론 강도: High", detail: "복잡한 설계·디버깅", icon: "gauge.high", action: .effort(.high)),
-        MorphCodeSlashCommand(id: "xhigh", command: "/xhigh", title: "추론 강도: Extra high", detail: "High보다 꼼꼼하게", icon: "gauge.with.dots.needle.67percent", action: .effort(.xhigh)),
-        MorphCodeSlashCommand(id: "max", command: "/max", title: "추론 강도: Max", detail: "가장 꼼꼼하게", icon: "gauge.with.dots.needle.100percent", action: .effort(.max)),
-        MorphCodeSlashCommand(id: "compact", command: "/compact", title: "대화 압축", detail: "대화를 요약해 컨텍스트 여유 확보", icon: "arrow.down.right.and.arrow.up.left", action: .compact),
-        MorphCodeSlashCommand(id: "loop", command: "/loop", title: "반복 루프", detail: "주기 반복 실행 · /loop 5m CI 확인 · /loop stop", icon: "repeat", action: .loop),
-        MorphCodeSlashCommand(id: "review", command: "/review", title: "변경사항 리뷰", detail: "작업 트리·브랜치 diff 리뷰 요청", icon: "checklist", action: .review),
-        MorphCodeSlashCommand(id: "clear", command: "/clear", title: "새 대화", detail: "현재 프로젝트에서 새 스레드 시작", icon: "square.and.pencil", action: .clear),
-        MorphCodeSlashCommand(id: "diff", command: "/diff", title: "변경사항 (Git Diff)", detail: "파일·Hunk 단위 diff·스테이징·커밋", icon: "doc.badge.gearshape", action: .diff),
-        MorphCodeSlashCommand(id: "terminal", command: "/terminal", title: "인터랙티브 터미널", detail: "실시간 PTY 셸 열기", icon: "terminal", action: .terminal),
-        MorphCodeSlashCommand(id: "fork", command: "/fork", title: "대화 분기", detail: "현재 시점에서 새 스레드로 복제", icon: "arrow.triangle.branch", action: .fork),
-        MorphCodeSlashCommand(id: "new", command: "/new", title: "새 작업 스레드", detail: "현재 프로젝트에서 새 스레드 시작", icon: "plus.bubble", action: .newThread),
-    ]
+    static var builtIns: [MorphCodeSlashCommand] {
+        [
+            MorphCodeSlashCommand(id: "plan", command: "/plan", title: L("Plan Mode"), detail: L("Read-only analysis and planning; implement after approval"), icon: "list.bullet.clipboard", action: .accessMode(.plan)),
+            MorphCodeSlashCommand(id: "default", command: "/default", title: L("Default Permission Mode"), detail: L("Ask for approval before running risky actions"), icon: "checkmark.shield", action: .accessMode(.defaultPermissions)),
+            MorphCodeSlashCommand(id: "full", command: "/full", title: L("Full Access Mode"), detail: L("Allow automatic execution within the workspace"), icon: "bolt", action: .accessMode(.fullAccess)),
+            MorphCodeSlashCommand(id: "low", command: "/low", title: L("Reasoning Effort: Low"), detail: L("Fastest responses"), icon: "gauge.low", action: .effort(.low)),
+            MorphCodeSlashCommand(id: "medium", command: "/medium", title: L("Reasoning Effort: Medium"), detail: L("Balanced speed and quality (default)"), icon: "gauge.medium", action: .effort(.medium)),
+            MorphCodeSlashCommand(id: "high", command: "/high", title: L("Reasoning Effort: High"), detail: L("Complex design and debugging"), icon: "gauge.high", action: .effort(.high)),
+            MorphCodeSlashCommand(id: "xhigh", command: "/xhigh", title: L("Reasoning Effort: Extra High"), detail: L("More thorough than High"), icon: "gauge.with.dots.needle.67percent", action: .effort(.xhigh)),
+            MorphCodeSlashCommand(id: "max", command: "/max", title: L("Reasoning Effort: Max"), detail: L("Maximum thoroughness"), icon: "gauge.with.dots.needle.100percent", action: .effort(.max)),
+            MorphCodeSlashCommand(id: "compact", command: "/compact", title: L("Compact Conversation"), detail: L("Summarize the conversation to free up context"), icon: "arrow.down.right.and.arrow.up.left", action: .compact),
+            MorphCodeSlashCommand(id: "loop", command: "/loop", title: L("Repeat Loop"), detail: L("Run periodically · /loop 5m check CI · /loop stop"), icon: "repeat", action: .loop),
+            MorphCodeSlashCommand(id: "review", command: "/review", title: L("Review Changes"), detail: L("Request a review of working tree or branch Diff"), icon: "checklist", action: .review),
+            MorphCodeSlashCommand(id: "clear", command: "/clear", title: L("New Conversation"), detail: L("Start a new thread in the current project"), icon: "square.and.pencil", action: .clear),
+            MorphCodeSlashCommand(id: "diff", command: "/diff", title: L("Changes (Git Diff)__v2"), detail: L("File and hunk diffs, staging, and commits"), icon: "doc.badge.gearshape", action: .diff),
+            MorphCodeSlashCommand(id: "terminal", command: "/terminal", title: L("Interactive Terminal"), detail: L("Open a live PTY shell"), icon: "terminal", action: .terminal),
+            MorphCodeSlashCommand(id: "fork", command: "/fork", title: L("Fork Conversation"), detail: L("Duplicate into a new thread from here"), icon: "arrow.triangle.branch", action: .fork),
+            MorphCodeSlashCommand(id: "new", command: "/new", title: L("New Thread__v2"), detail: L("Start a new thread in the current project"), icon: "plus.bubble", action: .newThread),
+        ]
+    }
 
     /// The built-ins, then one command per skill whose name no built-in takes.
     static func all(skills: [CodeSkillItem]) -> [MorphCodeSlashCommand] {
@@ -978,13 +980,12 @@ struct MorphCodeSlashCommand: Identifiable {
 
     /// The request a skill command starts: the agent reads the skill's SKILL.md and follows it.
     static func skillPrompt(_ skill: CodeSkillItem) -> String {
-        "\(skill.name) 스킬(`\(skill.path)`)을 읽고 그 지침대로 다음 작업을 해 주세요: "
+        L("Read the %1$@ skill (`%2$@`) and follow its instructions for the following task: ", skill.name, skill.path)
     }
 
-    static let reviewPrompt = """
-    현재 변경사항을 리뷰해 주세요. 작업 트리의 `git diff`와 기준 브랜치 대비 이 브랜치의 변경을 모두 확인하고, \
-    버그, 동작 회귀, 보안 문제, 빠진 테스트를 심각한 순서로 파일:줄과 함께 짚어 주세요.
-    """
+    static var reviewPrompt: String {
+        L("Please review the current changes. Inspect both the working tree `git diff` and all branch changes against the base branch, and list bugs, behavioral regressions, security issues, and missing tests in order of severity with file:line references.")
+    }
 }
 
 /// An `@` mention being typed in the composer: where its `@` starts, where it ends, and what follows the `@`.
@@ -1080,8 +1081,8 @@ enum MorphComposerMentionItem: Identifiable, Equatable {
 
     var detail: String? {
         switch self {
-        case .diff: return "현재 변경사항"
-        case .folderSearch: return "폴더 멘션"
+        case .diff: return L("Current Changes")
+        case .folderSearch: return L("Mention Folder")
         case .folder, .file: return nil
         }
     }

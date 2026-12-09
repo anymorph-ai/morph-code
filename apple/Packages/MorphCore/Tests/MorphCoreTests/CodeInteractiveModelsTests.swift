@@ -2,6 +2,10 @@ import XCTest
 @testable import MorphCore
 
 final class CodeInteractiveModelsTests: XCTestCase {
+    override func invokeTest() {
+        MorphLocalization.withLanguage(.en) { super.invokeTest() }
+    }
+
     func testLiveTimelineTracksQuestionRequiredAndAnswered() throws {
         let reqJSON = """
         {

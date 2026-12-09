@@ -2,6 +2,10 @@ import XCTest
 @testable import MorphCore
 
 final class CodeModelMenuTests: XCTestCase {
+    override func invokeTest() {
+        MorphLocalization.withLanguage(.en) { super.invokeTest() }
+    }
+
     private func option(_ id: String, _ name: String, _ provider: String, available: Bool? = true, reason: String? = nil) -> CodeModelOption {
         CodeModelOption(id: id, name: name, provider: provider, detail: "", available: available, unavailableReason: reason)
     }

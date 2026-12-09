@@ -58,14 +58,17 @@ public struct MorphRootView: View {
     public var body: some View {
         macContent
             .preferredColorScheme(preferredScheme)
+            .environment(\.locale, state.effectiveLocale)
             .morphNotices(state)
             .sheet(isPresented: $state.isCommandPalettePresented) {
                 CommandPaletteView(state: state)
                     .preferredColorScheme(preferredScheme)
+                    .environment(\.locale, state.effectiveLocale)
             }
             .sheet(item: $state.codeScheduleDraft) { draft in
                 CodeScheduleEditorSheet(state: state, draft: draft)
                     .preferredColorScheme(preferredScheme)
+                    .environment(\.locale, state.effectiveLocale)
             }
             .onOpenURL { url in
                 Task { await state.handleIncomingURL(url) }
@@ -173,7 +176,7 @@ public struct MorphRootView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 8)
-            Button("Open Harness Settings") {
+            Button(L("Open Harness Settings")) {
                 state.openSettings(.harness)
             }
             .morphPill(.secondary, height: 24)
@@ -183,8 +186,8 @@ public struct MorphRootView: View {
                 Image(systemName: "xmark")
             }
             .morphRound(diameter: 24)
-            .help("Dismiss")
-            .accessibilityLabel("Dismiss daemon version banner")
+            .help(L("Dismiss"))
+            .accessibilityLabel(L("Dismiss daemon version banner"))
         }
         .padding(.leading, 14)
         .padding(.trailing, 8)
@@ -270,8 +273,8 @@ public struct MorphRootView: View {
             Image(systemName: "sidebar.left")
         }
         .morphRound(diameter: 28)
-        .help(state.isSidebarVisible ? "Hide Sidebar (⌃⌘S)" : "Show Sidebar (⌃⌘S)")
-        .accessibilityLabel(state.isSidebarVisible ? "Hide Sidebar" : "Show Sidebar")
+        .help(state.isSidebarVisible ? L("Hide Sidebar (⌃⌘S)") : L("Show Sidebar (⌃⌘S)"))
+        .accessibilityLabel(state.isSidebarVisible ? L("Hide Sidebar") : L("Show Sidebar"))
     }
 
     private var detailsToggle: some View {
@@ -290,8 +293,8 @@ public struct MorphRootView: View {
                     .accessibilityHidden(true)
             }
         }
-        .help(state.isCodeInspectorPresented ? "Close Inspector (⌘J)" : "Open Inspector (⌘J)")
-        .accessibilityLabel(pending == 0 ? "Inspector" : "Inspector, \(pending) pending approvals")
+        .help(state.isCodeInspectorPresented ? L("Close Inspector (⌘J)") : L("Open Inspector (⌘J)"))
+        .accessibilityLabel(pending == 0 ? L("Inspector") : L("Inspector, %@ pending approvals", pending))
     }
 
     @ViewBuilder
@@ -433,7 +436,7 @@ private struct MorphPaneResizeHandle: View {
                 @unknown default: break
                 }
             }
-            .help("Drag to resize · Double-click to reset")
+            .help(L("Drag to resize · Double-click to reset"))
     }
 
     private func clamp(_ value: CGFloat) -> CGFloat {

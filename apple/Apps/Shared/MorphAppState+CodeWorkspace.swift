@@ -188,7 +188,7 @@ extension MorphAppState {
                 return CodeHeaderInfo(
                     systemImage: "clock",
                     isTargetIcon: false,
-                    title: "Scheduled",
+                    title: L("Scheduled"),
                     contextPrefix: "",
                     targetLabel: ""
                 )
@@ -206,7 +206,7 @@ extension MorphAppState {
                 return CodeHeaderInfo(
                     systemImage: draft.mode.systemImage,
                     isTargetIcon: true,
-                    title: "New Thread",
+                    title: L("New Thread"),
                     contextPrefix: project?.name ?? "",
                     targetLabel: project != nil ? codeNewThreadModeLabel(draft.mode) : ""
                 )
@@ -767,7 +767,7 @@ extension MorphAppState {
             await refreshCodeState()
             startNewCodeThread(projectId: project.id)
         } catch {
-            showError("프로젝트를 추가하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't add project. %@", error.localizedDescription))
         }
     }
 
@@ -793,7 +793,7 @@ extension MorphAppState {
             try await codeTransport(local: true).deleteCodeProject(id: id)
         } catch SyncError.httpStatus(404, _) {
         } catch {
-            showError("Failed to remove project: \(error.localizedDescription)")
+            showError(L("Failed to remove project: %@", error.localizedDescription))
             return
         }
         let threadIds = codeThreads.filter { $0.projectId == id }.map(\.id)
@@ -804,7 +804,7 @@ extension MorphAppState {
         if codeNewThread?.projectId == id {
             codeNewThread = nil
         }
-        showInfo("Removed project.")
+        showInfo(L("Removed project."))
         await refreshCodeState()
     }
 
@@ -909,7 +909,7 @@ extension MorphAppState {
     func createDraftedCodeThread(_ draft: CodeNewThreadDraft) async -> CodeThread? {
         guard !isCreatingDraftedThread else { return nil }
         guard let projectId = draft.projectId else {
-            showError("Add a project folder first to start a thread.")
+            showError(L("Add a project folder first to start a thread."))
             return nil
         }
         isCreatingDraftedThread = true
@@ -917,7 +917,7 @@ extension MorphAppState {
         do {
             let thread = try await codeTransport(local: true).createCodeThread(
                 projectId: projectId,
-                title: "New Thread",
+                title: L("New Thread"),
                 model: selectedCodeModel,
                 executionTarget: .local,
                 accessMode: selectedCodeAccessMode,
@@ -934,7 +934,7 @@ extension MorphAppState {
             didUserSelectCodeThread = true
             return thread
         } catch {
-            showError("Failed to start thread: \(error.localizedDescription)")
+            showError(L("Failed to start thread: %@", error.localizedDescription))
             return nil
         }
     }
@@ -946,11 +946,11 @@ extension MorphAppState {
         } catch SyncError.httpStatus(404, _) {
         } catch {
             attachRunningCodeThreads()
-            showError("Failed to delete thread: \(error.localizedDescription)")
+            showError(L("Failed to delete thread: %@", error.localizedDescription))
             return
         }
         removeDeletedCodeThread(id, isLocal: true)
-        showInfo("Deleted thread.")
+        showInfo(L("Deleted thread."))
         await refreshCodeState()
     }
 
@@ -1065,10 +1065,10 @@ extension MorphAppState {
             await refreshCodeStateQuietly()
             selectedCodeScheduleId = saved.id
             let when = CodeScheduleCadence.label(for: saved.rrule, timezone: saved.timezone)
-            showInfo(saved.enabled ? "\(when)에 실행합니다." : "예약을 저장했습니다. 꺼져 있어 실행하지 않습니다.")
+            showInfo(saved.enabled ? L("Runs %@.", when) : L("Schedule saved. It's turned off and won't run."))
             return true
         } catch {
-            showError("예약을 저장하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't save schedule. %@", error.localizedDescription))
             return false
         }
     }
@@ -1079,7 +1079,9 @@ extension MorphAppState {
             _ = try await transport.updateCodeSchedule(id: schedule.id, CodeScheduleInput(enabled: enabled))
             await refreshCodeStateQuietly()
         } catch {
-            showError("예약을 \(enabled ? "켜지" : "끄지") 못했습니다. \(error.localizedDescription)")
+            showError(enabled
+                ? L("Failed to enable schedule: %@", error.localizedDescription)
+                : L("Failed to disable schedule: %@", error.localizedDescription))
         }
     }
 
@@ -1102,12 +1104,12 @@ extension MorphAppState {
             showInfo(message)
         case .stop:
             guard let threadId = thread?.id else {
-                showInfo("중지할 활성 루프가 있는 스레드가 없습니다.")
+                showInfo(L("No thread with an active loop to stop."))
                 return
             }
             let loops = activeCodeLoops(for: threadId)
             guard !loops.isEmpty else {
-                showInfo("이 스레드에 실행 중인 반복 루프가 없습니다.")
+                showInfo(L("No recurring loop is running in this thread."))
                 return
             }
             var stopped = 0
@@ -1117,16 +1119,16 @@ extension MorphAppState {
                     _ = try await transport.updateCodeSchedule(id: loop.id, CodeScheduleInput(enabled: false))
                     stopped += 1
                 } catch {
-                    showError("루프를 중지하지 못했습니다. \(error.localizedDescription)")
+                    showError(L("Couldn't stop loop. %@", error.localizedDescription))
                 }
             }
             await refreshCodeStateQuietly()
             if stopped > 0 {
-                showInfo("이 스레드의 반복 루프 \(stopped)개를 중지했습니다.")
+                showInfo(L("Stopped %@ recurring loop(s) in this thread.", stopped))
             }
         case .start(let rrule, let intervalLabel, let prompt):
             guard let projectId = thread?.projectId ?? project?.id else {
-                showError("반복 루프를 시작하려면 먼저 프로젝트 폴더를 선택해 주세요.")
+                showError(L("Select a project folder before starting a recurring loop."))
                 return
             }
             let isLocal = thread.map { isLocalCodeThread($0.id) } ?? isLocalCodeProject(projectId)
@@ -1147,9 +1149,9 @@ extension MorphAppState {
                 let transport = try await codeTransport(local: isLocal)
                 _ = try await transport.createCodeSchedule(input)
                 await refreshCodeStateQuietly()
-                showInfo("\(intervalLabel) 반복 루프를 시작했습니다. (/loop stop 으로 중지)")
+                showInfo(L("Started recurring loop (%@). Use /loop stop to stop.", intervalLabel))
             } catch {
-                showError("반복 루프를 시작하지 못했습니다. \(error.localizedDescription)")
+                showError(L("Couldn't start recurring loop. %@", error.localizedDescription))
             }
         }
     }
@@ -1159,9 +1161,9 @@ extension MorphAppState {
         do {
             try await codeTransport(local: isLocalCodeSchedule(schedule.id)).deleteCodeSchedule(id: schedule.id)
             await refreshCodeStateQuietly()
-            showInfo("예약을 삭제했습니다.")
+            showInfo(L("Deleted schedule."))
         } catch {
-            showError("예약을 삭제하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't delete schedule. %@", error.localizedDescription))
         }
     }
 
@@ -1176,12 +1178,12 @@ extension MorphAppState {
                     await selectCodeThread(thread)
                 }
             case "skipped":
-                showInfo(res.run.note ?? "이전 실행이 아직 끝나지 않아 건너뛰었습니다.")
+                showInfo(res.run.note ?? L("Skipped because the previous run is still in progress."))
             default:
-                showError("실행하지 못했습니다. \(res.run.note ?? "")")
+                showError(L("Couldn't run. %@", res.run.note ?? ""))
             }
         } catch {
-            showError("실행하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't run. %@", error.localizedDescription))
         }
     }
 
@@ -1211,8 +1213,8 @@ extension MorphAppState {
             if updated.isEffectivelyArchived != archived {
                 // A server from before archiving keeps the thread as it was.
                 showError(isLocal
-                    ? "Mac의 morphcode가 스레드 보관을 지원하지 않습니다. morphcode를 업데이트해 주세요."
-                    : "서버가 스레드 보관을 지원하지 않습니다.")
+                    ? L("morphcode on this Mac doesn't support archiving threads. Please update morphcode.")
+                    : L("Server doesn't support archiving threads."))
                 return
             }
             #if os(iOS)
@@ -1220,7 +1222,9 @@ extension MorphAppState {
             #endif
         } catch {
             applyThreadUpdateInMemory(previous, isLocal: isLocal)
-            showError("\(archived ? "스레드를 보관하지" : "스레드를 목록으로 되돌리지") 못했습니다. \(error.localizedDescription)")
+            showError(archived
+                ? L("Failed to archive thread: %@", error.localizedDescription)
+                : L("Failed to restore thread: %@", error.localizedDescription))
             return
         }
         // The open thread went to the archive: open the next active non-scheduled thread in its place.
@@ -1269,10 +1273,10 @@ extension MorphAppState {
         do {
             let updated = try await codeTransport(local: isLocal).snoozeCodeThread(threadId: id, until: until)
             applyThreadUpdateInMemory(updated, isLocal: isLocal)
-            showInfo(until == nil ? "스레드 보류를 해제했습니다." : "스레드를 나중에 보기로 보류했습니다.")
+            showInfo(until == nil ? L("Unsnoozed thread.") : L("Snoozed thread."))
         } catch {
             applyThreadUpdateInMemory(previous, isLocal: isLocal)
-            showError("스레드 보류를 변경하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't update thread snooze. %@", error.localizedDescription))
             return
         }
         if until != nil, selectedCodeThreadId == id {
@@ -1290,9 +1294,9 @@ extension MorphAppState {
         do {
             let updated = try await codeTransport(local: isLocal).regenerateCodeThreadTitle(threadId: id)
             applyThreadUpdateInMemory(updated, isLocal: isLocal)
-            showInfo("스레드 제목을 다시 지었습니다.")
+            showInfo(L("Regenerated thread title."))
         } catch {
-            showError("제목을 다시 짓지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't regenerate title. %@", error.localizedDescription))
         }
     }
 
@@ -1318,11 +1322,11 @@ extension MorphAppState {
                 accessMode: accessMode
             )
             applyThreadUpdateInMemory(child, isLocal: isLocal)
-            showInfo("위임 작업을 시작했습니다: \(child.title)")
+            showInfo(L("Started delegated task: %@", child.title))
             await selectCodeThread(child)
             attachRunningCodeThreads()
         } catch {
-            showError("위임 작업을 시작하지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't start delegated task. %@", error.localizedDescription))
         }
     }
 
@@ -1342,7 +1346,7 @@ extension MorphAppState {
                 return CodeThread.newestFirst(a, b)
             }
         guard !attentionThreads.isEmpty else {
-            showInfo("확인이 필요한 스레드가 없습니다.")
+            showInfo(L("No threads need attention."))
             return
         }
         if let currentId = selectedCodeThreadId,
@@ -1406,7 +1410,7 @@ extension MorphAppState {
             }
         } catch {
             applyThreadUpdateInMemory(previous, isLocal: isLocal)
-            showError("읽음 표시를 바꾸지 못했습니다. \(error.localizedDescription)")
+            showError(L("Couldn't update read status. %@", error.localizedDescription))
         }
     }
 

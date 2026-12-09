@@ -1,4 +1,5 @@
 import SwiftUI
+import MorphCore
 #if os(macOS)
 import AppKit
 #endif
@@ -21,14 +22,14 @@ struct MorphDialogContent {
     var message: String?
     var field: Field?
     let confirmTitle: String
-    var cancelTitle = "취소"
+    var cancelTitle = L("Cancel")
     /// Deletes or discards something. The Mac card keeps one ink button, as Morph has no red; iPhone marks it red.
     var isDestructive = false
     /// Waits for `perform` with a spinner and stays open when it throws. Otherwise the dialog closes at once and the
     /// action reports its own errors.
     var waitsForCompletion = false
     /// What a refused action says under the field on a Mac, before the error itself.
-    var failureMessage = "저장하지 못했습니다."
+    var failureMessage = L("Failed to save.")
     /// Runs the action with the field's text, or an empty string without a field.
     let perform: (String) async throws -> Void
     /// Reports a refused action where the dialog cannot show it: iPhone and iPad close their alert first.
@@ -381,10 +382,10 @@ private struct MorphImageLightboxScreen: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 16)
-                    lightboxButton(copied ? "checkmark" : "square.on.square", label: copied ? "복사됨" : "이미지 복사") {
+                    lightboxButton(copied ? "checkmark" : "square.on.square", label: copied ? L("Copied") : L("Copy Image")) {
                         copy()
                     }
-                    lightboxButton("xmark", label: "닫기") {
+                    lightboxButton("xmark", label: L("Close")) {
                         close()
                     }
                 }

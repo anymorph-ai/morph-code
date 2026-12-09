@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
@@ -670,7 +672,10 @@ func (s *Store) MarkThread(id string, mut func(*model.Thread)) (model.Thread, er
 }
 
 // interruptedNote is the reply a thread gets when its turn was running as the daemon stopped and does not resume.
-const interruptedNote = "서버가 다시 시작되어 이 작업이 중단되었습니다. 다시 요청해 주세요."
+const (
+	interruptedNoteKO = "서버가 다시 시작되어 이 작업이 중단되었습니다. 다시 요청해 주세요."
+	interruptedNoteEN = "This task was interrupted because the server restarted. Please try again."
+)
 
 // ResetInterruptedThreads marks threads whose turn was running when the daemon stopped as failed, with a
 // note in the thread. A local action waiting on approval runs no turn and stays as it is. It returns how many
@@ -687,7 +692,7 @@ func (s *Store) ResetInterruptedThreads() int {
 	if len(ids) == 0 {
 		return 0
 	}
-	if err := s.failInterruptedLocked(ids...); err != nil {
+	if err := s.failInterruptedWithNoteLocked(interruptedNoteKO, ids...); err != nil {
 		log.Printf("store: reset interrupted threads: %v", err)
 		return 0
 	}
@@ -697,19 +702,26 @@ func (s *Store) ResetInterruptedThreads() int {
 // FailInterruptedThread marks one thread whose turn was running when the daemon stopped as failed, with a note in
 // the thread, for a turn that does not resume.
 func (s *Store) FailInterruptedThread(id string) (model.Thread, error) {
+	return s.FailInterruptedThreadCtx(context.Background(), id)
+}
+
+// FailInterruptedThreadCtx marks one thread whose turn was running when the daemon stopped as failed, using the
+// language stored in ctx for the interruption notice.
+func (s *Store) FailInterruptedThreadCtx(ctx context.Context, id string) (model.Thread, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.state.Threads[id]; !ok {
 		return model.Thread{}, ErrNotFound
 	}
-	if err := s.failInterruptedLocked(id); err != nil {
+	note := i18n.T(ctx, interruptedNoteKO, interruptedNoteEN)
+	if err := s.failInterruptedWithNoteLocked(note, id); err != nil {
 		return model.Thread{}, err
 	}
 	return *s.state.Threads[id], nil
 }
 
-// failInterruptedLocked fails the threads ids, which exist, with interruptedNote in one transaction. s.mu is held.
-func (s *Store) failInterruptedLocked(ids ...string) error {
+// failInterruptedWithNoteLocked fails the threads ids, which exist, with note in one transaction. s.mu is held.
+func (s *Store) failInterruptedWithNoteLocked(note string, ids ...string) error {
 	type resetItem struct {
 		thread model.Thread
 		msg    model.Message
@@ -732,7 +744,7 @@ func (s *Store) failInterruptedLocked(ids ...string) error {
 			ID:        nextID("cmsg"),
 			ThreadID:  id,
 			Role:      "assistant",
-			Content:   interruptedNote,
+			Content:   note,
 			Blocks:    pausedBlocks,
 			CreatedAt: now,
 		}

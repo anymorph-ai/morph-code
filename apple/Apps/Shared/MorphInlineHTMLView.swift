@@ -1,4 +1,5 @@
 import SwiftUI
+import MorphCore
 import WebKit
 #if os(macOS)
 import AppKit
@@ -39,7 +40,7 @@ public struct MorphInlineHTMLCardView: View {
 
     private var displayTitle: String {
         let trimmed = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "시각화 미리보기" : trimmed
+        return trimmed.isEmpty ? L("Visual Preview") : trimmed
     }
 
     public var body: some View {
@@ -96,7 +97,7 @@ public struct MorphInlineHTMLCardView: View {
                     .foregroundStyle(AnymorphColor.fgTertiary)
             }
             .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-            .help("다시 불러오기")
+            .help(L("Reload"))
 
             Button {
                 isExpanded = true
@@ -104,13 +105,13 @@ public struct MorphInlineHTMLCardView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 10, weight: .medium))
-                    Text("크게 보기")
+                    Text(L("Expand__v2"))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgSecondary)
                 }
                 .foregroundStyle(AnymorphColor.fgSecondary)
             }
             .anymorphButton(size: .inline, appearance: .ghost)
-            .help("전체 화면으로 보기")
+            .help(L("View Full Screen"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -142,9 +143,9 @@ private struct MorphInlineHTMLExpandedSheet: View {
                         .foregroundStyle(AnymorphColor.fgSecondary)
                 }
                 .anymorphButton(size: .md, appearance: .ghost, iconOnly: true)
-                .help("다시 불러오기")
+                .help(L("Reload"))
 
-                Button("닫기") { dismiss() }
+                Button(L("Close")) { dismiss() }
                     .morphPill(.primary)
             }
             .padding(.horizontal, 16)

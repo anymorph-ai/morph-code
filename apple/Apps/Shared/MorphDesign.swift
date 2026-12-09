@@ -472,6 +472,16 @@ public enum MorphPalette {
         private let koYearMonthDay: DateFormatter
         private let koMonthDayEHHmm: DateFormatter
 
+        private let enHHmm: DateFormatter
+        private let enMonthDayHHmm: DateFormatter
+        private let enMonthDayEEEE: DateFormatter
+        private let enAmPm: DateFormatter
+        private let enMonthDayE: DateFormatter
+        private let enYearMonthDayE: DateFormatter
+        private let enMonthDay: DateFormatter
+        private let enYearMonthDay: DateFormatter
+        private let enMonthDayEHHmm: DateFormatter
+
         private static func makeFormatter(_ format: String, locale: String = "ko_KR") -> DateFormatter {
             let f = DateFormatter()
             f.locale = Locale(identifier: locale)
@@ -490,15 +500,25 @@ public enum MorphPalette {
             self.isoPlain = pl
 
             self.dayOnly = Self.makeFormatter("yyyy-MM-dd", locale: "en_US_POSIX")
-            self.koHHmm = Self.makeFormatter("HH:mm")
-            self.koMonthDayHHmm = Self.makeFormatter("M월 d일 HH:mm")
-            self.koMonthDayEEEE = Self.makeFormatter("M월 d일 EEEE")
-            self.koAmPm = Self.makeFormatter("a h:mm")
-            self.koMonthDayE = Self.makeFormatter("M월 d일 (E)")
-            self.koYearMonthDayE = Self.makeFormatter("yyyy년 M월 d일 (E)")
-            self.koMonthDay = Self.makeFormatter("M월 d일")
-            self.koYearMonthDay = Self.makeFormatter("yyyy년 M월 d일")
-            self.koMonthDayEHHmm = Self.makeFormatter("M월 d일 (E) HH:mm")
+            self.koHHmm = Self.makeFormatter("HH:mm", locale: "ko_KR")
+            self.koMonthDayHHmm = Self.makeFormatter(L("MMM d, HH:mm"), locale: "ko_KR")
+            self.koMonthDayEEEE = Self.makeFormatter(L("EEEE, MMM d"), locale: "ko_KR")
+            self.koAmPm = Self.makeFormatter("a h:mm", locale: "ko_KR")
+            self.koMonthDayE = Self.makeFormatter(L("E, MMM d"), locale: "ko_KR")
+            self.koYearMonthDayE = Self.makeFormatter(L("E, MMM d, yyyy"), locale: "ko_KR")
+            self.koMonthDay = Self.makeFormatter(L("MMM d"), locale: "ko_KR")
+            self.koYearMonthDay = Self.makeFormatter(L("MMM d, yyyy"), locale: "ko_KR")
+            self.koMonthDayEHHmm = Self.makeFormatter(L("E, MMM d, HH:mm"), locale: "ko_KR")
+
+            self.enHHmm = Self.makeFormatter("HH:mm", locale: "en_US")
+            self.enMonthDayHHmm = Self.makeFormatter("MMM d HH:mm", locale: "en_US")
+            self.enMonthDayEEEE = Self.makeFormatter(L("EEEE, MMM d"), locale: "en_US")
+            self.enAmPm = Self.makeFormatter("h:mm a", locale: "en_US")
+            self.enMonthDayE = Self.makeFormatter("EEE, MMM d", locale: "en_US")
+            self.enYearMonthDayE = Self.makeFormatter("EEE, MMM d, yyyy", locale: "en_US")
+            self.enMonthDay = Self.makeFormatter(L("MMM d"), locale: "en_US")
+            self.enYearMonthDay = Self.makeFormatter(L("MMM d, yyyy"), locale: "en_US")
+            self.enMonthDayEHHmm = Self.makeFormatter("EEE, MMM d HH:mm", locale: "en_US")
         }
 
         func parseDate(_ iso: String) -> Date? {
@@ -532,64 +552,70 @@ public enum MorphPalette {
         }
 
         func formatTimeLabel(_ date: Date) -> String {
+            let isKo = MorphLocalization.isKorean
             lock.lock()
             defer { lock.unlock() }
             return Calendar.autoupdatingCurrent.isDateInToday(date)
-                ? koHHmm.string(from: date)
-                : koMonthDayHHmm.string(from: date)
+                ? (isKo ? koHHmm : enHHmm).string(from: date)
+                : (isKo ? koMonthDayHHmm : enMonthDayHHmm).string(from: date)
         }
 
         func formatDayLabel(_ date: Date) -> String {
             let calendar = Calendar.autoupdatingCurrent
-            if calendar.isDateInToday(date) { return "오늘" }
-            if calendar.isDateInYesterday(date) { return "어제" }
+            if calendar.isDateInToday(date) { return L("Today") }
+            if calendar.isDateInYesterday(date) { return L("Yesterday") }
+            let isKo = MorphLocalization.isKorean
             lock.lock()
             defer { lock.unlock() }
-            return koMonthDayEEEE.string(from: date)
+            return (isKo ? koMonthDayEEEE : enMonthDayEEEE).string(from: date)
         }
 
         func formatChatTimeLabel(_ date: Date) -> String {
             let calendar = Calendar.autoupdatingCurrent
+            let isKo = MorphLocalization.isKorean
             lock.lock()
             defer { lock.unlock() }
-            let clock = koAmPm.string(from: date)
-            if calendar.isDateInToday(date) { return "오늘 \(clock)" }
-            if calendar.isDateInYesterday(date) { return "어제 \(clock)" }
+            let clock = (isKo ? koAmPm : enAmPm).string(from: date)
+            if calendar.isDateInToday(date) { return L("Today %@", clock) }
+            if calendar.isDateInYesterday(date) { return L("Yesterday %@", clock) }
             let day = calendar.isDate(date, equalTo: Date(), toGranularity: .year)
-                ? koMonthDayE.string(from: date)
-                : koYearMonthDayE.string(from: date)
+                ? (isKo ? koMonthDayE : enMonthDayE).string(from: date)
+                : (isKo ? koYearMonthDayE : enYearMonthDayE).string(from: date)
             return "\(day) \(clock)"
         }
 
         func formatDateLabel(_ date: Date) -> String {
             let calendar = Calendar.autoupdatingCurrent
+            let isKo = MorphLocalization.isKorean
             lock.lock()
             defer { lock.unlock() }
             return calendar.isDate(date, equalTo: Date(), toGranularity: .year)
-                ? koMonthDay.string(from: date)
-                : koYearMonthDay.string(from: date)
+                ? (isKo ? koMonthDay : enMonthDay).string(from: date)
+                : (isKo ? koYearMonthDay : enYearMonthDay).string(from: date)
         }
 
         func formatListTimeLabel(_ date: Date) -> String {
             let calendar = Calendar.autoupdatingCurrent
             if calendar.isDateInToday(date) {
+                let isKo = MorphLocalization.isKorean
                 lock.lock()
                 defer { lock.unlock() }
-                return koHHmm.string(from: date)
+                return (isKo ? koHHmm : enHHmm).string(from: date)
             }
-            if calendar.isDateInYesterday(date) { return "어제" }
+            if calendar.isDateInYesterday(date) { return L("Yesterday") }
             return formatDateLabel(date)
         }
 
         func formatScheduledRunTime(_ date: Date) -> String {
             let calendar = Calendar.autoupdatingCurrent
+            let isKo = MorphLocalization.isKorean
             lock.lock()
             defer { lock.unlock() }
-            let clock = koHHmm.string(from: date)
-            if calendar.isDateInToday(date) { return "오늘 \(clock)" }
-            if calendar.isDateInTomorrow(date) { return "내일 \(clock)" }
-            if calendar.isDateInYesterday(date) { return "어제 \(clock)" }
-            return koMonthDayEHHmm.string(from: date)
+            let clock = (isKo ? koHHmm : enHHmm).string(from: date)
+            if calendar.isDateInToday(date) { return L("Today %@", clock) }
+            if calendar.isDateInTomorrow(date) { return L("Tomorrow %@", clock) }
+            if calendar.isDateInYesterday(date) { return L("Yesterday %@", clock) }
+            return (isKo ? koMonthDayEHHmm : enMonthDayEHHmm).string(from: date)
         }
 
         func formatScheduledRunDay(_ date: Date) -> String {
@@ -597,9 +623,10 @@ public enum MorphPalette {
             if calendar.isDateInToday(date) || calendar.isDateInTomorrow(date) {
                 return formatScheduledRunTime(date)
             }
+            let isKo = MorphLocalization.isKorean
             lock.lock()
             defer { lock.unlock() }
-            return koMonthDayE.string(from: date)
+            return (isKo ? koMonthDayE : enMonthDayE).string(from: date)
         }
     }
 
@@ -984,7 +1011,7 @@ public struct AnymorphUnderlineTabs<Item: Identifiable & Hashable>: View {
                                         color: isSelected ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary
                                     )
                                 if let c = count(item), c > 0 {
-                                    Text("\(c)")
+                                    Text(L("%@", c))
                                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary, tabular: true)
                                 }
                             }
@@ -1054,7 +1081,7 @@ public struct AnymorphSegmentControl<Item: Identifiable & Hashable>: View {
                                 color: isSelected ? AnymorphColor.fgPrimary : AnymorphColor.fgQuaternary
                             )
                         if let c = badgeCount(item), c > 0 {
-                            Text("\(c)")
+                            Text(L("%@", c))
                                 .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary, tabular: true)
                         }
                     }
@@ -1649,7 +1676,7 @@ public struct AnymorphSwitchStyle: ToggleStyle {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isToggle)
-            .accessibilityValue(on ? "켜짐" : "꺼짐")
+            .accessibilityValue(on ? L("On__v2") : L("Off__v2"))
             .accessibilityAction { configuration.isOn.toggle() }
         }
     }
@@ -1675,8 +1702,8 @@ public struct AnymorphStepper: View {
             Text(label)
                 .anymorphText(.footnote, weight: .emphasis, color: AnymorphColor.fgPrimary, tabular: true)
             HStack(spacing: 4) {
-                button("minus", delta: -step, name: "줄이기")
-                button("plus", delta: step, name: "늘리기")
+                button("minus", delta: -step, name: L("Decrease"))
+                button("plus", delta: step, name: L("Increase"))
             }
         }
         .fixedSize()
@@ -1919,7 +1946,7 @@ public struct MorphThinkingMark: View {
         .onDisappear {
             isPulsing = false
         }
-        .accessibilityLabel("Working..")
+        .accessibilityLabel(L("Working.."))
     }
 }
 
@@ -1967,7 +1994,7 @@ public struct MorphAssistantTitle: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([name, isWorking ? "Working.." : nil, note].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([name, isWorking ? L("Working..") : nil, note].compactMap { $0 }.joined(separator: ", "))
     }
 }
 
@@ -2057,7 +2084,7 @@ public struct MorphComposer<Accessory: View>: View {
         }
         .buttonStyle(.morphPlain)
         .disabled(!canSend)
-        .accessibilityLabel("보내기")
+        .accessibilityLabel(L("Send"))
         .animation(AnymorphMotion.fast, value: canSend)
     }
 }
@@ -2067,40 +2094,40 @@ public enum MorphToolCopy {
     /// Older activity keeps the names tools had before: list_inbox_threads, list_recent_gmail, list_slack_channels.
     public static func label(for tool: String) -> String {
         switch baseName(tool) {
-        case "list_inbox", "list_inbox_threads", "staff_list_inbox": return "받은 대화 확인"
-        case "staff_list_communications", "triage_scan": return "슬랙·메일·팀즈 선별"
-        case "staff_read_communication": return "대화 원문 전문 읽기"
-        case "read_conversation", "staff_read_conversation": return "대화 읽기"
-        case "search_messages", "staff_search_messages": return "메시지 검색"
-        case "sync_channels", "staff_sync_channels": return "새 메시지 가져오기"
-        case "mark_thread", "staff_mark_thread": return "대화 상태 변경"
-        case "list_approvals", "staff_list_approvals": return "승인 대기 확인"
-        case "search_space", "staff_search_space", "staff_list_space_docs": return "Team Brain 검색"
-        case "staff_read_space_doc": return "Team Brain 템플릿 읽기"
-        case "staff_draft_email": return "새 메일 초안 작성"
-        case "playbook_list", "playbook_load": return "업무 플레이북 실행"
-        case "list_tasks", "staff_list_tasks": return "할 일 확인"
-        case "save_memory_bubble", "staff_save_memory": return "기억 저장"
-        case "staff_list_memories": return "기억 확인"
-        case "staff_delete_memory": return "기억 삭제"
-        case "create_task", "staff_create_task": return "할 일 추가"
-        case "staff_complete_task": return "할 일 완료"
-        case "draft_customer_reply", "staff_draft_reply": return "답글 초안 작성"
-        case "schedule_wakeup", "schedule_create": return "루틴 예약"
-        case "schedule_list": return "루틴 확인"
-        case "schedule_delete": return "루틴 중지"
-        case "scheduled_wake": return "자동 점검"
-        case "morphcode_pool_turn", "morphcode_staff_turn": return "스태프 작업"
-        case "search_gmail", "list_recent_gmail": return "메일 확인"
-        case "gmail_search": return "메일 검색"
-        case "gmail_read_thread": return "메일 읽기"
-        case "list_calendar_events", "calendar_list_events": return "일정 확인"
+        case "list_inbox", "list_inbox_threads", "staff_list_inbox": return L("Check inbox")
+        case "staff_list_communications", "triage_scan": return L("Triage Slack · Email · Teams")
+        case "staff_read_communication": return L("Read full message")
+        case "read_conversation", "staff_read_conversation": return L("Read conversation")
+        case "search_messages", "staff_search_messages": return L("Search messages")
+        case "sync_channels", "staff_sync_channels": return L("Fetch new messages")
+        case "mark_thread", "staff_mark_thread": return L("Update thread status")
+        case "list_approvals", "staff_list_approvals": return L("Check pending approvals")
+        case "search_space", "staff_search_space", "staff_list_space_docs": return L("Search Team Brain")
+        case "staff_read_space_doc": return L("Read Team Brain template")
+        case "staff_draft_email": return L("Draft new email")
+        case "playbook_list", "playbook_load": return L("Run playbook")
+        case "list_tasks", "staff_list_tasks": return L("Check tasks")
+        case "save_memory_bubble", "staff_save_memory": return L("Save memory")
+        case "staff_list_memories": return L("Check memories")
+        case "staff_delete_memory": return L("Delete memory")
+        case "create_task", "staff_create_task": return L("Add task")
+        case "staff_complete_task": return L("Complete task")
+        case "draft_customer_reply", "staff_draft_reply": return L("Draft reply")
+        case "schedule_wakeup", "schedule_create": return L("Schedule routine")
+        case "schedule_list": return L("Check routines")
+        case "schedule_delete": return L("Stop routine")
+        case "scheduled_wake": return L("Scheduled check")
+        case "morphcode_pool_turn", "morphcode_staff_turn": return L("Staff task")
+        case "search_gmail", "list_recent_gmail": return L("Check email")
+        case "gmail_search": return L("Search email")
+        case "gmail_read_thread": return L("Read email")
+        case "list_calendar_events", "calendar_list_events": return L("Check calendar")
         case "list_slack_channels", "slack_list_conversations": return "Slack"
-        case "slack_read_conversation": return "Read Slack thread"
+        case "slack_read_conversation": return L("Read Slack thread")
         case let name where name.hasPrefix("linear_"): return "Linear"
         case let name where name.hasPrefix("github_"): return "GitHub"
-        case let name where name.hasPrefix("browser_"): return "Browser"
-        default: return "Action"
+        case let name where name.hasPrefix("browser_"): return L("Browser")
+        default: return L("Action")
         }
     }
 
@@ -3600,7 +3627,7 @@ private struct MorphMarkdownCodeBlock: View {
                     HStack(spacing: 4) {
                         Image(systemName: "text.word.spacing")
                             .font(.system(size: 10, weight: .medium))
-                        Text("Wrap")
+                        Text(L("Wrap"))
                             .anymorphText(.caption, weight: wraps ? .emphasis : .base, color: wraps ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary)
                     }
                     .foregroundStyle(wraps ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary)
@@ -3610,7 +3637,7 @@ private struct MorphMarkdownCodeBlock: View {
                 }
                 .buttonStyle(.morphPlain)
                 .accessibilityAddTraits(wraps ? .isSelected : [])
-                .help(wraps ? "Disable word wrap" : "Wrap long lines")
+                .help(wraps ? L("Disable word wrap") : L("Wrap long lines"))
                 Button {
                     MorphClipboard.copy(text)
                     copied = true
@@ -3621,7 +3648,7 @@ private struct MorphMarkdownCodeBlock: View {
                 } label: {
                     HStack(spacing: 4) {
                         MorphLucideIcon(copied ? .check : .copy, size: 12)
-                        Text(copied ? "Copied" : "Copy")
+                        Text(copied ? L("Copied") : L("Copy"))
                             .anymorphText(.caption, weight: .base, color: copied ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary)
                     }
                     .foregroundStyle(copied ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary)
@@ -3852,11 +3879,11 @@ public struct MorphInlineImageView: View {
                     Image(systemName: "photo.badge.exclamationmark")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(AnymorphColor.fgTertiary)
-                    Text(alt.isEmpty ? "이미지를 불러올 수 없습니다 (\(source))" : "\(alt) · 불러오기 실패")
+                    Text(alt.isEmpty ? L("Unable to load image (%@)", source) : L("%@ · Failed to load", alt))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                         .lineLimit(2)
                     Spacer(minLength: 4)
-                    Button("다시 시도") {
+                    Button(L("Retry")) {
                         retryCount += 1
                     }
                     .morphPill(.secondary, height: 22)
@@ -3868,7 +3895,7 @@ public struct MorphInlineImageView: View {
             } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("이미지 불러오는 중…")
+                    Text(L("Loading image…"))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                         .fixedSize()
                 }
@@ -4038,10 +4065,10 @@ public struct MorphInlineImageView: View {
 
     /// A name for an image without alt text: the file name of its path or link, "이미지" for inline data.
     static func displayName(_ source: String) -> String {
-        guard !source.hasPrefix("data:") else { return "이미지" }
+        guard !source.hasPrefix("data:") else { return L("Image") }
         let withoutQuery = source.split(separator: "?").first.map(String.init) ?? source
         let name = (withoutQuery as NSString).lastPathComponent
-        return name.isEmpty ? "이미지" : name
+        return name.isEmpty ? L("Image") : name
     }
 
     public static func swiftUIImage(from data: Data) -> Image? {
@@ -4269,7 +4296,7 @@ public struct MorphDiffBlockView: View {
     @State private var collapsed: Bool
     @State private var copied = false
 
-    public init(title: String = "변경 내역 (Diff)", diffText: String, defaultCollapsed: Bool = false) {
+    public init(title: String = L("Changes (Diff)"), diffText: String, defaultCollapsed: Bool = false) {
         self.title = title
         self.diffText = diffText
         self.defaultCollapsed = defaultCollapsed
@@ -4332,7 +4359,7 @@ public struct MorphDiffBlockView: View {
                         .frame(width: 22, height: 22)
                 }
                 .buttonStyle(.morphPlain)
-                .help("Patch 복사")
+                .help(L("Copy Patch"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -4409,7 +4436,7 @@ public struct MorphNoticeToast: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.morphPlain)
-            .accessibilityLabel("닫기")
+            .accessibilityLabel(L("Close"))
         }
         .padding(.leading, 12)
         .padding(.trailing, 8)
@@ -4617,11 +4644,11 @@ public enum MorphBrand: String, CaseIterable, Sendable {
         case .deepseek: return "DeepSeek"
         case .google: return "Google"
         case .gmail: return "Gmail"
-        case .googleCalendar: return "Google Calendar"
+        case .googleCalendar: return L("Google Calendar")
         case .slack: return "Slack"
-        case .kakaotalk: return "KakaoTalk"
+        case .kakaotalk: return L("KakaoTalk")
         case .naverworks: return "NAVER WORKS"
-        case .jandi: return "JANDI"
+        case .jandi: return L("JANDI")
         case .teams: return "Teams"
         case .github: return "GitHub"
         case .linear: return "Linear"
@@ -4799,8 +4826,8 @@ public enum MorphEngine {
         case "monday": return "monday.com"
         case "context7": return "Context7"
         case "gmail": return "Gmail"
-        case "kakaotalk": return "카카오톡"
-        case "jandi": return "잔디"
+        case "kakaotalk": return L("KakaoTalk")
+        case "jandi": return L("JANDI")
         case "teams", "microsoft_teams", "msteams": return "Teams"
         case "naverworks": return "NAVER WORKS"
         default: return provider
@@ -4812,7 +4839,7 @@ public enum MorphEngine {
 /// channel Morph has no logo for uses a speech symbol.
 public enum MorphChannel {
     public static func name(for channel: String?) -> String {
-        guard let channel, !channel.isEmpty else { return "고객 채널" }
+        guard let channel, !channel.isEmpty else { return L("Customer Channel") }
         return MorphEngine.name(for: channel)
     }
 
@@ -4961,7 +4988,7 @@ public struct MorphQuotaRingMetric: View {
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            resetText.map { "\(label) \(percent)% 남음, \($0) 리셋" } ?? "\(label) \(percent)% 남음"
+            resetText.map { L("%1$@ %2$@%% remaining, resets %3$@", label, percent, $0) } ?? L("%1$@ %2$@%% remaining", label, percent)
         )
     }
 }
@@ -4991,7 +5018,7 @@ public struct QuotaProgressBar: View {
                         .anymorphText(.callout, weight: .emphasis, color: AnymorphColor.fgPrimary)
                 }
                 Spacer()
-                Text("\(percent)% 남음")
+                Text(L("%@%% left", percent))
                     .anymorphText(.footnote, weight: .emphasis, color: AnymorphColor.fgSecondary, tabular: true)
             }
             MorphQuotaBar(percent: percent)
@@ -5032,7 +5059,7 @@ public struct MorphTypingBubble: View {
         MorphThinkingMark(width: 20, color: AnymorphColor.fgSecondary)
             .frame(height: 20)
             .morphBubble(outgoing: false)
-            .accessibilityLabel("Working..")
+            .accessibilityLabel(L("Working.."))
     }
 }
 
@@ -5186,7 +5213,7 @@ public struct MorphCountBadge: View {
     }
 
     public var body: some View {
-        Text(count > 99 ? "99+" : "\(count)")
+        Text(count > 99 ? "99+" : L("%@", count))
             .font(.system(size: 10, weight: .semibold))
             .monospacedDigit()
             .foregroundStyle(AnymorphColor.fgInverse)

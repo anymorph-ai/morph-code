@@ -19,6 +19,7 @@ import (
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/checkpoint"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/router"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/store"
@@ -77,6 +78,9 @@ type Server struct {
 	repoLocks sync.Map
 	// folderReposOnce records the GitHub repository of local folder projects.
 	folderReposOnce sync.Once
+	// memberLangs remembers the latest Accept-Language seen per member for background tasks.
+	langMu      sync.RWMutex
+	memberLangs map[string]i18n.Lang
 }
 
 // liveTurn is one turn running on the daemon, independent of the request that started it.
@@ -167,6 +171,7 @@ func New(st *store.Store, providers *router.ProviderStore, opts Options) *Server
 		termSessions:      make(map[string]*ptySession),
 		terminalDetachTTL: defaultTerminalDetachTTL,
 		startedAt:         time.Now(),
+		memberLangs:       make(map[string]i18n.Lang),
 	}
 	s.routes()
 	return s
@@ -419,8 +424,45 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
+		memberID := memberFromReq(r)
+		fallback := s.memberLang(memberID)
+		if lang, ok := i18n.FromRequest(r, fallback); ok {
+			s.setMemberLang(memberID, lang)
+			r = r.WithContext(i18n.WithLang(r.Context(), lang))
+		} else {
+			r = r.WithContext(i18n.WithLang(r.Context(), fallback))
+		}
 		next(w, r)
 	}
+}
+
+func (s *Server) setMemberLang(memberID string, lang i18n.Lang) {
+	if memberID == "" {
+		memberID = "local"
+	}
+	s.langMu.Lock()
+	if s.memberLangs == nil {
+		s.memberLangs = make(map[string]i18n.Lang)
+	}
+	s.memberLangs[memberID] = lang
+	s.langMu.Unlock()
+}
+
+func (s *Server) memberLang(memberID string) i18n.Lang {
+	if memberID == "" {
+		memberID = "local"
+	}
+	s.langMu.RLock()
+	lang, ok := s.memberLangs[memberID]
+	s.langMu.RUnlock()
+	if ok && (lang == i18n.LangKO || lang == i18n.LangEN) {
+		return lang
+	}
+	return i18n.DefaultLang
+}
+
+func (s *Server) langContext(memberID string) context.Context {
+	return i18n.WithLang(context.Background(), s.memberLang(memberID))
 }
 
 func memberFromReq(r *http.Request) string {
@@ -533,7 +575,7 @@ func (s *Server) handleGetState(w http.ResponseWriter, r *http.Request) {
 		"artifacts":       s.memberArtifacts(memberID),
 		"plugins":         plugins,
 		"accounts":        []model.AccountPublicView{},
-		"availableModels": s.buildAvailableModels(memberID),
+		"availableModels": s.buildAvailableModels(r.Context(), memberID),
 		"schedules":       s.store.ListSchedules(memberID),
 		"daemonVersion":   Version,
 		"approvalRules":   s.store.ListApprovalRules(memberID),
@@ -643,9 +685,12 @@ func (s *Server) chatsFolder(memberID string) string {
 // createThread saves a new thread. A conversation gets a folder of its own, so one conversation's files stay out
 // of another's. A thread in a GitHub repository's project on this server gets a worktree of its own on a new
 // branch, or on th.Branch, made from baseBranch on GitHub or the repository's default branch.
-func (s *Server) createThread(_ context.Context, proj model.Project, th model.Thread, _ string) (model.Thread, error) {
+func (s *Server) createThread(ctx context.Context, proj model.Project, th model.Thread, _ string) (model.Thread, error) {
 	if th.ID == "" {
 		th.ID = store.NewThreadID()
+	}
+	if strings.TrimSpace(th.Title) == "" {
+		th.Title = i18n.T(ctx, "새 작업", "New Thread")
 	}
 	if th.WorktreePath == "" && proj.Kind == model.ProjectChats {
 		dir := filepath.Join(s.chatsFolder(th.MemberID), th.ID)

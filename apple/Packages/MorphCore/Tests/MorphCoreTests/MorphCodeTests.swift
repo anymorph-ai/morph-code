@@ -3,6 +3,10 @@ import XCTest
 @testable import MorphCore
 
 final class MorphCodeTests: XCTestCase {
+    override func invokeTest() {
+        MorphLocalization.withLanguage(.en) { super.invokeTest() }
+    }
+
     func testLocalStoreCachesMorphCodeStateAndMessages() throws {
         let store = try LocalStore(path: ":memory:")
         let now = "2026-11-27T14:00:00Z"

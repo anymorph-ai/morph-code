@@ -114,9 +114,9 @@ private struct MorphComposerImageTile: View {
         .onHover { hovered = $0 }
         .animation(AnymorphMotion.fast, value: hovered)
         .help(attachment.name)
-        .accessibilityLabel("첨부한 이미지 \(attachment.name)")
-        .accessibilityHint("눌러서 크게 봅니다")
-        .accessibilityAction(named: "제거", onRemove)
+        .accessibilityLabel(L("Attached image %@", attachment.name))
+        .accessibilityHint(L("Opens full-size preview"))
+        .accessibilityAction(named: L("Remove__v2"), onRemove)
         .task(id: attachment.id) {
             thumbnail = await MorphAttachmentThumbnails.thumbnail(for: attachment, pointSize: size)
         }
@@ -134,8 +134,8 @@ private struct MorphComposerImageTile: View {
         }
         .buttonStyle(.morphPlain)
         .padding(5)
-        .help("제거")
-        .accessibilityLabel("\(attachment.name) 제거")
+        .help(L("Remove__v2"))
+        .accessibilityLabel(L("Remove %@__v2", attachment.name))
     }
 }
 
@@ -181,8 +181,8 @@ private struct MorphComposerFileChip: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.morphPlain)
-            .help("제거")
-            .accessibilityLabel("\(attachment.name) 제거")
+            .help(L("Remove__v2"))
+            .accessibilityLabel(L("Remove %@__v2", attachment.name))
         }
         .padding(.leading, 8)
         .padding(.trailing, 6)
@@ -193,7 +193,7 @@ private struct MorphComposerFileChip: View {
         .animation(AnymorphMotion.fast, value: hovered)
         .help(attachment.path ?? attachment.name)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("첨부한 파일 \(attachment.name)")
+        .accessibilityLabel(L("Attached file %@", attachment.name))
     }
 }
 
@@ -227,7 +227,7 @@ enum MorphAttachmentKind {
 
     static func detail(for attachment: CodeImageAttachment) -> String {
         let ext = fileExtension(attachment)
-        let kind = ext.isEmpty ? "파일" : ext.uppercased()
+        let kind = ext.isEmpty ? L("Files") : ext.uppercased()
         guard let size = attachment.sizeBytes else { return kind }
         return "\(kind) · \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))"
     }
@@ -243,7 +243,7 @@ private struct MorphComposerImagePlaceholder: View {
             .overlay(RoundedRectangle(cornerRadius: AnymorphRadius.xl, style: .continuous).strokeBorder(AnymorphColor.strokeLight, lineWidth: 1))
             .overlay { ProgressView().controlSize(.small) }
             .frame(width: size, height: size)
-            .accessibilityLabel("이미지 읽는 중")
+            .accessibilityLabel(L("Loading image"))
     }
 }
 
@@ -276,7 +276,7 @@ enum MorphAttachmentThumbnails {
 /// The veil over the composer card while a drag carrying images or files is over the conversation or the composer.
 struct MorphComposerDropOverlay: View {
     let cornerRadius: CGFloat
-    var label = "이미지를 놓아 첨부하세요"
+    var label = L("Drop images to attach")
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)

@@ -229,8 +229,8 @@ struct MorphConversationScroll: ViewModifier {
                         .morphRound(diameter: 36, .floating)
                         .padding(.bottom, 12)
                         .transition(.opacity)
-                        .help("최근 메시지로 이동")
-                        .accessibilityLabel("최근 메시지로 이동")
+                        .help(L("Jump to latest message"))
+                        .accessibilityLabel(L("Jump to latest message"))
                     }
                 }
                 .animation(AnymorphMotion.fast, value: showsJumpToLatest)

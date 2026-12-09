@@ -2,6 +2,10 @@ import XCTest
 @testable import MorphCore
 
 final class CodeModelSwitchTests: XCTestCase {
+    override func invokeTest() {
+        MorphLocalization.withLanguage(.en) { super.invokeTest() }
+    }
+
     private let options: [CodeModelOption] = [
         CodeModelOption(id: "codex/gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "codex", detail: "", efforts: ["medium", "high"]),
         CodeModelOption(id: "claude/claude-opus-5-5", name: "Claude Opus 5.5", provider: "claude", detail: "", efforts: ["low", "medium", "high", "xhigh", "max"]),

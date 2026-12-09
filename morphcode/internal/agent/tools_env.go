@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
@@ -271,9 +272,9 @@ func execRequestEnvSyncTool(ctx context.Context, env ToolEnv, rawArgs json.RawMe
 	var item model.QuestionItem
 	if cliPreset != "" {
 		label := allowedCLISyncPresets[cliPreset]
-		title = fmt.Sprintf("%s 인증 동기화", label)
+		title = i18n.Tf(ctx, "%s 인증 동기화", "Sync %s Authentication", label)
 		if reason == "" {
-			reason = fmt.Sprintf("클라우드 워크스페이스에서 %s 명령을 실행하려면 인증이 필요합니다.", cliPreset)
+			reason = i18n.Tf(ctx, "클라우드 워크스페이스에서 %s 명령을 실행하려면 인증이 필요합니다.", "Authentication is required to run %s commands in the cloud workspace.", cliPreset)
 		}
 		item = model.QuestionItem{
 			ID:        "cli_auth:" + cliPreset,
@@ -285,7 +286,7 @@ func execRequestEnvSyncTool(ctx context.Context, env ToolEnv, rawArgs json.RawMe
 	} else {
 		title = envKey
 		if reason == "" {
-			reason = fmt.Sprintf("클라우드 워크스페이스에 %s 환경변수가 필요합니다.", envKey)
+			reason = i18n.Tf(ctx, "클라우드 워크스페이스에 %s 환경변수가 필요합니다.", "The %s environment variable is required in the cloud workspace.", envKey)
 		}
 		item = model.QuestionItem{
 			ID:            "env:" + envKey,

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/agent"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/router"
 )
@@ -218,10 +219,15 @@ type SessionResetter interface {
 // PromptWithHistory puts the earlier conversation in front of a request, for a provider session that starts
 // without it.
 func PromptWithHistory(history, prompt string) string {
+	return PromptWithHistoryCtx(context.Background(), history, prompt)
+}
+
+// PromptWithHistoryCtx puts the earlier conversation in front of a request using the language in ctx.
+func PromptWithHistoryCtx(ctx context.Context, history, prompt string) string {
 	if strings.TrimSpace(history) == "" {
 		return prompt
 	}
-	return "[이전 대화]\n" + history + "\n\n[요청]\n" + prompt
+	return i18n.Tf(ctx, "[이전 대화]\n%s\n\n[요청]\n%s", "[Previous Conversation]\n%s\n\n[Request]\n%s", history, prompt)
 }
 
 // JSONRPCClient drives a persistent warm child process (such as `codex app-server`)
@@ -1165,7 +1171,7 @@ func (c *CodexAppServerAdapter) handleCodexNotification(w *warmCodexWorker, meth
 				tb := &model.TurnBlock{
 					ID:     "blk-compact-" + sanitizeIdentifier(itemID),
 					Kind:   model.BlockCompaction,
-					Title:  "컨텍스트 압축 중",
+					Title:  i18n.T(state.ctx, "컨텍스트 압축 중", "Compacting context"),
 					Status: "running",
 					Compaction: &model.CompactionMeta{
 						Trigger:   "auto",
@@ -1235,7 +1241,7 @@ func (c *CodexAppServerAdapter) handleCodexNotification(w *warmCodexWorker, meth
 				tb := &model.TurnBlock{
 					ID:     id,
 					Kind:   model.BlockCompaction,
-					Title:  "컨텍스트 압축됨",
+					Title:  i18n.T(state.ctx, "컨텍스트 압축됨", "Context compacted"),
 					Status: "ok",
 					Compaction: &model.CompactionMeta{
 						Trigger:   "auto",
@@ -1272,7 +1278,7 @@ func (c *CodexAppServerAdapter) handleCodexNotification(w *warmCodexWorker, meth
 			tb := &model.TurnBlock{
 				ID:     "blk-compact-legacy",
 				Kind:   model.BlockCompaction,
-				Title:  "컨텍스트 압축됨",
+				Title:  i18n.T(state.ctx, "컨텍스트 압축됨", "Context compacted"),
 				Status: "ok",
 				Compaction: &model.CompactionMeta{
 					Trigger:   "auto",
@@ -1427,10 +1433,10 @@ func (c *CodexAppServerAdapter) handleCodexRequest(w *warmCodexWorker, client *J
 		default:
 			if state.req.hasApprovalHandler() {
 				actionKind := "tool_command"
-				title := "명령 실행 승인"
+				title := i18n.T(state.ctx, "명령 실행 승인", "Approve Command Execution")
 				if strings.Contains(strings.ToLower(method), "file") || strings.Contains(strings.ToLower(method), "patch") {
 					actionKind = "tool_file_change"
-					title = "파일 수정 승인"
+					title = i18n.T(state.ctx, "파일 수정 승인", "Approve File Changes")
 				}
 				cmdSummary := formatCodexCommand(p.Command)
 				if cmdSummary != "" {
@@ -1438,7 +1444,7 @@ func (c *CodexAppServerAdapter) handleCodexRequest(w *warmCodexWorker, client *J
 				}
 				summary := strings.TrimSpace(p.Reason)
 				if summary == "" {
-					summary = fmt.Sprintf("Codex가 %s 작업을 실행하려고 합니다.", title)
+					summary = i18n.Tf(state.ctx, "Codex가 %s 작업을 실행하려고 합니다.", "Codex wants to run %s.", title)
 				}
 				tar := ToolApprovalRequest{
 					ThreadID:   state.req.ThreadID,
@@ -1479,7 +1485,11 @@ func (c *CodexAppServerAdapter) handleCodexRequest(w *warmCodexWorker, client *J
 		case model.ApprovalDenied:
 			rejection := "denied by user"
 			if reason != "" {
-				rejection = denialMessage(reason)
+				var dctx context.Context
+				if state != nil {
+					dctx = state.ctx
+				}
+				rejection = denialMessageCtx(dctx, reason)
 			}
 			dec = map[string]any{"denied": map[string]any{"rejection": rejection}}
 		}
@@ -1515,7 +1525,7 @@ func (c *CodexAppServerAdapter) steerFeedback(w *warmCodexWorker, state *codexTu
 	if _, err := w.client.Call(ctx, "turn/steer", map[string]any{
 		"threadId":       codexThreadID,
 		"expectedTurnId": turnID,
-		"input":          codexInputs("[승인 거절 사유] "+denialMessage(reason), nil),
+		"input":          codexInputs(i18n.T(state.ctx, "[승인 거절 사유] ", "[Approval Denial Reason] ")+denialMessageCtx(state.ctx, reason), nil),
 	}); err != nil {
 		log.Printf("codex: thread %s could not deliver the denial reason: %v", state.morphThreadID, err)
 	}
@@ -1857,7 +1867,7 @@ func (c *CodexAppServerAdapter) handleCodexUserInput(state *codexTurnState, clie
 		ThreadID:  state.req.ThreadID,
 		ProjectID: state.req.ProjectID,
 		MemberID:  state.req.MemberID,
-		Title:     "확인이 필요합니다",
+		Title:     i18n.T(state.ctx, "확인이 필요합니다", "Confirmation Required"),
 		Questions: items,
 	})
 	if err != nil || !strings.EqualFold(resp.Action, "accept") {
@@ -1931,7 +1941,7 @@ func (c *CodexAppServerAdapter) RunTurn(ctx context.Context, req TurnRequest, em
 	}
 	promptText := req.Prompt
 	if codexThreadID == "" {
-		promptText = PromptWithHistory(req.HistorySummary, req.Prompt)
+		promptText = PromptWithHistoryCtx(ctx, req.HistorySummary, req.Prompt)
 	}
 
 	sandbox, approvalPolicy := CodexSandboxAndPolicy(req.AccessMode)

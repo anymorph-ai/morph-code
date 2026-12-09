@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
@@ -114,13 +116,13 @@ func (s *Server) handleListCLISessions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "home_not_found"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sessions": listCLISessions(filepath.Clean(home), provider, limit)})
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": listCLISessions(r.Context(), filepath.Clean(home), provider, limit)})
 }
 
 // listCLISessions reads the newest sessions of provider ("all", "claude" or "codex") under home, newest first.
 // Files are read newest first by modification time until each provider has twice limit sessions, so a large history
 // does not slow the list down while a file touched after its last message cannot push a newer session out.
-func listCLISessions(home, provider string, limit int) []model.CLISessionSummary {
+func listCLISessions(ctx context.Context, home, provider string, limit int) []model.CLISessionSummary {
 	sessions := []model.CLISessionSummary{}
 	for _, p := range []string{"claude", "codex"} {
 		if provider != "all" && provider != p {
@@ -131,7 +133,7 @@ func listCLISessions(home, provider string, limit int) []model.CLISessionSummary
 			if found >= 2*limit {
 				break
 			}
-			parsed, err := parseCLISession(f.provider, f.path, false)
+			parsed, err := parseCLISession(ctx, f.provider, f.path, false)
 			if err != nil || parsed == nil {
 				continue
 			}
@@ -182,7 +184,7 @@ func cliSessionFiles(home, provider string) []cliSessionFile {
 
 // parseCLISession reads a Claude or Codex session file. It returns nil for a file that holds no conversation of
 // its own, such as a subagent's sidechain. With keepTurns it keeps the conversation's messages.
-func parseCLISession(provider, path string, keepTurns bool) (*parsedCLISession, error) {
+func parseCLISession(ctx context.Context, provider, path string, keepTurns bool) (*parsedCLISession, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -191,9 +193,9 @@ func parseCLISession(provider, path string, keepTurns bool) (*parsedCLISession, 
 	var parsed *parsedCLISession
 	switch provider {
 	case "claude":
-		parsed, err = parseClaudeSession(f, path)
+		parsed, err = parseClaudeSession(ctx, f, path)
 	case "codex":
-		parsed, err = parseCodexSession(f, path)
+		parsed, err = parseCodexSession(ctx, f, path)
 	default:
 		return nil, fmt.Errorf("unsupported provider %q", provider)
 	}
@@ -330,7 +332,7 @@ type claudeLine struct {
 
 // parseClaudeSession reads a Claude Code transcript: one JSON entry per line, with the session ID, folder and time
 // on each entry, and user and assistant messages whose content is a string or a list of blocks.
-func parseClaudeSession(r io.Reader, path string) (*parsedCLISession, error) {
+func parseClaudeSession(ctx context.Context, r io.Reader, path string) (*parsedCLISession, error) {
 	out := &parsedCLISession{summary: model.CLISessionSummary{Provider: "claude"}}
 	summaryTitle := ""
 	latest := time.Time{}
@@ -382,7 +384,7 @@ func parseClaudeSession(r io.Reader, path string) (*parsedCLISession, error) {
 		out.summary.Title = sessionTitle(summaryTitle)
 	}
 	if out.summary.Title == "" {
-		out.summary.Title = "Claude 세션"
+		out.summary.Title = i18n.T(ctx, "Claude 세션", "Claude Session")
 	}
 	if !latest.IsZero() {
 		out.summary.UpdatedAt = latest.UTC().Format(time.RFC3339)
@@ -412,7 +414,7 @@ type codexPayload struct {
 // parseCodexSession reads a Codex rollout: a session_meta entry with the session's ID and folder, then the
 // conversation, both as event messages (user_message, agent_message) and as model input items. The event messages
 // hold only what the member and the agent wrote, so they are used when the rollout has them.
-func parseCodexSession(r io.Reader, path string) (*parsedCLISession, error) {
+func parseCodexSession(ctx context.Context, r io.Reader, path string) (*parsedCLISession, error) {
 	out := &parsedCLISession{summary: model.CLISessionSummary{Provider: "codex"}}
 	var eventTurns, itemTurns []cliTurn
 	latest := time.Time{}
@@ -485,7 +487,7 @@ func parseCodexSession(r io.Reader, path string) (*parsedCLISession, error) {
 		}
 	}
 	if out.summary.Title == "" {
-		out.summary.Title = "Codex 세션"
+		out.summary.Title = i18n.T(ctx, "Codex 세션", "Codex Session")
 	}
 	if !latest.IsZero() {
 		out.summary.UpdatedAt = latest.UTC().Format(time.RFC3339)
@@ -675,7 +677,7 @@ func (s *Server) handleImportCLISession(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "session_not_found"})
 		return
 	}
-	parsed, err := parseCLISession(provider, source, true)
+	parsed, err := parseCLISession(r.Context(), provider, source, true)
 	if err != nil || parsed == nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "session_unreadable"})
 		return
@@ -790,11 +792,11 @@ func (s *Server) handleCLIHandoff(w http.ResponseWriter, r *http.Request) {
 	if memberID == "" {
 		memberID = memberFromReq(r)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"handoff": s.cliHandoff(th, cwd, memberID)})
+	writeJSON(w, http.StatusOK, map[string]any{"handoff": s.cliHandoff(r.Context(), th, cwd, memberID)})
 }
 
 // cliHandoff picks the thread's own provider when it has a Claude or Codex session, else whichever of the two it has.
-func (s *Server) cliHandoff(th model.Thread, cwd, memberID string) model.CLISessionHandoff {
+func (s *Server) cliHandoff(ctx context.Context, th model.Thread, cwd, memberID string) model.CLISessionHandoff {
 	order := []string{"claude", "codex"}
 	if th.Provider == model.ProviderCodex {
 		order = []string{"codex", "claude"}
@@ -815,11 +817,20 @@ func (s *Server) cliHandoff(th model.Thread, cwd, memberID string) model.CLISess
 	handoff := model.CLISessionHandoff{Provider: string(th.Provider), Cwd: cwd}
 	switch th.Provider {
 	case model.ProviderClaude:
-		handoff.Reason = "아직 이 작업의 Claude 세션이 없습니다. 메시지를 한 번 보낸 뒤 다시 시도하세요."
+		handoff.Reason = i18n.T(ctx,
+			"아직 이 작업의 Claude 세션이 없습니다. 메시지를 한 번 보낸 뒤 다시 시도하세요.",
+			"No Claude session exists for this thread yet. Send a message first and try again.",
+		)
 	case model.ProviderCodex:
-		handoff.Reason = "아직 이 작업의 Codex 세션이 없습니다. 메시지를 한 번 보낸 뒤 다시 시도하세요."
+		handoff.Reason = i18n.T(ctx,
+			"아직 이 작업의 Codex 세션이 없습니다. 메시지를 한 번 보낸 뒤 다시 시도하세요.",
+			"No Codex session exists for this thread yet. Send a message first and try again.",
+		)
 	default:
-		handoff.Reason = "터미널 CLI로 이어가기는 Claude 또는 Codex 세션이 있는 작업만 지원합니다."
+		handoff.Reason = i18n.T(ctx,
+			"터미널 CLI로 이어가기는 Claude 또는 Codex 세션이 있는 작업만 지원합니다.",
+			"Continuing in the terminal CLI is only supported for threads with a Claude or Codex session.",
+		)
 	}
 	return handoff
 }

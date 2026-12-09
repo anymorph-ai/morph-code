@@ -23,16 +23,16 @@ struct MorphCodeScheduledView: View {
     private var emptyState: some View {
         VStack(spacing: 12) {
             MorphTileIcon("clock", size: 44)
-            Text("예약한 작업이 없습니다")
+            Text(L("No Scheduled Tasks"))
                 .anymorphText(.headline, weight: .strong, color: AnymorphColor.fgPrimary)
-            Text("매일 아침 점검이나 주간 정리처럼 반복할 지시를 맡기면 정해 둔 시간에 에이전트가 실행합니다.")
+            Text(L("Set recurring instructions like daily checks or weekly cleanups, and the agent will run them on schedule."))
                 .anymorphText(.callout, weight: .base, color: AnymorphColor.fgTertiary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 380)
             Button {
                 state.editCodeSchedule()
             } label: {
-                Label("새 작업", systemImage: "plus")
+                Label(L("New Thread__v3"), systemImage: "plus")
             }
             .morphPill(.primary)
             .padding(.top, 4)
@@ -99,9 +99,9 @@ private struct CodeScheduleDetail: View {
         }
         .morphDialog(item: $schedulePendingDelete) { schedule in
             MorphDialogContent(
-                title: "예약을 삭제할까요?",
-                message: "‘\(schedule.title)’ 예약을 더 실행하지 않습니다. 지난 실행의 스레드는 프로젝트 목록에 남습니다.",
-                confirmTitle: "삭제",
+                title: L("Delete Scheduled Task?"),
+                message: L("“%@” will no longer run. Threads from previous runs will remain in your project list.", schedule.title),
+                confirmTitle: L("Remove"),
                 isDestructive: true
             ) { _ in
                 await state.deleteCodeSchedule(schedule)
@@ -116,7 +116,7 @@ private struct CodeScheduleDetail: View {
             CodeRequestBubble(text: schedule.prompt)
                 .lineLimit(isLong && !showsFullPrompt ? 10 : nil)
             if isLong {
-                Button(showsFullPrompt ? "접기" : "더 보기") {
+                Button(showsFullPrompt ? L("Collapse") : L("Show More")) {
                     withAnimation(AnymorphMotion.fast) {
                         showsFullPrompt.toggle()
                     }
@@ -131,9 +131,9 @@ private struct CodeScheduleDetail: View {
 
     /// When the task runs next, worded the way ChatGPT confirms a scheduled task.
     private var nextRunLine: String {
-        guard schedule.enabled else { return "꺼 둔 작업입니다. 다시 켜면 다음 실행 시각을 잡습니다." }
-        guard let next = MorphCodeScheduledView.runTime(schedule.nextRunAt) else { return "다음 실행 시각이 없습니다." }
-        return "예약했습니다. 다음 실행은 \(next)입니다."
+        guard schedule.enabled else { return L("This task is turned off. Turn it back on to schedule the next run.") }
+        guard let next = MorphCodeScheduledView.runTime(schedule.nextRunAt) else { return L("No upcoming run scheduled.") }
+        return L("Scheduled. Next run: %@.", next)
     }
 
     /// The task's card, as ChatGPT ends a scheduled task's reply: its name, how often and where it runs, 편집, and a
@@ -154,23 +154,23 @@ private struct CodeScheduleDetail: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                Button("편집") {
+                Button(L("Edit")) {
                     state.editCodeSchedule(schedule)
                 }
                 .morphPill(.secondary)
                 MorphDropdown(placement: .belowTrailing, width: 180) {
-                    MorphMenuItem("지금 실행", icon: .symbol("play"), isEnabled: !isStartingRun) {
+                    MorphMenuItem(L("Run Now"), icon: .symbol("play"), isEnabled: !isStartingRun) {
                         isStartingRun = true
                         Task {
                             await state.runCodeScheduleNow(schedule)
                             isStartingRun = false
                         }
                     }
-                    MorphMenuItem(schedule.enabled ? "끄기" : "켜기", icon: .symbol(schedule.enabled ? "pause" : "play.circle")) {
+                    MorphMenuItem(schedule.enabled ? L("Turn Off") : L("Turn On"), icon: .symbol(schedule.enabled ? "pause" : "play.circle")) {
                         Task { await state.setCodeScheduleEnabled(schedule, !schedule.enabled) }
                     }
                     MorphMenuDivider()
-                    MorphMenuItem("삭제", icon: .symbol("trash")) {
+                    MorphMenuItem(L("Remove"), icon: .symbol("trash")) {
                         schedulePendingDelete = schedule
                     }
                 } label: {
@@ -180,7 +180,7 @@ private struct CodeScheduleDetail: View {
                         .frame(width: 28, height: 28)
                         .modifier(MorphComposerHoverPlate(cornerRadius: AnymorphRadius.xxl))
                 }
-                .accessibilityLabel("작업 메뉴")
+                .accessibilityLabel(L("Task Menu"))
             }
             .padding(14)
         }
@@ -189,7 +189,7 @@ private struct CodeScheduleDetail: View {
     /// How often the task runs and where its runs go: its project or the thread it runs in.
     private var cardDetail: String {
         let when = CodeScheduleCadence.label(for: schedule.rrule, timezone: schedule.timezone)
-        let place = schedule.threadId.flatMap { id in state.codeThreads.first { $0.id == id }?.title }.map { "스레드 \($0)" }
+        let place = schedule.threadId.flatMap { id in state.codeThreads.first { $0.id == id }?.title }.map { L("Thread %@", $0) }
             ?? state.codeProjects.first { $0.id == schedule.projectId }?.name
         let local = state.isLocalCodeSchedule(schedule.id) ? state.localDeviceDisplayName : nil
         return [when, place, local].compactMap { $0 }.joined(separator: " · ")
@@ -212,7 +212,7 @@ private struct CodeScheduleDetail: View {
     private var runs: some View {
         let rows = runRows
         if !rows.isEmpty {
-            MorphSettingsGroup("실행 기록") {
+            MorphSettingsGroup(L("Run History")) {
                 ForEach(showsAllRuns ? rows : Array(rows.prefix(Self.shownRuns))) { row in
                     if let thread = row.thread, row.run.status == "started" {
                         startedRow(row.run, thread: thread, isNewest: row.isNewestInThread)
@@ -229,7 +229,7 @@ private struct CodeScheduleDetail: View {
 
     /// A run that started, by its time and what its thread is doing. It opens the thread.
     private func startedRow(_ run: CodeScheduleRun, thread: CodeThread, isNewest: Bool) -> some View {
-        let status = isNewest ? threadStatus(thread) : (icon: "checkmark.circle", text: "완료")
+        let status = isNewest ? threadStatus(thread) : (icon: "checkmark.circle", text: L("Done"))
         let unseen = isNewest && thread.unreadCount > 0
         let time = MorphCodeScheduledView.runTime(run.startedAt)
         return Button {
@@ -263,7 +263,7 @@ private struct CodeScheduleDetail: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.morphPlain)
-        .accessibilityLabel([time, status.text, unseen ? "안 읽음" : nil].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([time, status.text, unseen ? L("Unread") : nil].compactMap { $0 }.joined(separator: ", "))
     }
 
     /// A run that did not start: skipped while the thread was still busy, or refused by the server. It reads like a
@@ -271,7 +271,7 @@ private struct CodeScheduleDetail: View {
     private func missedRow(_ run: CodeScheduleRun) -> some View {
         let skipped = run.status == "skipped"
         let time = MorphCodeScheduledView.runTime(run.startedAt)
-        let status = [skipped ? "건너뜀" : "시작하지 못함", run.note].compactMap { $0 }.joined(separator: " · ")
+        let status = [skipped ? L("Skipped") : L("Failed to Start"), run.note].compactMap { $0 }.joined(separator: " · ")
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: skipped ? "forward.end" : "exclamationmark.triangle")
                 .font(.system(size: 12, weight: .regular))
@@ -298,7 +298,7 @@ private struct CodeScheduleDetail: View {
             }
         } label: {
             HStack {
-                Text(showsAllRuns ? "접기" : "실행 \(hidden)개 더 보기")
+                Text(showsAllRuns ? L("Collapse") : L("Show %@ More Runs", hidden))
                     .anymorphText(.footnote, weight: .emphasis, color: AnymorphColor.fgSecondary)
                 Spacer()
             }
@@ -311,10 +311,10 @@ private struct CodeScheduleDetail: View {
 
     /// What a run's thread is doing now.
     private func threadStatus(_ thread: CodeThread) -> (icon: String, text: String) {
-        if state.codeLiveRuns[thread.id] != nil || thread.status == "running" { return ("play.circle", "Running") }
-        if thread.status == "awaiting_approval" { return ("hand.raised", "승인 필요") }
-        if thread.status == "error" { return ("exclamationmark.triangle", "작업 실패") }
-        return ("checkmark.circle", "완료")
+        if state.codeLiveRuns[thread.id] != nil || thread.status == "running" { return ("play.circle", L("Running")) }
+        if thread.status == "awaiting_approval" { return ("hand.raised", L("Approval required")) }
+        if thread.status == "error" { return ("exclamationmark.triangle", L("Failed__v2")) }
+        return ("checkmark.circle", L("Done"))
     }
 }
 
@@ -360,7 +360,7 @@ struct CodeScheduleEditorSheet: View {
     }
 
     private var projectName: String {
-        state.codeProjects.first { $0.id == projectId }?.name ?? "프로젝트 없음"
+        state.codeProjects.first { $0.id == projectId }?.name ?? L("No Project")
     }
 
     /// A new task runs on this device's wall clock; a saved one keeps its own.
@@ -377,7 +377,7 @@ struct CodeScheduleEditorSheet: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text(draft.schedule == nil ? "새 작업" : "예약 편집")
+                    Text(draft.schedule == nil ? L("New Thread__v3") : L("Edit Schedule"))
                         .anymorphText(.headline, weight: .strong, color: AnymorphColor.fgPrimary)
                     taskFields
                     placeGroup
@@ -389,10 +389,10 @@ struct CodeScheduleEditorSheet: View {
             AnymorphDivider()
             HStack(spacing: 6) {
                 Spacer()
-                Button("취소") { dismiss() }
+                Button(L("Cancel")) { dismiss() }
                     .morphPill(.plain)
                     .keyboardShortcut(.cancelAction)
-                Button(draft.schedule == nil ? "예약 만들기" : "저장", action: save)
+                Button(draft.schedule == nil ? L("Create Schedule") : L("Save"), action: save)
                     .morphPill(.primary)
                     .disabled(!canSave)
             }
@@ -407,16 +407,16 @@ struct CodeScheduleEditorSheet: View {
 
     private var taskFields: some View {
         VStack(alignment: .leading, spacing: 8) {
-            AnymorphTextField("이름 (비우면 지시에서 만듭니다)", text: $title)
+            AnymorphTextField(L("Name (generated from instructions if blank)"), text: $title)
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $prompt)
                     .font(AnymorphFonts.font(.callout, weight: .base))
                     .foregroundStyle(AnymorphColor.fgPrimary)
                     .scrollContentBackground(.hidden)
                     .padding(8)
-                    .accessibilityLabel("지시")
+                    .accessibilityLabel(L("Instructions"))
                 if prompt.isEmpty {
-                    Text("예: main에서 실패한 테스트를 확인하고 원인을 정리해 줘")
+                    Text(L("e.g., Check failing tests on main and summarize the root causes"))
                         .anymorphText(.callout, weight: .base, color: AnymorphColor.fgQuaternary)
                         .padding(.horizontal, 13)
                         .padding(.vertical, 8)
@@ -430,8 +430,8 @@ struct CodeScheduleEditorSheet: View {
     }
 
     private var placeGroup: some View {
-        MorphSettingsGroup("실행 위치", footnote: isLocalProject ? "이 Mac의 로컬 브리지가 켜져 있을 때만 실행됩니다." : nil) {
-            MorphSettingsRow("프로젝트") {
+        MorphSettingsGroup(L("Run Location"), footnote: isLocalProject ? L("Runs only while the local bridge on this Mac is active.") : nil) {
+            MorphSettingsRow(L("Project")) {
                 EmptyView()
             } trailing: {
                 if draft.schedule == nil && !runsInThread {
@@ -449,8 +449,8 @@ struct CodeScheduleEditorSheet: View {
             }
             if let thread {
                 MorphSettingsRow(
-                    "결과",
-                    detail: runsInThread ? "실행할 때마다 '\(thread.title)' 스레드에 이어서 씁니다." : "실행할 때마다 새 스레드를 만듭니다."
+                    L("Output"),
+                    detail: runsInThread ? L("Continues in the '%@' thread on each run.", thread.title) : L("Creates a new thread on each run.")
                 ) {
                     EmptyView()
                 } trailing: {
@@ -463,8 +463,8 @@ struct CodeScheduleEditorSheet: View {
     }
 
     private var cadenceGroup: some View {
-        MorphSettingsGroup("반복", footnote: "\(CodeScheduleCadence.label(for: cadence.rrule, timezone: timezone))에 실행합니다.") {
-            MorphSettingsRow("주기") {
+        MorphSettingsGroup(L("Repeat"), footnote: L("Runs %@.", CodeScheduleCadence.label(for: cadence.rrule, timezone: timezone))) {
+            MorphSettingsRow(L("Frequency")) {
                 EmptyView()
             } trailing: {
                 MorphPopupButton(cadence.kind.label, menuWidth: 180) {
@@ -477,16 +477,16 @@ struct CodeScheduleEditorSheet: View {
             }
             switch cadence.kind {
             case .everyMinutes:
-                MorphSettingsRow("간격") {
+                MorphSettingsRow(L("Interval")) {
                     EmptyView()
                 } trailing: {
-                    numberStepper("\(cadence.minuteInterval)분마다", value: $cadence.minuteInterval, in: CodeScheduleCadence.minMinuteInterval...720, step: 1)
+                    numberStepper(L("Every %@ minutes", cadence.minuteInterval), value: $cadence.minuteInterval, in: CodeScheduleCadence.minMinuteInterval...720, step: 1)
                 }
             case .hourly:
-                MorphSettingsRow("분") {
+                MorphSettingsRow(L("Minute")) {
                     EmptyView()
                 } trailing: {
-                    numberStepper("매시 \(cadence.minute)분", value: $cadence.minute, in: 0...59, step: 5)
+                    numberStepper(L("At minute %@", cadence.minute), value: $cadence.minute, in: 0...59, step: 5)
                 }
             case .daily, .weekdays:
                 timeRow
@@ -494,14 +494,14 @@ struct CodeScheduleEditorSheet: View {
                 weekdayRow
                 timeRow
             case .monthly:
-                MorphSettingsRow("날짜", detail: cadence.monthDay > 28 ? "그 날짜가 없는 달은 건너뜁니다." : nil) {
+                MorphSettingsRow(L("Day"), detail: cadence.monthDay > 28 ? L("Months without this date are skipped.") : nil) {
                     EmptyView()
                 } trailing: {
-                    numberStepper("매월 \(cadence.monthDay)일", value: $cadence.monthDay, in: 1...31)
+                    numberStepper(L("Day %@ of month", cadence.monthDay), value: $cadence.monthDay, in: 1...31)
                 }
                 timeRow
             case .custom:
-                MorphSettingsRow("규칙", detail: "RRULE의 FREQ, INTERVAL, BYDAY, BYHOUR, BYMINUTE, BYMONTHDAY를 씁니다.") {
+                MorphSettingsRow(L("Rule"), detail: L("Supports RRULE fields: FREQ, INTERVAL, BYDAY, BYHOUR, BYMINUTE, and BYMONTHDAY.")) {
                     EmptyView()
                 } trailing: {
                     TextField("FREQ=WEEKLY;BYDAY=MO,WE;BYHOUR=9;BYMINUTE=0", text: $cadence.customRule)
@@ -512,7 +512,7 @@ struct CodeScheduleEditorSheet: View {
                         .frame(width: 260, height: 30)
                         .background(RoundedRectangle(cornerRadius: AnymorphRadius.md, style: .continuous).fill(AnymorphColor.bgBase))
                         .overlay(RoundedRectangle(cornerRadius: AnymorphRadius.md, style: .continuous).strokeBorder(AnymorphColor.strokeBase, lineWidth: 1))
-                        .accessibilityLabel("반복 규칙")
+                        .accessibilityLabel(L("Recurrence Rule"))
                 }
             }
         }
@@ -525,8 +525,8 @@ struct CodeScheduleEditorSheet: View {
     }
 
     private var agentGroup: some View {
-        MorphSettingsGroup("에이전트") {
-            MorphSettingsRow("모델") {
+        MorphSettingsGroup(L("Agent")) {
+            MorphSettingsRow(L("Model")) {
                 EmptyView()
             } trailing: {
                 let options = state.availableCodeModels
@@ -547,7 +547,7 @@ struct CodeScheduleEditorSheet: View {
             }
             let efforts = CodeModelMenu.efforts(of: model, in: state.availableCodeModels)
             if !efforts.isEmpty {
-                MorphSettingsRow("추론") {
+                MorphSettingsRow(L("Reasoning")) {
                     EmptyView()
                 } trailing: {
                     MorphPopupButton(effort.label, menuWidth: 268) {
@@ -557,7 +557,7 @@ struct CodeScheduleEditorSheet: View {
                     }
                 }
             }
-            MorphSettingsRow("권한", detail: accessMode.detail) {
+            MorphSettingsRow(L("Permissions"), detail: accessMode.detail) {
                 EmptyView()
             } trailing: {
                 MorphPopupButton(accessMode.label, menuWidth: 304) {
@@ -570,10 +570,10 @@ struct CodeScheduleEditorSheet: View {
     }
 
     private var timeRow: some View {
-        MorphSettingsRow("시각") {
+        MorphSettingsRow(L("Time")) {
             EmptyView()
         } trailing: {
-            DatePicker("시각", selection: timeOfDay, displayedComponents: .hourAndMinute)
+            DatePicker(L("Time"), selection: timeOfDay, displayedComponents: .hourAndMinute)
                 .labelsHidden()
                 .fixedSize()
                 .tint(AnymorphColor.fgPrimary)
@@ -581,7 +581,7 @@ struct CodeScheduleEditorSheet: View {
     }
 
     private var weekdayRow: some View {
-        MorphSettingsRow("요일") {
+        MorphSettingsRow(L("Days")) {
             EmptyView()
         } trailing: {
             HStack(spacing: 4) {
@@ -603,7 +603,7 @@ struct CodeScheduleEditorSheet: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.morphPlain)
-                    .accessibilityLabel("\(name)요일")
+                    .accessibilityLabel(L("Weekday %@", name))
                     .accessibilityAddTraits(isOn ? .isSelected : [])
                 }
             }
@@ -629,8 +629,8 @@ struct CodeScheduleEditorSheet: View {
 
         var label: String {
             switch self {
-            case .thread: return "이 스레드"
-            case .newThread: return "새 스레드"
+            case .thread: return L("This Thread")
+            case .newThread: return L("New Thread")
             }
         }
     }

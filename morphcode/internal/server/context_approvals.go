@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/router"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/store"
@@ -25,14 +26,23 @@ import (
 // compactSummaryPrefix opens legacy fallback compaction notes stored before CompactionMeta existed.
 // A new agent session reads the conversation from the latest compaction summary on, so the compacted part
 // is not replayed.
-const compactSummaryPrefix = "[대화 요약]"
+const (
+	compactSummaryPrefix   = "[대화 요약]"
+	compactSummaryPrefixEN = "[Conversation Summary]"
+)
 
 // compactMarkerContent is the concise display label stored on every compaction system message.
 // Detailed fallback handoff summaries live inside Message.Compaction.Summary and are never rendered as chat prose.
-const compactMarkerContent = "컨텍스트 압축됨"
+const (
+	compactMarkerContent   = "컨텍스트 압축됨"
+	compactMarkerContentEN = "Context compacted"
+)
 
 // legacyNativeCompactContent is the display text older daemons stored for native compaction.
-const legacyNativeCompactContent = "대화 컨텍스트를 압축했습니다."
+const (
+	legacyNativeCompactContent   = "대화 컨텍스트를 압축했습니다."
+	legacyNativeCompactContentEN = "Conversation context has been compacted."
+)
 
 // Limits of a fallback compaction summary.
 const (
@@ -165,7 +175,7 @@ func (s *Server) resolveAttachment(att model.ImageInput) model.ImageInput {
 // attachmentInputs splits a request's file attachments: images go to the agent as images, other files (PDF, CSV,
 // JSON, code) are named with their paths in front of the request so every CLI can read them. It also returns
 // the cards the request shows them with.
-func (s *Server) attachmentInputs(atts []model.ImageInput) ([]model.ImageInput, string, []model.TurnBlock) {
+func (s *Server) attachmentInputs(ctx context.Context, atts []model.ImageInput) ([]model.ImageInput, string, []model.TurnBlock) {
 	var images []model.ImageInput
 	var lines []string
 	var blocks []model.TurnBlock
@@ -206,7 +216,7 @@ func (s *Server) attachmentInputs(atts []model.ImageInput) ([]model.ImageInput, 
 	}
 	note := ""
 	if len(lines) > 0 {
-		note = "[첨부 파일]\n" + strings.Join(lines, "\n")
+		note = i18n.T(ctx, "[첨부 파일]", "[Attached Files]") + "\n" + strings.Join(lines, "\n")
 	}
 	return images, note, blocks
 }
@@ -236,8 +246,8 @@ func imageBlocks(images []model.ImageInput) []model.TurnBlock {
 
 // expandInput is input sent into a running turn with its attachments: the request text with the files named,
 // and every image.
-func (s *Server) expandInput(in model.PromptInput) (string, []model.ImageInput) {
-	images, note, _ := s.attachmentInputs(in.Attachments)
+func (s *Server) expandInput(ctx context.Context, in model.PromptInput) (string, []model.ImageInput) {
+	images, note, _ := s.attachmentInputs(ctx, in.Attachments)
 	prompt := strings.TrimSpace(in.Prompt)
 	if note != "" {
 		prompt = strings.TrimSpace(prompt + "\n\n" + note)
@@ -251,7 +261,10 @@ func (s *Server) expandInput(in model.PromptInput) (string, []model.ImageInput) 
 const planApprovalKind = "plan_approval"
 
 // harnessDenyReason is what the agent reads when the member's permission rules block a tool call.
-const harnessDenyReason = "하네스 권한 규칙(deny)에 의해 차단되었습니다."
+const (
+	harnessDenyReason   = "하네스 권한 규칙(deny)에 의해 차단되었습니다."
+	harnessDenyReasonEN = "Blocked by harness permission rule (deny)."
+)
 
 // planChoices carries the execution mode and context a member picked on a plan approval from the decision to
 // the turn waiting on it, keyed by server and approval.
@@ -279,7 +292,7 @@ func (s *Server) requestToolApproval(ctx context.Context, req harness.ToolApprov
 	if req.ActionKind != planApprovalKind {
 		switch s.harnessPermission(req.MemberID, req.ProjectID, approvalToolNames(req), approvalTarget(req, preview)) {
 		case "deny":
-			return harness.ApprovalOutcome{Decision: model.ApprovalDenied, Reason: harnessDenyReason}, nil
+			return harness.ApprovalOutcome{Decision: model.ApprovalDenied, Reason: i18n.T(ctx, harnessDenyReason, harnessDenyReasonEN)}, nil
 		case "allow":
 			if !model.SensitiveActionKinds[req.ActionKind] {
 				return harness.ApprovalOutcome{Decision: model.ApprovalAllowOnce}, nil
@@ -335,7 +348,8 @@ func (s *Server) requestToolApproval(ctx context.Context, req harness.ToolApprov
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 	})
 	if runner := s.turnHookRunner(req.MemberID, req.ProjectID); runner != nil {
-		go runner(context.Background(), harness.HookInvocation{
+		hookCtx := i18n.WithLang(context.Background(), i18n.FromContext(ctx))
+		go runner(hookCtx, harness.HookInvocation{
 			Event:     "Notification",
 			ToolName:  req.ToolName,
 			Message:   apr.Title + ": " + apr.Summary,
@@ -497,7 +511,7 @@ func (s *Server) handleCompactThread(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "thread_not_found"})
 		return
 	}
-	lt, ok := s.reserveTurn(id)
+	lt, ok := s.reserveTurn(id, r.Context())
 	if !ok {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "thread_busy"})
 		return
@@ -597,7 +611,7 @@ func (s *Server) compactThread(ctx context.Context, th model.Thread, memberID, t
 		note, err := s.store.AppendMessage(model.Message{
 			ThreadID:   id,
 			Role:       "system",
-			Content:    compactMarkerContent,
+			Content:    i18n.T(ctx, compactMarkerContent, compactMarkerContentEN),
 			Compaction: meta,
 		})
 		if err != nil {
@@ -609,13 +623,13 @@ func (s *Server) compactThread(ctx context.Context, th model.Thread, memberID, t
 		log.Printf("compact: thread %s: native compaction failed, summarizing instead: %v", id, nativeErr)
 	}
 
-	summary := buildCompactSummary(msgs)
+	summary := buildCompactSummary(ctx, msgs)
 	s.resetThreadSessions(id)
 	postTokens := harness.EstimateTokens(summary)
 	note, err := s.store.AppendMessage(model.Message{
 		ThreadID: id,
 		Role:     "system",
-		Content:  compactMarkerContent,
+		Content:  i18n.T(ctx, compactMarkerContent, compactMarkerContentEN),
 		Compaction: &model.CompactionMeta{
 			Trigger:    trigger,
 			Native:     false,
@@ -655,7 +669,7 @@ func (s *Server) MaybeAutoCompact(ctx context.Context, memberID, threadID string
 	if !s.autoCompactDue(memberID, th) {
 		return false, nil
 	}
-	lt, ok := s.reserveTurn(threadID)
+	lt, ok := s.reserveTurn(threadID, ctx)
 	if !ok {
 		return false, nil
 	}
@@ -774,8 +788,11 @@ func isCompactionMessage(m model.Message) bool {
 	}
 	trimmed := strings.TrimSpace(m.Content)
 	return strings.HasPrefix(trimmed, compactSummaryPrefix) ||
+		strings.HasPrefix(trimmed, compactSummaryPrefixEN) ||
 		trimmed == legacyNativeCompactContent ||
-		trimmed == compactMarkerContent
+		trimmed == legacyNativeCompactContentEN ||
+		trimmed == compactMarkerContent ||
+		trimmed == compactMarkerContentEN
 }
 
 // compactSummaryText returns the internal handoff summary carried by a fallback compaction message,
@@ -788,6 +805,9 @@ func compactSummaryText(m model.Message) string {
 		trimmed := strings.TrimSpace(m.Content)
 		if strings.HasPrefix(trimmed, compactSummaryPrefix) {
 			return strings.TrimSpace(strings.TrimPrefix(trimmed, compactSummaryPrefix))
+		}
+		if strings.HasPrefix(trimmed, compactSummaryPrefixEN) {
+			return strings.TrimSpace(strings.TrimPrefix(trimmed, compactSummaryPrefixEN))
 		}
 	}
 	return ""
@@ -815,7 +835,7 @@ func compactedHistory(msgs []model.Message, end int) []model.Message {
 
 // buildCompactSummary sums up a conversation for a session that starts over: what was asked, what was decided or
 // answered, which files changed, and the to-dos the latest plan left open.
-func buildCompactSummary(msgs []model.Message) string {
+func buildCompactSummary(ctx context.Context, msgs []model.Message) string {
 	msgs = compactedHistory(msgs, len(msgs))
 	var earlier string
 	var requests, decisions []string
@@ -861,20 +881,20 @@ func buildCompactSummary(msgs []model.Message) string {
 		b.WriteString("\n")
 	}
 	if earlier != "" {
-		b.WriteString("## 이전 요약\n" + earlier + "\n\n")
+		b.WriteString("## " + i18n.T(ctx, "이전 요약", "Previous Summary") + "\n" + earlier + "\n\n")
 	}
-	section("요청", lastN(requests, compactRequestLimit))
-	section("결정과 결과", lastN(decisions, compactDecisionLimit))
+	section(i18n.T(ctx, "요청", "Requests"), lastN(requests, compactRequestLimit))
+	section(i18n.T(ctx, "결정과 결과", "Decisions & Outcomes"), lastN(decisions, compactDecisionLimit))
 	paths := make([]string, 0, len(files))
 	for p := range files {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
 	if len(paths) > compactFileLimit {
-		paths = append(paths[:compactFileLimit], fmt.Sprintf("외 %d개", len(paths)-compactFileLimit))
+		paths = append(paths[:compactFileLimit], i18n.Tf(ctx, "외 %d개", "and %d more", len(paths)-compactFileLimit))
 	}
-	section("수정한 파일", paths)
-	section("남은 할 일", openTodos)
+	section(i18n.T(ctx, "수정한 파일", "Modified Files"), paths)
+	section(i18n.T(ctx, "남은 할 일", "Remaining Tasks"), openTodos)
 	return strings.TrimSpace(b.String())
 }
 

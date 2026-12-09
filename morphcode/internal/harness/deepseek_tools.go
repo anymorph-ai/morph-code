@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
@@ -200,7 +201,7 @@ func executeDeepSeekTool(ctx context.Context, req TurnRequest, tc deepSeekToolCa
 	}
 	blockID := "blk-ds-" + callID
 
-	toolKind, title, commandPreview := describeDeepSeekToolCall(req.WorkspacePath, name, tc.Function.Arguments)
+	toolKind, title, commandPreview := describeDeepSeekToolCall(ctx, req.WorkspacePath, name, tc.Function.Arguments)
 	emitBlock := func(status string, res *deepSeekToolResult) {
 		if emit == nil {
 			return
@@ -281,7 +282,7 @@ func executeDeepSeekTool(ctx context.Context, req TurnRequest, tc deepSeekToolCa
 	return res
 }
 
-func describeDeepSeekToolCall(workspace, name, rawArgs string) (toolKind, title, cmdPreview string) {
+func describeDeepSeekToolCall(ctx context.Context, workspace, name, rawArgs string) (toolKind, title, cmdPreview string) {
 	var args map[string]any
 	_ = json.Unmarshal([]byte(rawArgs), &args)
 	strArg := func(k string) string {
@@ -303,23 +304,23 @@ func describeDeepSeekToolCall(workspace, name, rawArgs string) (toolKind, title,
 	}
 	switch name {
 	case "Read":
-		return model.ToolKindRead, "확인 " + shortPath(strArg("file_path")), ""
+		return model.ToolKindRead, i18n.T(ctx, "확인 ", "Read ") + shortPath(strArg("file_path")), ""
 	case "ListDir":
-		return model.ToolKindRead, "목록 " + shortPath(strArg("path")), ""
+		return model.ToolKindRead, i18n.T(ctx, "목록 ", "List ") + shortPath(strArg("path")), ""
 	case "Glob":
-		return model.ToolKindSearch, "탐색 " + strArg("pattern"), ""
+		return model.ToolKindSearch, i18n.T(ctx, "탐색 ", "Find ") + strArg("pattern"), ""
 	case "Grep":
-		return model.ToolKindSearch, "검색 " + strArg("pattern"), ""
+		return model.ToolKindSearch, i18n.T(ctx, "검색 ", "Search ") + strArg("pattern"), ""
 	case "Edit":
-		return model.ToolKindEdit, "수정 " + shortPath(strArg("file_path")), ""
+		return model.ToolKindEdit, i18n.T(ctx, "수정 ", "Edit ") + shortPath(strArg("file_path")), ""
 	case "Write":
-		return model.ToolKindEdit, "작성 " + shortPath(strArg("file_path")), ""
+		return model.ToolKindEdit, i18n.T(ctx, "작성 ", "Write ") + shortPath(strArg("file_path")), ""
 	case "Bash":
 		cmd := NormalizeCommandPreview(strArg("command"))
 		if cmd == "" {
 			cmd = "bash"
 		}
-		return model.ToolKindExecute, "실행 " + cmd, cmd
+		return model.ToolKindExecute, i18n.T(ctx, "실행 ", "Run ") + cmd, cmd
 	default:
 		return model.ToolKindOther, name, ""
 	}
@@ -669,7 +670,7 @@ func runDeepSeekEdit(ctx context.Context, req TurnRequest, rawArgs string) deepS
 			Target:      req.ExecutionTarget,
 			ActionKind:  "tool_file_change",
 			ToolName:    "Edit",
-			Title:       "워크스페이스 외부 파일 수정",
+			Title:       i18n.T(ctx, "워크스페이스 외부 파일 수정", "Edit file outside workspace"),
 			Summary:     absPath,
 			Payload:     rawArgs,
 			DiffPreview: diff,
@@ -678,7 +679,7 @@ func runDeepSeekEdit(ctx context.Context, req TurnRequest, rawArgs string) deepS
 			return deepSeekToolResult{Output: "approval failed: " + aprErr.Error(), IsError: true}
 		}
 		if !outcome.Allowed() {
-			return deepSeekToolResult{Output: denialMessage(outcome.Reason), IsError: true}
+			return deepSeekToolResult{Output: denialMessageCtx(ctx, outcome.Reason), IsError: true}
 		}
 	}
 	if err := os.WriteFile(absPath, []byte(updated), info.Mode().Perm()); err != nil {
@@ -718,7 +719,7 @@ func runDeepSeekWrite(ctx context.Context, req TurnRequest, rawArgs string) deep
 			Target:      req.ExecutionTarget,
 			ActionKind:  "tool_file_change",
 			ToolName:    "Write",
-			Title:       "워크스페이스 외부 파일 작성",
+			Title:       i18n.T(ctx, "워크스페이스 외부 파일 작성", "Write file outside workspace"),
 			Summary:     absPath,
 			Payload:     rawArgs,
 			DiffPreview: diff,
@@ -727,7 +728,7 @@ func runDeepSeekWrite(ctx context.Context, req TurnRequest, rawArgs string) deep
 			return deepSeekToolResult{Output: "approval failed: " + aprErr.Error(), IsError: true}
 		}
 		if !outcome.Allowed() {
-			return deepSeekToolResult{Output: denialMessage(outcome.Reason), IsError: true}
+			return deepSeekToolResult{Output: denialMessageCtx(ctx, outcome.Reason), IsError: true}
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
@@ -763,7 +764,7 @@ func runDeepSeekBash(ctx context.Context, req TurnRequest, rawArgs string) deepS
 			Target:         req.ExecutionTarget,
 			ActionKind:     "tool_command",
 			ToolName:       "Bash",
-			Title:          "명령 실행",
+			Title:          i18n.T(ctx, "명령 실행", "Run command"),
 			Summary:        preview,
 			Payload:        rawArgs,
 			CommandPreview: preview,
@@ -773,7 +774,7 @@ func runDeepSeekBash(ctx context.Context, req TurnRequest, rawArgs string) deepS
 			return deepSeekToolResult{Output: "approval failed: " + aprErr.Error(), Command: preview, IsError: true}
 		}
 		if !outcome.Allowed() {
-			return deepSeekToolResult{Output: denialMessage(outcome.Reason), Command: preview, IsError: true}
+			return deepSeekToolResult{Output: denialMessageCtx(ctx, outcome.Reason), Command: preview, IsError: true}
 		}
 	}
 

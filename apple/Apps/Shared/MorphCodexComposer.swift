@@ -157,7 +157,7 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
         attachmentTray: AnyView? = nil,
         imageIntake: MorphComposerImageIntake? = nil,
         isDropTargeted: Bool = false,
-        dropLabel: String = "이미지를 놓아 첨부하세요",
+        dropLabel: String = L("Drop images to attach"),
         showsShelf: Bool = true,
         queueTray: AnyView? = nil,
         onHistory: ((Int) -> Bool)? = nil,
@@ -201,9 +201,9 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
 
     private var activePlaceholder: String {
         switch dictation?.phase {
-        case .connecting: return "음성 인식 연결 중..."
-        case .recording: return "말씀하세요..."
-        case .finalizing: return "전사 정리 중..."
+        case .connecting: return L("Connecting to voice dictation...")
+        case .recording: return L("Listening...")
+        case .finalizing: return L("Finalizing transcript...")
         case .idle, nil: return placeholder
         }
     }
@@ -266,7 +266,7 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
         }
         .buttonStyle(.morphPlain)
         .padding(.leading, 12)
-        .accessibilityHint("입력창에 채웁니다")
+        .accessibilityHint(L("Fills the input field"))
     }
 
     // MARK: Shelf
@@ -419,8 +419,8 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
                 .modifier(MorphComposerHoverPlate(cornerRadius: AnymorphRadius.xxl))
         }
         .buttonStyle(.morphPlain)
-        .accessibilityLabel("음성으로 입력")
-        .help("실시간 음성으로 입력")
+        .accessibilityLabel(L("Voice Input"))
+        .help(L("Live Voice Input"))
     }
 
     #if os(macOS)
@@ -461,8 +461,8 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
                         .contentShape(Circle())
                 }
                 .buttonStyle(MorphComposerPrimaryCircleButtonStyle())
-                .accessibilityLabel("중지")
-                .help("중지 · Esc")
+                .accessibilityLabel(L("Stop"))
+                .help(L("Stop · Esc"))
             }
         } else {
             submitArrowButton
@@ -480,7 +480,7 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
         }
         .buttonStyle(MorphComposerPrimaryCircleButtonStyle())
         .disabled(!canSend)
-        .accessibilityLabel("보내기")
+        .accessibilityLabel(L("Send"))
         .help(sendHelp)
         .contextMenu {
             if isBusy, canSend, let alternateSend {
@@ -492,8 +492,8 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
 
     /// While busy, the send button's tooltip names the other way to send, which ⌘Return and Tab pick.
     private var sendHelp: String {
-        guard isBusy, let alternateSend else { return "보내기" }
-        return "보내기 · ⌘↩ \(alternateSend.title)"
+        guard isBusy, let alternateSend else { return L("Send") }
+        return L("Send · ⌘↩ %@", alternateSend.title)
     }
 }
 
@@ -598,8 +598,8 @@ private struct MorphDictationControlBar: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(MorphComposerPrimaryCircleButtonStyle())
-                .accessibilityLabel("받아쓰기 취소")
-                .help("취소 · Esc")
+                .accessibilityLabel(L("Cancel Dictation"))
+                .help(L("Cancel · Esc"))
 
                 Button(action: dictation.onConfirm) {
                     Group {
@@ -618,8 +618,8 @@ private struct MorphDictationControlBar: View {
                 .buttonStyle(MorphComposerPrimaryCircleButtonStyle())
                 .disabled(dictation.phase == .connecting)
                 .opacity(dictation.phase == .connecting ? 0.45 : 1.0)
-                .accessibilityLabel("받아쓰기 완료")
-                .help(dictation.phase == .finalizing ? "전사 정리 중" : "완료 · Return")
+                .accessibilityLabel(L("Finish Dictation"))
+                .help(dictation.phase == .finalizing ? L("Finalizing transcript") : L("Done · Return"))
             }
         }
     }
@@ -640,14 +640,14 @@ private struct MorphDictationControlBar: View {
         case .connecting:
             HStack(spacing: 6) {
                 MorphRunningDots(dotSize: 2.0, spacing: 1.8)
-                Text("연결 중")
+                Text(L("Connecting"))
                     .anymorphText(.footnote, weight: .emphasis, color: AnymorphColor.fgTertiary)
             }
             .padding(.leading, 4)
         case .finalizing:
             HStack(spacing: 6) {
                 MorphRunningDots(dotSize: 2.0, spacing: 1.8)
-                Text("정리 중")
+                Text(L("Finalizing"))
                     .anymorphText(.footnote, weight: .emphasis, color: AnymorphColor.fgTertiary)
             }
             .padding(.leading, 4)
@@ -1120,8 +1120,8 @@ extension CodeExecutionTarget {
     /// Short label for the composer shelf and the header: the real shared server, not a hardware SKU.
     var shelfLabel: String {
         switch self {
-        case .cloud: return "Cloud"
-        case .local: return "Local Mac"
+        case .cloud: return L("Cloud")
+        case .local: return L("Local Mac")
         }
     }
 }

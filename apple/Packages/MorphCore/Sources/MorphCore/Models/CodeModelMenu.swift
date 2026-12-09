@@ -47,19 +47,21 @@ public enum CodeModelMenu {
     ]
 
     /// Curated short descriptions for built-in models.
-    private static let purposes: [String: String] = [
-        "auto": "Automatically picks an available configured engine",
-        "orchestrator": "Decomposes tasks and delegates to parallel workers",
-        "agy/gemini-4-neon": "Balanced flagship via official agy CLI (ACP)",
-        "agy/gemini-pro-orchestrator-neon": "Antigravity orchestrator via official agy CLI",
-        "agy/gemini-3.8-flash": "Fast everyday iterations via official agy CLI",
-        "claude/claude-opus-5-5": "Complex debugging and deep reasoning",
-        "claude/claude-sonnet-5-5": "Fast everyday coding and reviews",
-        "claude/claude-fable-5-2": "Architecture and long autonomous runs",
-        "codex/gpt-6.2-astra": "Strong multi-step coding and refactoring",
-        "codex/gpt-6.2-sol": "Fast coding and edits",
-        "deepseek/deepseek-v4.1-flash-eco": "Lightweight edits at low cost",
-    ]
+    private static var purposes: [String: String] {
+        [
+            "auto": "Automatically picks an available configured engine",
+            "orchestrator": L("Decomposes tasks and delegates to parallel workers"),
+            "agy/gemini-4-neon": "Balanced flagship via official agy CLI (ACP)",
+            "agy/gemini-pro-orchestrator-neon": "Antigravity orchestrator via official agy CLI",
+            "agy/gemini-3.8-flash": "Fast everyday iterations via official agy CLI",
+            "claude/claude-opus-5-5": L("Complex debugging and deep reasoning"),
+            "claude/claude-sonnet-5-5": L("Fast everyday coding and reviews"),
+            "claude/claude-fable-5-2": L("Architecture and long autonomous runs"),
+            "codex/gpt-6.2-astra": "Strong multi-step coding and refactoring",
+            "codex/gpt-6.2-sol": "Fast coding and edits",
+            "deepseek/deepseek-v4.1-flash-eco": "Lightweight edits at low cost",
+        ]
+    }
 
     /// Explicit clean display names for curated models.
     private static let displayNames: [String: String] = [
@@ -99,10 +101,10 @@ public enum CodeModelMenu {
 
         var main: [EngineGroup] = []
         if !best.isEmpty {
-            main.append(EngineGroup(provider: "tier:best", title: "Best", options: best))
+            main.append(EngineGroup(provider: "tier:best", title: L("Best"), options: best))
         }
         if !standard.isEmpty {
-            main.append(EngineGroup(provider: "tier:standard", title: "Standard", options: standard))
+            main.append(EngineGroup(provider: "tier:standard", title: L("Standard"), options: standard))
         }
 
         let remaining = candidates.filter { !usedFamilies.contains(family($0.id)) }

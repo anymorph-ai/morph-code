@@ -1,5 +1,7 @@
 package model
 
+import "github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
+
 // CustomProviderProtocol specifies the wire API spoken by a user-registered provider.
 type CustomProviderProtocol string
 
@@ -45,6 +47,11 @@ type ProviderPreset struct {
 
 // BuiltinCustomProviderPresets returns curated presets for quick setup in Morph Settings / CLI.
 func BuiltinCustomProviderPresets() []ProviderPreset {
+	return BuiltinCustomProviderPresetsForLang(i18n.DefaultLang)
+}
+
+// BuiltinCustomProviderPresetsForLang returns curated presets with labels localized for lang.
+func BuiltinCustomProviderPresetsForLang(lang i18n.Lang) []ProviderPreset {
 	return []ProviderPreset{
 		{
 			ID: "openrouter", Name: "OpenRouter", Protocol: ProtocolOpenAIChat,
@@ -101,7 +108,7 @@ func BuiltinCustomProviderPresets() []ProviderPreset {
 			},
 		},
 		{
-			ID: "ollama", Name: "Ollama (로컬)", Protocol: ProtocolOpenAIChat,
+			ID: "ollama", Name: i18n.Pick(lang, "Ollama (로컬)", "Ollama (Local)"), Protocol: ProtocolOpenAIChat,
 			BaseURL: "http://127.0.0.1:11434/v1", RequiresKey: false,
 			DefaultModels: []CustomModelSpec{
 				{ID: "qwen2.5-coder:32b", Name: "Ollama · Qwen 2.5 Coder 32B", ContextWindow: 65_536},

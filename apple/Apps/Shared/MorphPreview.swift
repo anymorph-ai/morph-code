@@ -512,8 +512,8 @@ struct MorphFileReader: View {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .preview: return "미리보기"
-            case .source: return "소스"
+            case .preview: return L("Preview")
+            case .source: return L("Source")
             }
         }
     }
@@ -736,7 +736,7 @@ struct MorphFileReader: View {
     private var metadataLabel: String? {
         var parts: [String] = []
         if let pdfPageInfo, resolvedKind == .pdf {
-            parts.append("\(pdfPageInfo.current) / \(pdfPageInfo.total)쪽")
+            parts.append(L("Page %1$@ of %2$@", pdfPageInfo.current, pdfPageInfo.total))
         }
         if let dims = imagePixelSize, resolvedKind == .image {
             parts.append("\(dims.width) × \(dims.height)")
@@ -879,18 +879,18 @@ struct MorphFileReader: View {
                     Text(detail)
                         .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 }
-                Text("앱 안에서 직접 미리보기를 지원하지 않는 형식입니다.")
+                Text(L("In-app preview is not supported for this file format."))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgSecondary)
                     .padding(.top, 4)
             }
             #if os(macOS)
             HStack(spacing: 8) {
-                Button("외부 앱으로 열기") {
+                Button(L("Open in External App")) {
                     openInExternalApp()
                 }
                 .anymorphButton(size: .md, appearance: .solid)
                 if existingLocalURL != nil {
-                    Button("Finder에서 보기") {
+                    Button(L("Reveal in Finder")) {
                         revealInFinder()
                     }
                     .anymorphButton(size: .md, appearance: .secondary)
@@ -900,7 +900,7 @@ struct MorphFileReader: View {
             #else
             if let shareURL = previewableFileURL {
                 ShareLink(item: shareURL) {
-                    Label("다른 앱으로 열기 · 공유", systemImage: "square.and.arrow.up")
+                    Label(L("Open With · Share"), systemImage: "square.and.arrow.up")
                 }
                 .anymorphButton(size: .md, appearance: .solid)
                 .padding(.top, 4)
@@ -990,19 +990,19 @@ struct MorphFileReader: View {
                             .labelStyle(.titleAndIcon)
                     }
                     .anymorphButton(size: .md, appearance: .ghost)
-                    .help("Finder에서 파일 위치 보기")
+                    .help(L("Reveal in Finder__v2"))
                 }
                 if canOpenExternally {
                     Button {
                         openInExternalApp()
                     } label: {
-                        Label("열기", systemImage: "arrow.up.forward.square")
+                        Label(L("Open__v3"), systemImage: "arrow.up.forward.square")
                             .labelStyle(.titleAndIcon)
                     }
                     .anymorphButton(size: .md, appearance: .ghost)
-                    .help("기본 앱으로 열기")
+                    .help(L("Open in Default App"))
                 }
-                Button("닫기") { dismiss() }
+                Button(L("Close")) { dismiss() }
                     .anymorphButton(size: .md, appearance: .secondary)
             }
             AnymorphDivider()
@@ -1025,13 +1025,13 @@ struct MorphFileReader: View {
                 Image(systemName: "minus.magnifyingglass")
             }
             .anymorphButton(size: .md, appearance: .ghost, iconOnly: true)
-            .help("축소")
+            .help(L("Zoom Out"))
 
-            Button("맞춤") {
+            Button(L("Fit")) {
                 pdfZoomCommand = MorphPDFZoomCommand(action: .fit)
             }
             .anymorphButton(size: .md, appearance: .ghost)
-            .help("창에 맞추기")
+            .help(L("Fit to Window"))
 
             Button {
                 pdfZoomCommand = MorphPDFZoomCommand(action: .zoomIn)
@@ -1039,7 +1039,7 @@ struct MorphFileReader: View {
                 Image(systemName: "plus.magnifyingglass")
             }
             .anymorphButton(size: .md, appearance: .ghost, iconOnly: true)
-            .help("확대")
+            .help(L("Zoom In"))
         }
     }
 
@@ -1053,15 +1053,15 @@ struct MorphFileReader: View {
                 Image(systemName: "minus.magnifyingglass")
             }
             .anymorphButton(size: .md, appearance: .ghost, iconOnly: true)
-            .help("축소")
+            .help(L("Zoom Out"))
 
-            Button("맞춤") {
+            Button(L("Fit")) {
                 withAnimation(AnymorphMotion.fast) {
                     imageScale = 1.0
                 }
             }
             .anymorphButton(size: .md, appearance: .ghost)
-            .help("창에 맞추기")
+            .help(L("Fit to Window"))
 
             Button {
                 withAnimation(AnymorphMotion.fast) {
@@ -1071,7 +1071,7 @@ struct MorphFileReader: View {
                 Image(systemName: "plus.magnifyingglass")
             }
             .anymorphButton(size: .md, appearance: .ghost, iconOnly: true)
-            .help("확대")
+            .help(L("Zoom In"))
         }
     }
     #else
@@ -1113,14 +1113,14 @@ struct MorphFileReader: View {
                         ShareLink(item: shareURL, subject: Text(file.name)) {
                             Image(systemName: "square.and.arrow.up")
                         }
-                        .accessibilityLabel("공유")
+                        .accessibilityLabel(L("Share"))
                     }
                 } else if let text {
                     ToolbarItem(placement: .topBarLeading) {
                         ShareLink(item: text, subject: Text(file.name)) {
                             Image(systemName: "square.and.arrow.up")
                         }
-                        .accessibilityLabel("공유")
+                        .accessibilityLabel(L("Share"))
                     }
                 }
                 if showsCode {
@@ -1131,7 +1131,7 @@ struct MorphFileReader: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("완료") { dismiss() }
+                    Button(L("Done")) { dismiss() }
                         .font(AnymorphFonts.font(.body, weight: .emphasis))
                 }
             }
@@ -1203,12 +1203,12 @@ struct MorphFileReader: View {
         Button {
             wraps.toggle()
         } label: {
-            Label("줄바꿈", systemImage: "text.word.spacing")
+            Label(L("Wrap"), systemImage: "text.word.spacing")
                 .labelStyle(.titleAndIcon)
                 .foregroundStyle(wraps ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary)
         }
         .accessibilityAddTraits(wraps ? .isSelected : [])
-        .help(wraps ? "줄바꿈 끄기" : "긴 줄 줄바꿈")
+        .help(wraps ? L("Disable Line Wrap") : L("Wrap Long Lines"))
     }
 
     private var copyButton: some View {
@@ -1221,10 +1221,10 @@ struct MorphFileReader: View {
                 copied = false
             }
         } label: {
-            Label(copied ? "복사됨" : "복사", systemImage: copied ? "checkmark" : "doc.on.doc")
+            Label(copied ? L("Copied") : L("Copy"), systemImage: copied ? "checkmark" : "doc.on.doc")
                 .labelStyle(.titleAndIcon)
         }
-        .help("파일 내용 복사")
+        .help(L("Copy File Contents"))
     }
 
     /// Numbered, colored lines that scroll to `initialLine` once the whole file is in.
@@ -1243,7 +1243,7 @@ struct MorphFileReader: View {
                             minRowWidth: wraps ? nil : geometry.size.width
                         )
                         if loadFailed {
-                            Text("미리보기만 표시합니다. 전체 파일을 불러오지 못했습니다.")
+                            Text(L("Showing preview only. Failed to load the full file."))
                                 .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                                 .padding(.horizontal, 12)
                         }
@@ -1290,14 +1290,14 @@ struct MorphFileReader: View {
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if loadFailed {
-                    Text("미리보기만 표시합니다. 전체 파일을 불러오지 못했습니다.")
+                    Text(L("Showing preview only. Failed to load the full file."))
                         .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 }
             } else if loadFailed {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("파일을 불러오지 못했습니다.")
+                    Text(L("Failed to load file."))
                         .anymorphText(.callout, weight: .base, color: AnymorphColor.fgTertiary)
-                    Button("다시 시도") {
+                    Button(L("Retry")) {
                         retryCount += 1
                     }
                     .morphPill(.secondary, height: 28)
@@ -1305,7 +1305,7 @@ struct MorphFileReader: View {
             } else if isLoading || file.source != nil {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("불러오는 중…")
+                    Text(L("Loading…"))
                         .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 }
             }
