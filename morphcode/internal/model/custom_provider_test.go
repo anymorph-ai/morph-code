@@ -18,6 +18,7 @@ func TestMiniMaxPreset(t *testing.T) {
 	want := []CustomModelSpec{
 		{ID: "MiniMax-M3.1-Flash", Name: "MiniMax-M3.1-Flash", ContextWindow: 1_000_000},
 		{ID: "MiniMax-M3", Name: "MiniMax-M3", ContextWindow: 1_000_000},
+		{ID: "MiniMax-M4", Name: "MiniMax-M4", ContextWindow: 1_000_000},
 	}
 	if !slices.Equal(preset.DefaultModels, want) {
 		t.Fatalf("unexpected default models: %+v", preset.DefaultModels)
