@@ -939,7 +939,7 @@ extension MorphAppState {
     func updateCodeAttentionBadge() {
         withObservationTracking {
             let count = codeAttentionCount
-            NSApp.dockTile.badgeLabel = count > 0 ? L("%@", count) : nil
+            NSApp.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
         } onChange: {
             Task { @MainActor [weak self] in
                 self?.updateCodeAttentionBadge()

@@ -174,7 +174,7 @@ public struct CodeScheduleCadence: Equatable, Sendable {
     /// Weekday names for ISO weekdays 1 (Monday) through 7, at index weekday - 1.
     public static var dayNames: [String] {
         MorphLocalization.isKorean
-            ? [L("Mo"), L("Tu"), L("We"), L("Th"), L("Fr"), L("Sa"), L("Su")]
+            ? ["월", "화", "수", "목", "금", "토", "일"]
             : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     }
 
@@ -393,9 +393,9 @@ public enum CodeLoopCommand: Equatable, Sendable {
             ("hr", "HOURLY", 168),
             ("hrs", "HOURLY", 168),
             ("h", "HOURLY", 168),
-            (L("hour"), "HOURLY", 168),
+            ("시간", "HOURLY", 168),
             ("d", "DAILY", 365),
-            (L("Su"), "DAILY", 365),
+            ("일", "DAILY", 365),
         ]
         for spec in suffixes {
             guard t.hasSuffix(spec.suffix) else { continue }
@@ -415,7 +415,7 @@ public enum CodeLoopCommand: Equatable, Sendable {
             case "DAILY":
                 label = n == 1 ? L("Daily") : L("Every %@ days", n)
             default:
-                label = L("%@", n)
+                label = "\(n)"
             }
             return (rrule, label)
         }

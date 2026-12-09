@@ -529,7 +529,7 @@ extension MorphCodeInspectorView {
                     Text(L("Changed files"))
                         .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                     if changedCount > 0 {
-                        AnymorphBadge(L("%@", changedCount))
+                        AnymorphBadge("\(changedCount)")
                     }
                     Spacer(minLength: 4)
                 }
@@ -680,7 +680,7 @@ extension MorphCodeInspectorView {
                 .disabled(busy || !hasRemote)
                 .help(L("Refresh remote branch info"))
 
-                toolButton("Pull", icon: "arrow.down", detail: behind > 0 ? L("%@", behind) : nil) {
+                toolButton("Pull", icon: "arrow.down", detail: behind > 0 ? "\(behind)" : nil) {
                     Task { await state.gitPullCode(projectId: projectId, threadId: tid) }
                 }
                 .fixedSize()
@@ -699,7 +699,7 @@ extension MorphCodeInspectorView {
                 }
 
                 MorphDropdown(placement: .belowTrailing, width: 240, name: "code-stash") {
-                    MorphMenuSectionHeader("Stash", status: stashCount > 0 ? L("%@", stashCount) : nil)
+                    MorphMenuSectionHeader("Stash", status: stashCount > 0 ? "\(stashCount)" : nil)
                     MorphMenuItem(L("Stash Changes"), subtitle: L("Include untracked files"), icon: .symbol("tray.and.arrow.down"), isEnabled: !git.files.isEmpty, id: "stash-push") {
                         Task { await state.gitStashCode(projectId: projectId, threadId: tid, action: "push") }
                     }
@@ -3847,7 +3847,7 @@ struct InspectorHunkView: View {
         let lines = rows.compactMap(\.newLine)
         let source = lines.isEmpty ? rows.compactMap(\.oldLine) : lines
         guard let lo = source.min(), let hi = source.max() else { return nil }
-        return lo == hi ? L("%@", lo) : "\(lo)-\(hi)"
+        return lo == hi ? "\(lo)" : "\(lo)-\(hi)"
     }
 }
 

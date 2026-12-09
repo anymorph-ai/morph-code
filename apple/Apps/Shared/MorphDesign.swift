@@ -1011,7 +1011,7 @@ public struct AnymorphUnderlineTabs<Item: Identifiable & Hashable>: View {
                                         color: isSelected ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary
                                     )
                                 if let c = count(item), c > 0 {
-                                    Text(L("%@", c))
+                                    Text("\(c)")
                                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary, tabular: true)
                                 }
                             }
@@ -1081,7 +1081,7 @@ public struct AnymorphSegmentControl<Item: Identifiable & Hashable>: View {
                                 color: isSelected ? AnymorphColor.fgPrimary : AnymorphColor.fgQuaternary
                             )
                         if let c = badgeCount(item), c > 0 {
-                            Text(L("%@", c))
+                            Text("\(c)")
                                 .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary, tabular: true)
                         }
                     }
@@ -5213,7 +5213,7 @@ public struct MorphCountBadge: View {
     }
 
     public var body: some View {
-        Text(count > 99 ? "99+" : L("%@", count))
+        Text(count > 99 ? "99+" : "\(count)")
             .font(.system(size: 10, weight: .semibold))
             .monospacedDigit()
             .foregroundStyle(AnymorphColor.fgInverse)

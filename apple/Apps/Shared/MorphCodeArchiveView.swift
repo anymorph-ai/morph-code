@@ -116,7 +116,7 @@ struct MorphCodeArchiveView: View {
         HStack(spacing: 6) {
             Text(title)
                 .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
-            Text(L("%@", count))
+            Text("\(count)")
                 .anymorphText(.caption, weight: .base, color: AnymorphColor.fgQuaternary, tabular: true)
             Spacer(minLength: 0)
         }

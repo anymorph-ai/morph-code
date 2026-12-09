@@ -1,9 +1,6 @@
-"\nTerminal disconnected. Click ↻ to restart.\n" = "\n터미널 연결이 끊겼습니다. 다시 시작하려면 ↻를 누르세요.\n";
-"\r\nTerminal disconnected. Click ↻ to restart.\r\n" = "\r\n터미널 연결이 끊겼습니다. 다시 시작하려면 ↻를 누르세요.\r\n";
 " and %@ more" = " 외 %@개";
 "%1$@ %2$@%% remaining" = "%1$@ %2$@%% 남음";
 "%1$@ %2$@%% remaining, resets %3$@" = "%1$@ %2$@%% 남음, %3$@ 리셋";
-"%1$@ (%2$@)" = "%1$@ %2$@개";
 "%1$@ / %2$@ tokens" = "%1$@ / %2$@ 토큰";
 "%1$@ Active Loops · %2$@" = "반복 루프 %1$@개 활성 · %2$@";
 "%1$@ ahead · %2$@ behind base" = "base보다 앞선 커밋 %1$@개 · 뒤처진 커밋 %2$@개";
@@ -18,7 +15,6 @@
 "%1$@d %2$@h" = "%1$@일 %2$@시간";
 "%1$@h %2$@m" = "%1$@시간 %2$@분";
 "%1$@m %2$@s" = "%1$@분 %2$@초";
-"%@" = "%@개";
 "%@ CLI installed" = "%@ CLI 설치됨";
 "%@ CLI not found" = "%@ CLI를 찾을 수 없음";
 "%@ Worker" = "%@ 워커";
@@ -559,7 +555,6 @@
 "Forked conversation into new worktree (%@)." = "새 worktree(%@)로 대화를 분기했습니다.";
 "Forked conversation with session context preserved." = "세션 컨텍스트를 유지한 채 대화를 분기했습니다.";
 "Forward" = "앞으로";
-"Fr" = "금";
 "Frequency" = "주기";
 "Fresh context" = "새 컨텍스트";
 "Full Access Mode" = "전체 접근 모드";
@@ -690,7 +685,6 @@
 "Microphone access is turned off. Allow Morph in System Settings > Privacy & Security > Microphone." = "마이크 권한이 꺼져 있습니다. 시스템 설정 > 개인정보 보호 및 보안 > 마이크에서 Morph를 허용해 주세요.";
 "Microphone access is turned off. Allow microphone access in Settings > Morph." = "마이크 권한이 꺼져 있습니다. 설정 > Morph에서 마이크 접근을 허용해 주세요.";
 "Minute" = "분";
-"Mo" = "월";
 "Mobile" = "모바일";
 "Model" = "모델";
 "Model %@" = "모델 %@";
@@ -994,7 +988,6 @@
 "Runs %@." = "%@에 실행합니다.";
 "Runs only while the local bridge on this Mac is active." = "이 Mac의 로컬 브리지가 켜져 있을 때만 실행됩니다.";
 "SKILL.md Body (Markdown)" = "SKILL.md 본문 (Markdown)";
-"Sa" = "토";
 "Save" = "저장";
 "Save & Sync" = "저장 및 동기화";
 "Save memory" = "기억 저장";
@@ -1024,8 +1017,8 @@
 "Scripts are stored per project" = "스크립트는 프로젝트별로 저장됩니다";
 "Scripts with 'Run on worktree creation' enabled run automatically whenever a new worktree is created." = "'worktree 생성 시 실행'이 켜진 스크립트는 새 worktree를 만들 때마다 자동으로 실행됩니다.";
 "Search" = "검색";
-"Search \"%@\"" = "“%@” 검색";
 "Search Team Brain" = "Team Brain 검색";
+"Search \"%@\"" = "“%@” 검색";
 "Search archive" = "보관함 검색";
 "Search by session title, project, or folder" = "세션 제목, 프로젝트, 폴더 검색";
 "Search email" = "메일 검색";
@@ -1125,7 +1118,6 @@
 "Stopping" = "중지하는 중";
 "Stopping.." = "중지하는 중…";
 "Stored locally in ~/.morph-code/providers.json with 0600 permissions. Leave empty to use your local CLI login or environment variable." = "로컬 ~/.morph-code/providers.json에 0600 권한으로 저장됩니다. 비워 두면 로컬 CLI 로그인 또는 환경 변수를 사용합니다.";
-"Su" = "일";
 "Subagent" = "서브에이전트";
 "Submit Securely" = "안전하게 전달";
 "Submitted" = "전달됨";
@@ -1158,7 +1150,6 @@
 "Terminal" = "터미널";
 "Terminal %@" = "터미널 %@";
 "Terminal 1" = "터미널 1";
-"Th" = "목";
 "The conversation and run history for “%@” will be deleted, and the active run will be stopped. This cannot be undone." = "‘%@’의 대화와 실행 기록이 지워지고, 실행 중인 작업도 멈춥니다. 되돌릴 수 없습니다.";
 "The conversation and run history for “%@” will be deleted. This cannot be undone." = "‘%@’의 대화와 실행 기록이 지워집니다. 되돌릴 수 없습니다.";
 "The task stopped due to an error." = "오류가 발생해 작업이 중단되었습니다.";
@@ -1194,7 +1185,6 @@
 "Triage Slack · Email · Teams" = "슬랙·메일·팀즈 선별";
 "Trigger compaction once token usage reaches this limit" = "토큰 사용량이 이 한도에 도달하면 압축을 실행합니다";
 "Try a different search query or CLI filter." = "다른 검색어나 CLI를 골라 보세요.";
-"Tu" = "화";
 "Turn Completed" = "턴 완료";
 "Turn Failed" = "턴 실패";
 "Turn Off" = "끄기";
@@ -1244,7 +1234,6 @@
 "Warnings %@" = "경고 %@";
 "Watch PR" = "PR 모니터링";
 "Watching" = "알림 켬";
-"We" = "수";
 "Web" = "웹";
 "Web Preview" = "웹 미리보기";
 "Web search" = "웹 검색";
@@ -1279,6 +1268,8 @@
 "[Preview Element] %@" = "[프리뷰 요소] %@";
 "[Preview Screenshot] %@" = "[프리뷰 스크린샷] %@";
 "[Tag] Summary" = "[태그] 요약";
+"\nTerminal disconnected. Click ↻ to restart.\n" = "\n터미널 연결이 끊겼습니다. 다시 시작하려면 ↻를 누르세요.\n";
+"\r\nTerminal disconnected. Click ↻ to restart.\r\n" = "\r\n터미널 연결이 끊겼습니다. 다시 시작하려면 ↻를 누르세요.\r\n";
 "changed %@ files" = "파일 %@개 변경";
 "changed 1 file" = "파일 1개 변경";
 "e.g. Fix OAuth callback race condition" = "예: OAuth 콜백 경합 조건 수정";
@@ -1288,7 +1279,6 @@
 "e.g. openrouter, ollama" = "예: openrouter, ollama";
 "e.g., Check failing tests on main and summarize the root causes" = "예: main에서 실패한 테스트를 확인하고 원인을 정리해 줘";
 "exit %@" = "종료 %@";
-"hour" = "시간";
 "http (URL)" = "http (URL)";
 "morphcode on this Mac doesn't support archiving threads. Please update morphcode." = "Mac의 morphcode가 스레드 보관을 지원하지 않습니다. morphcode를 업데이트해 주세요.";
 "performed %@ other actions" = "기타 작업 %@회";
@@ -1304,6 +1294,7 @@
 "read %@ files" = "파일 %@개 읽음";
 "read 1 file" = "파일 1개 읽음";
 "searched the web" = "웹 검색";
+"sidebar.triageCount" = "%1$@ %2$@개";
 "stdio (Command)" = "stdio (명령)";
 "used browser" = "브라우저 사용";
 "“%@” will no longer run. Threads from previous runs will remain in your project list." = "‘%@’ 예약을 더 실행하지 않습니다. 지난 실행의 스레드는 프로젝트 목록에 남습니다.";

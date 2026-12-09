@@ -801,7 +801,7 @@ public enum SyncError: Error, LocalizedError, Sendable {
             guard let detail, !detail.isEmpty else {
                 return Self.statusMessage(code)
             }
-            return L("%1$@ (%2$@)", Self.statusMessage(code), detail)
+            return "\(Self.statusMessage(code)) (\(detail))"
         }
     }
 }

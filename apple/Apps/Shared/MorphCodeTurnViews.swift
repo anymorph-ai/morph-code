@@ -1423,7 +1423,7 @@ struct CodeQuestionCard: View {
             toggleOption(item: item, value: opt.value)
         } label: {
             HStack(alignment: .top, spacing: 10) {
-                Text(L("%@", optionIndex + 1))
+                Text("\(optionIndex + 1)")
                     .anymorphText(
                         .caption,
                         weight: .emphasis,
@@ -1467,7 +1467,7 @@ struct CodeQuestionCard: View {
 
         #if os(macOS)
         if questionIndex == 0 && optionIndex < 9 && !isOtherFieldFocused {
-            btn.keyboardShortcut(KeyEquivalent(Character(L("%@", optionIndex + 1))), modifiers: [])
+            btn.keyboardShortcut(KeyEquivalent(Character("\(optionIndex + 1)")), modifiers: [])
         } else {
             btn
         }

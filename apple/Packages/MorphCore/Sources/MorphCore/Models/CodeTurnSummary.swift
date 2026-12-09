@@ -976,7 +976,7 @@ public enum CodeTurnSummary {
             let formatted = String(format: "%.1f", k)
             return formatted.hasSuffix(".0") ? "\(formatted.dropLast(2))k" : "\(formatted)k"
         }
-        return L("%@", count)
+        return "\(count)"
     }
 
     /// A short title for streamed reasoning: its latest "**Heading**" line, the way Codex titles what it thinks

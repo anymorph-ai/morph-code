@@ -138,7 +138,7 @@ struct MorphMacApp: App {
             let pending = appState.pendingCodeApprovalCount
             if pending > 0 {
                 Label {
-                    Text(L("%@", pending))
+                    Text("\(pending)")
                 } icon: {
                     Image(nsImage: MorphMenuBarIcon.image)
                 }

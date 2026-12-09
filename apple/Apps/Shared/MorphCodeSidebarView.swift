@@ -665,7 +665,7 @@ public struct MorphCodeSidebarView: View {
                 MorphCodeStatusDot(status, size: 7)
             }
             if count > 1 {
-                Text(L("%@", count))
+                Text("\(count)")
                     .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary, tabular: true)
             }
         }
@@ -681,7 +681,7 @@ public struct MorphCodeSidebarView: View {
         case .running: kind = L("Running")
         case .idle: kind = ""
         }
-        return count > 1 ? L("%1$@ (%2$@)", kind, count) : kind
+        return count > 1 ? L("sidebar.triageCount", kind, count) : kind
     }
 
     private func startThread(in project: CodeProject) {
@@ -860,7 +860,7 @@ public struct MorphCodeSidebarView: View {
                 MorphMenuItem(
                     L("Archive"),
                     icon: .symbol("archivebox"),
-                    trailing: archiveMenuBadgeCount > 0 ? L("%@", archiveMenuBadgeCount) : nil
+                    trailing: archiveMenuBadgeCount > 0 ? "\(archiveMenuBadgeCount)" : nil
                 ) {
                     state.isCodeArchivePresented = true
                 }

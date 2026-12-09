@@ -28,6 +28,7 @@ final class MorphLocalizationTests: XCTestCase {
 
         for (key, enVal) in en {
             XCTAssertFalse(enVal.isEmpty, "Empty EN value for key: \(key)")
+            XCTAssertNotEqual(key, "%@", "Bare placeholder key '%@' is forbidden")
             let koVal = try XCTUnwrap(ko[key], "Missing KO value for key: \(key)")
             XCTAssertFalse(koVal.isEmpty, "Empty KO value for key: \(key)")
             XCTAssertEqual(
@@ -52,6 +53,8 @@ final class MorphLocalizationTests: XCTestCase {
             XCTAssertEqual(CodeScheduleCadence.shortLabel(for: "FREQ=MINUTELY;INTERVAL=30"), "Every 30 min")
             XCTAssertEqual(CodeAccessMode.fullAccess.label, "Full access")
             XCTAssertEqual(CodeLoopCommand.parse("/loop 5m check"), .start(rrule: "FREQ=MINUTELY;INTERVAL=5", intervalLabel: "Every 5 min", prompt: "check"))
+            XCTAssertEqual(CodeLoopCommand.parse("/loop 1시간 check"), .start(rrule: "FREQ=HOURLY", intervalLabel: "Hourly", prompt: "check"))
+            XCTAssertEqual(CodeLoopCommand.parse("/loop 1일 check"), .start(rrule: "FREQ=DAILY", intervalLabel: "Daily", prompt: "check"))
         }
         MorphLocalization.withLanguage(.ko) {
             XCTAssertEqual(CodeScheduleCadence.label(for: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0"), "매일 09:00")

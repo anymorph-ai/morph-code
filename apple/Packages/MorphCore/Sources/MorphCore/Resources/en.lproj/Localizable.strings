@@ -1,9 +1,6 @@
-"\nTerminal disconnected. Click ↻ to restart.\n" = "\nTerminal disconnected. Click ↻ to restart.\n";
-"\r\nTerminal disconnected. Click ↻ to restart.\r\n" = "\r\nTerminal disconnected. Click ↻ to restart.\r\n";
 " and %@ more" = " and %@ more";
 "%1$@ %2$@%% remaining" = "%1$@ %2$@%% remaining";
 "%1$@ %2$@%% remaining, resets %3$@" = "%1$@ %2$@%% remaining, resets %3$@";
-"%1$@ (%2$@)" = "%1$@ (%2$@)";
 "%1$@ / %2$@ tokens" = "%1$@ / %2$@ tokens";
 "%1$@ Active Loops · %2$@" = "%1$@ Active Loops · %2$@";
 "%1$@ ahead · %2$@ behind base" = "%1$@ ahead · %2$@ behind base";
@@ -18,7 +15,6 @@
 "%1$@d %2$@h" = "%1$@d %2$@h";
 "%1$@h %2$@m" = "%1$@h %2$@m";
 "%1$@m %2$@s" = "%1$@m %2$@s";
-"%@" = "%@";
 "%@ CLI installed" = "%@ CLI installed";
 "%@ CLI not found" = "%@ CLI not found";
 "%@ Worker" = "%@ Worker";
@@ -559,7 +555,6 @@
 "Forked conversation into new worktree (%@)." = "Forked conversation into new worktree (%@).";
 "Forked conversation with session context preserved." = "Forked conversation with session context preserved.";
 "Forward" = "Forward";
-"Fr" = "Fr";
 "Frequency" = "Frequency";
 "Fresh context" = "Fresh context";
 "Full Access Mode" = "Full Access Mode";
@@ -690,7 +685,6 @@
 "Microphone access is turned off. Allow Morph in System Settings > Privacy & Security > Microphone." = "Microphone access is turned off. Allow Morph in System Settings > Privacy & Security > Microphone.";
 "Microphone access is turned off. Allow microphone access in Settings > Morph." = "Microphone access is turned off. Allow microphone access in Settings > Morph.";
 "Minute" = "Minute";
-"Mo" = "Mo";
 "Mobile" = "Mobile";
 "Model" = "Model";
 "Model %@" = "Model %@";
@@ -994,7 +988,6 @@
 "Runs %@." = "Runs %@.";
 "Runs only while the local bridge on this Mac is active." = "Runs only while the local bridge on this Mac is active.";
 "SKILL.md Body (Markdown)" = "SKILL.md Body (Markdown)";
-"Sa" = "Sa";
 "Save" = "Save";
 "Save & Sync" = "Save & Sync";
 "Save memory" = "Save memory";
@@ -1024,8 +1017,8 @@
 "Scripts are stored per project" = "Scripts are stored per project";
 "Scripts with 'Run on worktree creation' enabled run automatically whenever a new worktree is created." = "Scripts with 'Run on worktree creation' enabled run automatically whenever a new worktree is created.";
 "Search" = "Search";
-"Search \"%@\"" = "Search \"%@\"";
 "Search Team Brain" = "Search Team Brain";
+"Search \"%@\"" = "Search \"%@\"";
 "Search archive" = "Search archive";
 "Search by session title, project, or folder" = "Search by session title, project, or folder";
 "Search email" = "Search email";
@@ -1125,7 +1118,6 @@
 "Stopping" = "Stopping";
 "Stopping.." = "Stopping..";
 "Stored locally in ~/.morph-code/providers.json with 0600 permissions. Leave empty to use your local CLI login or environment variable." = "Stored locally in ~/.morph-code/providers.json with 0600 permissions. Leave empty to use your local CLI login or environment variable.";
-"Su" = "Su";
 "Subagent" = "Subagent";
 "Submit Securely" = "Submit Securely";
 "Submitted" = "Submitted";
@@ -1158,7 +1150,6 @@
 "Terminal" = "Terminal";
 "Terminal %@" = "Terminal %@";
 "Terminal 1" = "Terminal 1";
-"Th" = "Th";
 "The conversation and run history for “%@” will be deleted, and the active run will be stopped. This cannot be undone." = "The conversation and run history for “%@” will be deleted, and the active run will be stopped. This cannot be undone.";
 "The conversation and run history for “%@” will be deleted. This cannot be undone." = "The conversation and run history for “%@” will be deleted. This cannot be undone.";
 "The task stopped due to an error." = "The task stopped due to an error.";
@@ -1194,7 +1185,6 @@
 "Triage Slack · Email · Teams" = "Triage Slack · Email · Teams";
 "Trigger compaction once token usage reaches this limit" = "Trigger compaction once token usage reaches this limit";
 "Try a different search query or CLI filter." = "Try a different search query or CLI filter.";
-"Tu" = "Tu";
 "Turn Completed" = "Turn Completed";
 "Turn Failed" = "Turn Failed";
 "Turn Off" = "Turn Off";
@@ -1244,7 +1234,6 @@
 "Warnings %@" = "Warnings %@";
 "Watch PR" = "Watch PR";
 "Watching" = "Watching";
-"We" = "We";
 "Web" = "Web";
 "Web Preview" = "Web Preview";
 "Web search" = "Web search";
@@ -1279,6 +1268,8 @@
 "[Preview Element] %@" = "[Preview Element] %@";
 "[Preview Screenshot] %@" = "[Preview Screenshot] %@";
 "[Tag] Summary" = "[Tag] Summary";
+"\nTerminal disconnected. Click ↻ to restart.\n" = "\nTerminal disconnected. Click ↻ to restart.\n";
+"\r\nTerminal disconnected. Click ↻ to restart.\r\n" = "\r\nTerminal disconnected. Click ↻ to restart.\r\n";
 "changed %@ files" = "changed %@ files";
 "changed 1 file" = "changed 1 file";
 "e.g. Fix OAuth callback race condition" = "e.g. Fix OAuth callback race condition";
@@ -1288,7 +1279,6 @@
 "e.g. openrouter, ollama" = "e.g. openrouter, ollama";
 "e.g., Check failing tests on main and summarize the root causes" = "e.g., Check failing tests on main and summarize the root causes";
 "exit %@" = "exit %@";
-"hour" = "hour";
 "http (URL)" = "http (URL)";
 "morphcode on this Mac doesn't support archiving threads. Please update morphcode." = "morphcode on this Mac doesn't support archiving threads. Please update morphcode.";
 "performed %@ other actions" = "performed %@ other actions";
@@ -1304,6 +1294,7 @@
 "read %@ files" = "read %@ files";
 "read 1 file" = "read 1 file";
 "searched the web" = "searched the web";
+"sidebar.triageCount" = "%1$@ (%2$@)";
 "stdio (Command)" = "stdio (Command)";
 "used browser" = "used browser";
 "“%@” will no longer run. Threads from previous runs will remain in your project list." = "“%@” will no longer run. Threads from previous runs will remain in your project list.";
