@@ -57,6 +57,9 @@ type SubagentRequest struct {
 	ReadOnly        bool
 	ModelOverride   string
 	HarnessOverride string // "", "morphcode", or "native"
+	// AccessMode is the delegating turn's access mode when it called the subagent tool, which an approved plan
+	// may have changed since the turn started. Empty means the turn's starting mode.
+	AccessMode model.AccessMode
 }
 
 // ToolEnv provides workspace context and interactive callbacks to tool implementations.

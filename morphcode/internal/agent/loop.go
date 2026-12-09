@@ -85,7 +85,9 @@ type LoopCallbacks struct {
 	OnToolProgress  func(tc ContentBlock, stdout, stderr string)
 	OnToolEnd       func(tc ContentBlock, def ToolDef, out ToolOutput)
 	OnUsage         func(stepUsage Usage, contextTokens int64, totalSteps int)
-	OnBeforeTool    func(ctx context.Context, tc ContentBlock, def ToolDef) BeforeToolDecision
+	// OnBeforeTool decides whether a tool call may run. mode is the turn's access mode at that call, which an
+	// approved plan can change mid-turn, so a gate reads it here rather than from the mode the turn started in.
+	OnBeforeTool    func(ctx context.Context, tc ContentBlock, def ToolDef, mode model.AccessMode) BeforeToolDecision
 	OnAfterTool     func(ctx context.Context, tc ContentBlock, def ToolDef, out ToolOutput)
 	OnCompacted     func(summary string)
 }
@@ -613,7 +615,7 @@ func executeToolBatch(
 
 		// Approval gate + PreToolUse hooks.
 		if cb.OnBeforeTool != nil {
-			dec := cb.OnBeforeTool(ctx, tc, def)
+			dec := cb.OnBeforeTool(ctx, tc, def, accessMode)
 			if !dec.Allowed {
 				reason := strings.TrimSpace(dec.Reason)
 				if reason == "" {

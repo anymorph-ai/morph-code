@@ -414,37 +414,7 @@ func (a *NativeAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 				})
 			}
 		},
-		OnBeforeTool: func(tCtx context.Context, tc agent.ContentBlock, def agent.ToolDef) agent.BeforeToolDecision {
-			var inputMap map[string]any
-			_ = json.Unmarshal(tc.Arguments, &inputMap)
-
-			// 1. PreToolUse harness hooks.
-			hookOut := req.runHook(tCtx, HookInvocation{
-				Event:     "PreToolUse",
-				ToolName:  tc.Name,
-				ToolInput: inputMap,
-			})
-			if hookOut.Blocked {
-				reason := hookOut.Reason
-				if reason == "" {
-					reason = "Blocked by PreToolUse hook."
-				}
-				return agent.BeforeToolDecision{Allowed: false, Reason: reason}
-			}
-
-			// 2. Dots 4-stage approval for mutating coding tools in default_permissions mode.
-			if def.Mutating && req.AccessMode == model.AccessDefaultPermissions && req.hasApprovalHandler() {
-				tar := buildNativeApprovalRequest(req, tc, def, inputMap)
-				outcome, aErr := req.requestApproval(tCtx, tar)
-				if aErr != nil {
-					return agent.BeforeToolDecision{Allowed: false, Reason: fmt.Sprintf("Approval error: %v", aErr)}
-				}
-				if !outcome.Allowed() {
-					return agent.BeforeToolDecision{Allowed: false, Reason: denialMessage(outcome.Reason)}
-				}
-			}
-			return agent.BeforeToolDecision{Allowed: true}
-		},
+		OnBeforeTool: nativeBeforeTool(req, ""),
 		OnToolStart: func(tc agent.ContentBlock, def agent.ToolDef) {
 			if emit == nil {
 				return
@@ -541,17 +511,7 @@ func (a *NativeAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 				Timestamp: time.Now().UTC().Format(time.RFC3339),
 			})
 		},
-		OnAfterTool: func(tCtx context.Context, tc agent.ContentBlock, _ agent.ToolDef, out agent.ToolOutput) {
-			var inputMap map[string]any
-			_ = json.Unmarshal(tc.Arguments, &inputMap)
-			req.runHook(tCtx, HookInvocation{
-				Event:      "PostToolUse",
-				ToolName:   tc.Name,
-				ToolInput:  inputMap,
-				ToolOutput: out.Text(),
-				IsError:    out.IsError,
-			})
-		},
+		OnAfterTool: nativeAfterTool(req),
 		OnUsage: func(stepUsage agent.Usage, contextTokens int64, totalSteps int) {
 			u := &model.TokenUsage{
 				InputTokens:      stepUsage.InputTokens,
@@ -683,6 +643,9 @@ func (o *Orchestrator) RunWorker(ctx context.Context, parentReq TurnRequest, sub
 		workerReq.Provider = ""
 		workerReq.WireModel = ""
 		workerReq.Prompt = fmt.Sprintf("[Worker Role: %s]\n%s", subReq.Role, subReq.Task)
+		if subReq.AccessMode != "" {
+			workerReq.AccessMode = subReq.AccessMode
+		}
 		if subReq.ReadOnly {
 			workerReq.AccessMode = model.AccessPlan
 		}
@@ -713,7 +676,12 @@ func (a *NativeAdapter) runSubagentTurn(ctx context.Context, parentReq TurnReque
 		modelOverride = strings.TrimSpace(parentReq.WorkerDefaultModel)
 	}
 
-	subAccess := parentReq.AccessMode
+	// A subagent starts from the mode its parent was in when it delegated, which an approved plan may have changed
+	// since the turn began, and a read-only one never leaves Plan mode.
+	subAccess := subReq.AccessMode
+	if subAccess == "" {
+		subAccess = parentReq.AccessMode
+	}
 	if readOnly {
 		subAccess = model.AccessPlan
 	}
@@ -848,7 +816,12 @@ func (a *NativeAdapter) runSubagentTurn(ctx context.Context, parentReq TurnReque
 	}, subSess, agent.Message{
 		Role:    agent.RoleUser,
 		Content: []agent.ContentBlock{{Type: agent.BlockText, Text: task}},
-	}, nil, agent.LoopCallbacks{})
+	}, nil, agent.LoopCallbacks{
+		// The worker's tool calls pass the same hooks and approvals as its parent's, shown on the parent's
+		// thread under the worker's role so the member can tell who is asking.
+		OnBeforeTool: nativeBeforeTool(parentReq, role),
+		OnAfterTool:  nativeAfterTool(parentReq),
+	})
 	if err != nil {
 		return "", err
 	}
@@ -870,6 +843,60 @@ func parseSubagentModelOverride(raw string) (model.Provider, string) {
 		return model.ProviderDeepSeek, s[len("deepseek/"):]
 	default:
 		return "", ""
+	}
+}
+
+// nativeBeforeTool is the check every Morph Harness tool call passes before it runs, for a turn and for each
+// subagent the turn delegates to: the member's PreToolUse hooks, then, for a mutating tool while the turn is in
+// Default Permissions mode, the member's approval. mode is the access mode at the call, so a plan approved into
+// Default Permissions mid-turn asks from then on. subagentRole names the subagent asking, "" for the turn itself.
+func nativeBeforeTool(req TurnRequest, subagentRole string) func(context.Context, agent.ContentBlock, agent.ToolDef, model.AccessMode) agent.BeforeToolDecision {
+	return func(ctx context.Context, tc agent.ContentBlock, def agent.ToolDef, mode model.AccessMode) agent.BeforeToolDecision {
+		var inputMap map[string]any
+		_ = json.Unmarshal(tc.Arguments, &inputMap)
+
+		hookOut := req.runHook(ctx, HookInvocation{
+			Event:     "PreToolUse",
+			ToolName:  tc.Name,
+			ToolInput: inputMap,
+		})
+		if hookOut.Blocked {
+			reason := hookOut.Reason
+			if reason == "" {
+				reason = "Blocked by PreToolUse hook."
+			}
+			return agent.BeforeToolDecision{Allowed: false, Reason: reason}
+		}
+
+		if def.Mutating && mode == model.AccessDefaultPermissions && req.hasApprovalHandler() {
+			tar := buildNativeApprovalRequest(req, tc, def, inputMap)
+			if subagentRole != "" {
+				tar.Title = fmt.Sprintf("[Subagent: %s] %s", subagentRole, tar.Title)
+			}
+			outcome, err := req.requestApproval(ctx, tar)
+			if err != nil {
+				return agent.BeforeToolDecision{Allowed: false, Reason: fmt.Sprintf("Approval error: %v", err)}
+			}
+			if !outcome.Allowed() {
+				return agent.BeforeToolDecision{Allowed: false, Reason: denialMessage(outcome.Reason)}
+			}
+		}
+		return agent.BeforeToolDecision{Allowed: true}
+	}
+}
+
+// nativeAfterTool runs the member's PostToolUse hooks after a Morph Harness tool call, for a turn or a subagent.
+func nativeAfterTool(req TurnRequest) func(context.Context, agent.ContentBlock, agent.ToolDef, agent.ToolOutput) {
+	return func(ctx context.Context, tc agent.ContentBlock, _ agent.ToolDef, out agent.ToolOutput) {
+		var inputMap map[string]any
+		_ = json.Unmarshal(tc.Arguments, &inputMap)
+		req.runHook(ctx, HookInvocation{
+			Event:      "PostToolUse",
+			ToolName:   tc.Name,
+			ToolInput:  inputMap,
+			ToolOutput: out.Text(),
+			IsError:    out.IsError,
+		})
 	}
 }
 
