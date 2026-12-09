@@ -108,6 +108,15 @@ func BuiltinCustomProviderPresetsForLang(lang i18n.Lang) []ProviderPreset {
 			},
 		},
 		{
+			ID: "minimax", Name: "MiniMax", Protocol: ProtocolOpenAIChat,
+			BaseURL: "https://api.minimax.io/v1", RequiresKey: true,
+			DefaultModels: []CustomModelSpec{
+				{ID: "MiniMax-M3.1-Flash", Name: "MiniMax-M3.1-Flash", ContextWindow: 1_000_000},
+				{ID: "MiniMax-M3", Name: "MiniMax-M3", ContextWindow: 1_000_000},
+				{ID: "MiniMax-M4", Name: "MiniMax-M4", ContextWindow: 1_000_000},
+			},
+		},
+		{
 			ID: "ollama", Name: i18n.Pick(lang, "Ollama (로컬)", "Ollama (Local)"), Protocol: ProtocolOpenAIChat,
 			BaseURL: "http://127.0.0.1:11434/v1", RequiresKey: false,
 			DefaultModels: []CustomModelSpec{
