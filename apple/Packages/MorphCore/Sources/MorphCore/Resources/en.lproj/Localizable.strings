@@ -137,9 +137,15 @@
 "Arguments (space-separated, e.g. -y @modelcontextprotocol/server-github)" = "Arguments (space-separated, e.g. -y @modelcontextprotocol/server-github)";
 "Artifacts" = "Artifacts";
 "Ask" = "Ask";
+"Ask a follow-up on the side" = "Ask a follow-up on the side";
+"Ask about this thread" = "Ask about this thread";
+"Ask about this thread on the side…" = "Ask about this thread on the side…";
+"Ask in Side Chat" = "Ask in Side Chat";
 "Ask Morph Code to analyze and plan…" = "Ask Morph Code to analyze and plan…";
 "Ask Morph Code to build, fix, or explain…" = "Ask Morph Code to build, fix, or explain…";
 "Ask for approval before running risky actions" = "Ask for approval before running risky actions";
+"Ask on the side without interrupting the thread · /btw <question>" = "Ask on the side without interrupting the thread · /btw <question>";
+"Ask on the side without interrupting the thread · /side <question>" = "Ask on the side without interrupting the thread · /side <question>";
 "Ask question" = "Ask question";
 "At minute %@" = "At minute %@";
 "Attach" = "Attach";
@@ -283,7 +289,9 @@
 "Context %1$@%% · %2$@/%3$@ · View details" = "Context %1$@%% · %2$@/%3$@ · View details";
 "Context compacted" = "Context compacted";
 "Context: %1$@ / %2$@ tokens" = "Context: %1$@ / %2$@ tokens";
+"Continue as Thread" = "Continue as Thread";
 "Continue in Terminal CLI" = "Continue in Terminal CLI";
+"Continued the side chat as a thread." = "Continued the side chat as a thread.";
 "Continues in the '%@' thread on each run." = "Continues in the '%@' thread on each run.";
 "Conversation" = "Conversation";
 "Copied" = "Copied";
@@ -303,11 +311,13 @@
 "Couldn't attach image: %@. Make sure it's a valid image file such as PNG, JPEG, or HEIC." = "Couldn't attach image: %@. Make sure it's a valid image file such as PNG, JPEG, or HEIC.";
 "Couldn't commit. %@" = "Couldn't commit. %@";
 "Couldn't compact context. %@" = "Couldn't compact context. %@";
+"Couldn't continue the side chat as a thread. %@" = "Couldn't continue the side chat as a thread. %@";
 "Couldn't create PR. %@" = "Couldn't create PR. %@";
 "Couldn't create worktree. %@" = "Couldn't create worktree. %@";
 "Couldn't delete queued message." = "Couldn't delete queued message.";
 "Couldn't delete schedule. %@" = "Couldn't delete schedule. %@";
 "Couldn't delete skill. %@" = "Couldn't delete skill. %@";
+"Couldn't delete the side chat. %@" = "Couldn't delete the side chat. %@";
 "Couldn't edit queued message." = "Couldn't edit queued message.";
 "Couldn't edit request. %@" = "Couldn't edit request. %@";
 "Couldn't export Markdown. %@" = "Couldn't export Markdown. %@";
@@ -344,6 +354,7 @@
 "Couldn't send task. %@" = "Couldn't send task. %@";
 "Couldn't send terminal input. %@" = "Couldn't send terminal input. %@";
 "Couldn't stage changes. %@" = "Couldn't stage changes. %@";
+"Couldn't start a side chat. %@" = "Couldn't start a side chat. %@";
 "Couldn't start delegated task. %@" = "Couldn't start delegated task. %@";
 "Couldn't start recurring loop. %@" = "Couldn't start recurring loop. %@";
 "Couldn't stop loop. %@" = "Couldn't stop loop. %@";
@@ -395,6 +406,8 @@
 "Delete Project" = "Delete Project";
 "Delete Project?" = "Delete Project?";
 "Delete Scheduled Task?" = "Delete Scheduled Task?";
+"Delete Side Chat" = "Delete Side Chat";
+"Delete Side Chat?" = "Delete Side Chat?";
 "Delete Thread?" = "Delete Thread?";
 "Delete Worktree" = "Delete Worktree";
 "Delete memory" = "Delete memory";
@@ -711,6 +724,7 @@
 "Network Sandbox" = "Network Sandbox";
 "New Conversation" = "New Conversation";
 "New Morph Code Window" = "New Morph Code Window";
+"New Side Chat" = "New Side Chat";
 "New Skill" = "New Skill";
 "New Terminal tab" = "New Terminal tab";
 "New Thread" = "New Thread";
@@ -777,6 +791,8 @@
 "Only notifies when you are viewing another thread or Morph Code is in the background. Clicking a notification jumps directly to that thread." = "Only notifies when you are viewing another thread or Morph Code is in the background. Clicking a notification jumps directly to that thread.";
 "Open" = "Open";
 "Open %@" = "Open %@";
+"Open a thread to ask about it on the side." = "Open a thread to ask about it on the side.";
+"Open a thread to start a side chat." = "Open a thread to start a side chat.";
 "Open Archive" = "Open Archive";
 "Open Changes (Git Diff)" = "Open Changes (Git Diff)";
 "Open Harness & MCP Settings" = "Open Harness & MCP Settings";
@@ -785,6 +801,7 @@
 "Open Interactive Terminal" = "Open Interactive Terminal";
 "Open Live View" = "Open Live View";
 "Open Preview" = "Open Preview";
+"Open Side Chat" = "Open Side Chat";
 "Open Terminal Panel" = "Open Terminal Panel";
 "Open Web Preview" = "Open Web Preview";
 "Open With · Share" = "Open With · Share";
@@ -881,6 +898,7 @@
 "Read output" = "Read output";
 "Read resource" = "Read resource";
 "Read the %1$@ skill (`%2$@`) and follow its instructions for the following task: " = "Read the %1$@ skill (`%2$@`) and follow its instructions for the following task: ";
+"Read-only" = "Read-only";
 "Read-only analysis and implementation planning" = "Read-only analysis and implementation planning";
 "Read-only analysis and planning; implement after approval" = "Read-only analysis and planning; implement after approval";
 "Read__v2" = "Read";
@@ -987,6 +1005,10 @@
 "Running subagent" = "Running subagent";
 "Runs %@." = "Runs %@.";
 "Runs only while the local bridge on this Mac is active." = "Runs only while the local bridge on this Mac is active.";
+"Side Chat" = "Side Chat";
+"Side chats know the thread’s conversation and what it is doing now, but nothing here reaches it. They only read and never change files." = "Side chats know the thread’s conversation and what it is doing now, but nothing here reaches it. They only read and never change files.";
+"Side Chats of This Thread" = "Side Chats of This Thread";
+"Side chats only read; they never change files." = "Side chats only read; they never change files.";
 "SKILL.md Body (Markdown)" = "SKILL.md Body (Markdown)";
 "Save" = "Save";
 "Save & Sync" = "Save & Sync";
@@ -1152,6 +1174,7 @@
 "Terminal 1" = "Terminal 1";
 "The conversation and run history for “%@” will be deleted, and the active run will be stopped. This cannot be undone." = "The conversation and run history for “%@” will be deleted, and the active run will be stopped. This cannot be undone.";
 "The conversation and run history for “%@” will be deleted. This cannot be undone." = "The conversation and run history for “%@” will be deleted. This cannot be undone.";
+"The side chat “%@” will be deleted. The thread is not affected." = "The side chat “%@” will be deleted. The thread is not affected.";
 "The task stopped due to an error." = "The task stopped due to an error.";
 "Theme" = "Theme";
 "Thinking.." = "Thinking..";
@@ -1298,3 +1321,4 @@
 "stdio (Command)" = "stdio (Command)";
 "used browser" = "used browser";
 "“%@” will no longer run. Threads from previous runs will remain in your project list." = "“%@” will no longer run. Threads from previous runs will remain in your project list.";
+"⌘⌥S · Ask about the thread without interrupting it" = "⌘⌥S · Ask about the thread without interrupting it";

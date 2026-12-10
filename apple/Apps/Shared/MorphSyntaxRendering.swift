@@ -124,4 +124,26 @@ public struct MorphOpenFileLocationAction: Sendable, Equatable {
 
 extension EnvironmentValues {
     @Entry public var morphOpenFileLocation: MorphOpenFileLocationAction? = nil
+    @Entry public var morphAskInSideChat: MorphAskInSideChatAction? = nil
+}
+
+/// Environment hook for Ask in Side Chat on text selected in an answer: opens the thread's side chat with the text
+/// quoted in its composer. Equatable by `identity`, the thread, for the same reason as `MorphOpenFileLocationAction`.
+public struct MorphAskInSideChatAction: Sendable, Equatable {
+    public let identity: String
+    public let handler: @MainActor @Sendable (_ text: String) -> Void
+
+    public init(identity: String, _ handler: @escaping @MainActor @Sendable (_ text: String) -> Void) {
+        self.identity = identity
+        self.handler = handler
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity == rhs.identity
+    }
+
+    @MainActor
+    public func callAsFunction(_ text: String) {
+        handler(text)
+    }
 }

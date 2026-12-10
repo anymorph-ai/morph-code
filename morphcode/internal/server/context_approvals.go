@@ -84,6 +84,7 @@ func daemonCapabilities() []string {
 		"orchestrator_model",
 		"loop",
 		"cost_breakdown",
+		"side_chat",
 	}
 	return caps
 }
@@ -286,6 +287,10 @@ type planChoice struct {
 // prefix rule allows it at once, and anything else shows an approval card with the command, diff or plan and
 // waits for the decision and the member's feedback.
 func (s *Server) requestToolApproval(ctx context.Context, req harness.ToolApprovalRequest) (harness.ApprovalOutcome, error) {
+	if req.ActionKind == planApprovalKind && s.isSideChat(req.ThreadID) {
+		// A side chat answers in chat; a plan it submits would hand the member's approval to a read-only chat.
+		return harness.ApprovalOutcome{Decision: model.ApprovalDenied, Reason: i18n.T(ctx, sideChatPlanDeniedKO, sideChatPlanDeniedEN)}, nil
+	}
 	preview := harness.NormalizeCommandPreview(req.CommandPreview)
 	alwaysAsk := false
 	// A plan approval is the member's review of the agent's plan, never a tool call a rule decides.
@@ -761,6 +766,7 @@ func (s *Server) sessionTurnRequest(th model.Thread, memberID string) harness.Tu
 		DataRoot:           s.opts.DataRoot,
 		MCPConfigPath:      filepath.Join(s.memberStateRoot(memberID), "mcp.json"),
 		ProviderSessions:   maps.Clone(th.ProviderSessions),
+		SideChat:           th.IsSide(),
 		NetworkSandbox:     settings.NetworkSandbox,
 		AutoCompactEnabled: settings.AutoCompactEnabled,
 		AutoCompactTokens:  settings.AutoCompactTokens,

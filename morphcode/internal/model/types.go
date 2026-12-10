@@ -326,26 +326,40 @@ type ThreadPRGuide struct {
 	UpdatedAt    string   `json:"updatedAt"`
 }
 
+// ThreadKind tells a side chat from a regular thread, which has no kind.
+type ThreadKind string
+
+const (
+	// ThreadKindSide is a side chat: a read-only conversation that starts from its parent thread's context without
+	// adding to it, so a member can ask about the work while the parent keeps running. It stays out of thread
+	// lists and goes with its parent until the member continues it as a thread of its own.
+	ThreadKindSide ThreadKind = "side"
+)
+
 type Thread struct {
-	ID                 string          `json:"id"`
-	ProjectID          string          `json:"projectId"`
-	MemberID           string          `json:"memberId"`
-	ParentThreadID     string          `json:"parentThreadId,omitempty"`
-	Title              string          `json:"title"`
-	Model              string          `json:"model"`
-	Provider           Provider        `json:"provider"`
-	LastActiveProvider Provider        `json:"lastActiveProvider,omitempty"`
-	ExecutionTarget    ExecutionTarget `json:"executionTarget"`
-	AccessMode         AccessMode      `json:"accessMode,omitempty"`
-	ReasoningEffort    ReasoningEffort `json:"reasoningEffort,omitempty"`
-	ServiceTier        string          `json:"serviceTier,omitempty"`
-	Branch             string          `json:"branch,omitempty"`
-	BaseBranch         string          `json:"baseBranch,omitempty"`
-	WorktreePath       string          `json:"worktreePath,omitempty"` // works here instead of the project folder: a worktree on Branch, or a conversation's folder
-	Status             ThreadStatus    `json:"status"`
-	Pinned             bool            `json:"pinned,omitempty"`
-	RoutedAccountID    string          `json:"routedAccountId,omitempty"`
-	RoutedAccountLabel string          `json:"routedAccountLabel,omitempty"`
+	ID             string     `json:"id"`
+	ProjectID      string     `json:"projectId"`
+	MemberID       string     `json:"memberId"`
+	ParentThreadID string     `json:"parentThreadId,omitempty"`
+	Kind           ThreadKind `json:"kind,omitempty"`
+	// SideParentMessageID is, for a side chat, the parent's last message the side chat knows: the parent's
+	// conversation up to it is the side chat's history, and later messages reach it with its next request.
+	SideParentMessageID string          `json:"sideParentMessageId,omitempty"`
+	Title               string          `json:"title"`
+	Model               string          `json:"model"`
+	Provider            Provider        `json:"provider"`
+	LastActiveProvider  Provider        `json:"lastActiveProvider,omitempty"`
+	ExecutionTarget     ExecutionTarget `json:"executionTarget"`
+	AccessMode          AccessMode      `json:"accessMode,omitempty"`
+	ReasoningEffort     ReasoningEffort `json:"reasoningEffort,omitempty"`
+	ServiceTier         string          `json:"serviceTier,omitempty"`
+	Branch              string          `json:"branch,omitempty"`
+	BaseBranch          string          `json:"baseBranch,omitempty"`
+	WorktreePath        string          `json:"worktreePath,omitempty"` // works here instead of the project folder: a worktree on Branch, or a conversation's folder
+	Status              ThreadStatus    `json:"status"`
+	Pinned              bool            `json:"pinned,omitempty"`
+	RoutedAccountID     string          `json:"routedAccountId,omitempty"`
+	RoutedAccountLabel  string          `json:"routedAccountLabel,omitempty"`
 	// ProviderSessions stores resumable provider session/thread IDs keyed by provider (e.g. "claude", "codex", "deepseek").
 	ProviderSessions         map[string]string `json:"providerSessions,omitempty"`
 	ProviderSessionAccountID string            `json:"providerSessionAccountId,omitempty"`
@@ -374,6 +388,9 @@ type Thread struct {
 	CreatedAt    string              `json:"createdAt"`
 	UpdatedAt    string              `json:"updatedAt"`
 }
+
+// IsSide reports whether the thread is a side chat.
+func (t Thread) IsSide() bool { return t.Kind == ThreadKindSide }
 
 // PausedTurnState keeps the accumulated work of a turn paused by a graceful daemon restart so the resumed turn
 // merges its timeline and file changes into one continuous reply.

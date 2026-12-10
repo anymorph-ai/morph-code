@@ -1047,19 +1047,58 @@ final class MorphMarkdownNSTextView: NSTextView {
 
     private func composerTextView() -> NSTextView? {
         guard let root = window?.contentView else { return nil }
-        return Self.firstComposer(in: root)
+        var composers: [MorphComposerNSTextView] = []
+        Self.collectComposers(in: root, into: &composers)
+        guard composers.count > 1 else { return composers.first }
+        // A window can hold two conversations, the thread's and its side chat's: typing goes to the composer under
+        // this answer, the one whose column it shares.
+        let midX = convert(bounds, to: nil).midX
+        return composers.first { composer in
+            let frame = composer.convert(composer.bounds, to: nil)
+            return frame.minX <= midX && midX <= frame.maxX
+        } ?? composers.first
     }
 
-    private static func firstComposer(in view: NSView) -> NSTextView? {
+    private static func collectComposers(in view: NSView, into composers: inout [MorphComposerNSTextView]) {
         if let composer = view as? MorphComposerNSTextView, !composer.isHiddenOrHasHiddenAncestor, composer.isEditable {
-            return composer
+            composers.append(composer)
+            return
         }
         for subview in view.subviews {
-            if let found = firstComposer(in: subview) {
-                return found
-            }
+            collectComposers(in: subview, into: &composers)
         }
-        return nil
+    }
+
+    // MARK: Ask in Side Chat
+
+    /// Asks about the selection in the thread's side chat, when the conversation offers it.
+    var askInSideChat: MorphAskInSideChatAction?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        guard askInSideChat != nil, !selectedPlainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return menu
+        }
+        let item = NSMenuItem(title: L("Ask in Side Chat"), action: #selector(askSelectionInSideChat(_:)), keyEquivalent: "")
+        item.target = self
+        item.image = NSImage(systemSymbolName: "bubble.left.and.bubble.right", accessibilityDescription: nil)
+        menu.insertItem(item, at: 0)
+        menu.insertItem(.separator(), at: 1)
+        return menu
+    }
+
+    @objc private func askSelectionInSideChat(_ sender: Any?) {
+        let text = selectedPlainText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        askInSideChat?(text)
+    }
+
+    /// The text selected in an answer of the key window, for ⌘⌥S to take along into a side chat.
+    @MainActor
+    static func keyWindowSelection() -> String? {
+        guard let textView = NSApp.keyWindow?.firstResponder as? MorphMarkdownNSTextView else { return nil }
+        let text = textView.selectedPlainText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
     }
 }
 
@@ -1069,6 +1108,7 @@ final class MorphMarkdownNSTextView: NSTextView {
 struct MorphSelectableMarkdownTextView: NSViewRepresentable {
     let content: MorphSelectableMarkdownContent
     let openFileLocation: MorphOpenFileLocationAction?
+    var askInSideChat: MorphAskInSideChatAction? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -1108,11 +1148,13 @@ struct MorphSelectableMarkdownTextView: NSViewRepresentable {
         textView.setContent(content)
         textView.updateDragTypeRegistration()
         context.coordinator.openFileLocation = openFileLocation
+        textView.askInSideChat = askInSideChat
         return textView
     }
 
     func updateNSView(_ textView: MorphMarkdownNSTextView, context: Context) {
         context.coordinator.openFileLocation = openFileLocation
+        textView.askInSideChat = askInSideChat
         textView.setContent(content)
     }
 

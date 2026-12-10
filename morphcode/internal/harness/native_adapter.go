@@ -981,7 +981,11 @@ func (a *NativeAdapter) ForkThread(_ context.Context, req TurnRequest, sourceSes
 			return newID, nil
 		}
 	}
-	// Fallback to in-memory copy if session hasn't flushed to disk yet.
+	// Fallback to in-memory copy if session hasn't flushed to disk yet. A side chat forks a session its thread may be
+	// running right now, which the copy would race, so it replays the conversation instead.
+	if req.SideChat {
+		return "", ErrForkUnsupported
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, entry := range a.sessions {

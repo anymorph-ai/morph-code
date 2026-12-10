@@ -15,6 +15,7 @@ public struct CommandPaletteView: View {
 
     enum CodeQuickAction: String, CaseIterable {
         case newThread
+        case sideChat
         case openChanges
         case openTerminal
         case openPreview
@@ -29,6 +30,7 @@ public struct CommandPaletteView: View {
         var title: String {
             switch self {
             case .newThread: return L("New Thread")
+            case .sideChat: return L("Open Side Chat")
             case .openChanges: return L("Open Changes (Git Diff)")
             case .openTerminal: return L("Open Interactive Terminal")
             case .openPreview: return L("Open Web Preview")
@@ -45,6 +47,7 @@ public struct CommandPaletteView: View {
         var detail: String {
             switch self {
             case .newThread: return "⌘N · Start a new coding thread"
+            case .sideChat: return L("⌘⌥S · Ask about the thread without interrupting it")
             case .openChanges: return "⌘⇧G · Diff, staging, and commit"
             case .openTerminal: return "⌘⇧T · Integrated PTY shell"
             case .openPreview: return "⌘⇧P · Live local dev server preview"
@@ -61,6 +64,7 @@ public struct CommandPaletteView: View {
         var icon: String {
             switch self {
             case .newThread: return "plus.bubble"
+            case .sideChat: return "bubble.left.and.bubble.right"
             case .openChanges: return "doc.badge.gearshape"
             case .openTerminal: return "terminal"
             case .openPreview: return "safari"
@@ -138,7 +142,8 @@ public struct CommandPaletteView: View {
             result.append(.codeProject(proj))
         }
 
-        let knownThreadIds = Set(state.codeThreads.map(\.id))
+        // Side chats live in their parent's side panel, so their messages are no search results of their own.
+        let knownThreadIds = Set(state.codeThreads.lazy.filter { !$0.isSideChat }.map(\.id))
         var seenMessageThreads = Set<String>()
         var messageItems: [PaletteItem] = []
         for hit in state.codeSearchHits where hit.kind == "message" {
@@ -320,6 +325,8 @@ public struct CommandPaletteView: View {
             switch action {
             case .newThread:
                 state.startNewCodeThreadHere()
+            case .sideChat:
+                Task { await state.showCodeSideChat() }
             case .openChanges:
                 state.codeInspectorSection = .changes
                 state.isCodeInspectorPresented = true
@@ -365,7 +372,7 @@ public struct CommandPaletteView: View {
                 Task { await state.selectCodeThread(th) }
             }
         case .codeProject(let proj):
-            if let th = state.codeThreads.first(where: { $0.projectId == proj.id && $0.isActiveForTriage() }) {
+            if let th = state.codeThreads.first(where: { $0.projectId == proj.id && !$0.isSideChat && $0.isActiveForTriage() }) {
                 Task { await state.selectCodeThread(th) }
             } else {
                 state.startNewCodeThread(projectId: proj.id)

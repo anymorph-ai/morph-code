@@ -2290,6 +2290,8 @@ public struct MorphMarkdownText: View, Equatable {
     private let hasOnTapImage: Bool
     /// Opens `path:line` references in Morph's reader when the conversation provides it.
     @Environment(\.morphOpenFileLocation) private var openFileLocation
+    /// Offers Ask in Side Chat on selected text when the conversation provides it.
+    @Environment(\.morphAskInSideChat) private var askInSideChat
     #if os(macOS)
     /// Sizes the selectable text on the same pixel grid SwiftUI sizes `Text` on.
     @Environment(\.displayScale) private var displayScale
@@ -3110,7 +3112,8 @@ public struct MorphMarkdownText: View, Equatable {
                             displayScale: displayScale,
                             cache: cacheParse
                         ),
-                        openFileLocation: openFileLocation
+                        openFileLocation: openFileLocation,
+                        askInSideChat: askInSideChat
                     )
                 case .block(let block):
                     blockView(block)

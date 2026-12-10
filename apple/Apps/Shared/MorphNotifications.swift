@@ -100,7 +100,11 @@ final class MorphNotificationManager: NSObject, UNUserNotificationCenterDelegate
             NSApp.activate(ignoringOtherApps: true)
             if let threadId, !threadId.isEmpty, let state = self.state,
                let thread = state.codeThreads.first(where: { $0.id == threadId }) {
-                Task { await state.selectCodeThread(thread) }
+                if thread.isSideChat {
+                    Task { await state.revealCodeSideChat(thread) }
+                } else {
+                    Task { await state.selectCodeThread(thread) }
+                }
             }
         }
     }

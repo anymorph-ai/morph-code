@@ -899,6 +899,43 @@ func (s *Store) TruncateMessages(threadID, messageID string) ([]model.Message, e
 	return nil, ErrNotFound
 }
 
+// PromoteSideChat turns side chat id into a thread of its own in one step: mut changes the thread, and history, the
+// parent's conversation the side chat started from, goes in front of its messages under new ids. It returns the
+// thread and all its messages.
+func (s *Store) PromoteSideChat(id string, history []model.Message, mut func(*model.Thread)) (model.Thread, []model.Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.state.Threads[id]
+	if !ok {
+		return model.Thread{}, nil, fmt.Errorf("%w: thread %s", ErrNotFound, id)
+	}
+	updated := *t
+	mut(&updated)
+	updated.UpdatedAt = nowISO()
+	existing := s.loadThreadMessagesLocked(id)
+	all := make([]model.Message, 0, len(history)+len(existing))
+	for _, m := range history {
+		m.ID = nextID("cmsg")
+		m.ThreadID = id
+		all = append(all, m)
+	}
+	all = append(all, existing...)
+	err := s.runTx(func(tx *sql.Tx) error {
+		if err := upsertThreadTx(tx, updated); err != nil {
+			return err
+		}
+		return replaceMessagesTx(tx, id, all)
+	})
+	if err != nil {
+		return model.Thread{}, nil, err
+	}
+	*t = updated
+	s.messages[id] = all
+	s.touchMessageCacheLocked(id)
+	s.signalMemberChangedLocked(updated.MemberID)
+	return updated, append([]model.Message(nil), all...), nil
+}
+
 func (s *Store) CreateApproval(a model.Approval) (model.Approval, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

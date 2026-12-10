@@ -358,6 +358,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/code/threads/{id}/rewind", s.auth(s.handleRewindThread))
 	s.mux.HandleFunc("POST /v1/code/threads/{id}/revert", s.auth(s.handleRevertTurn))
 	s.mux.HandleFunc("POST /v1/code/threads/{id}/fork", s.auth(s.handleForkThreadNative))
+	s.mux.HandleFunc("POST /v1/code/threads/{id}/side", s.auth(s.handleCreateSideChat))
+	s.mux.HandleFunc("POST /v1/code/threads/{id}/promote", s.auth(s.handlePromoteSideChat))
 	s.mux.HandleFunc("POST /v1/code/threads/{id}/compact", s.auth(s.handleCompactThread))
 	s.mux.HandleFunc("POST /v1/code/threads/{id}/visuals", s.auth(s.handleEmitVisual))
 	s.mux.HandleFunc("POST /v1/code/threads/{id}/secret-requests", s.auth(s.handleCreateSecretRequest))

@@ -83,8 +83,13 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request) {
 	projectID := r.URL.Query().Get("projectId")
+	threads := s.store.ListThreads(memberFromReq(r), projectID)
+	// Side chats belong to their parent's view; a client that shows them asks for them.
+	if r.URL.Query().Get("includeSide") != "true" {
+		threads = slices.DeleteFunc(threads, model.Thread.IsSide)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"threads": s.store.ListThreads(memberFromReq(r), projectID),
+		"threads": threads,
 	})
 }
 
@@ -482,9 +487,18 @@ func (s *Server) startTurn(lt *liveTurn, th model.Thread, memberID string, in mo
 			effort = model.EffortMedium
 		}
 	}
+	if th.IsSide() {
+		// A side chat stays read-only, whatever mode a request asks for.
+		accessMode = model.AccessPlan
+	}
 
 	earlier := s.store.ListMessages(th.ID)
 	notes, notesFrom := pendingNotes(lt.ctx, earlier)
+	history := historySummary(lt.ctx, compactedHistory(earlier, notesFrom))
+	sideContext := ""
+	if th.IsSide() {
+		th, sideContext, history = s.sideChatContext(lt.ctx, th, modelID, earlier, notesFrom)
+	}
 	prompt := in.Prompt
 	if in.Resume {
 		prompt = resumePrompt(lt.ctx, in.Prompt)
@@ -494,7 +508,7 @@ func (s *Server) startTurn(lt *liveTurn, th model.Thread, memberID string, in mo
 	}
 	if in.Resume {
 		// The stored request and its files are already in the thread; the turn picks up where the restart left it.
-		return s.prepareTurn(lt, th, proj, memberID, in, prompt, nil, modelID, target, accessMode, effort, historySummary(lt.ctx, compactedHistory(earlier, notesFrom)), model.Message{}), nil
+		return s.prepareTurn(lt, th, proj, memberID, in, sideChatRequest(lt.ctx, sideContext, prompt), nil, modelID, target, accessMode, effort, history, model.Message{}), nil
 	}
 	// Files other than images reach every CLI as paths in the request; images go as images.
 	attImages, attNote, attBlocks := s.attachmentInputs(lt.ctx, in.Attachments)
@@ -526,11 +540,11 @@ func (s *Server) startTurn(lt *liveTurn, th model.Thread, memberID string, in mo
 	namedFromPrompt := false
 	if _, err := s.store.MarkThread(th.ID, func(t *model.Thread) {
 		// Name a new tab from its first request right away, so it reads well while it runs.
-		if (t.Title == "" || isDefaultThreadTitle(t.Title)) && promptTitle != "" {
+		if (t.Title == "" || isDefaultThreadTitle(t.Title) || (t.IsSide() && isSideChatDefaultTitle(t.Title))) && promptTitle != "" {
 			t.Title = promptTitle
 			namedFromPrompt = true
 		}
-	}); err == nil && namedFromPrompt && s.opts.Titler != nil && th.TitleStyle != model.TitleStyleRequest {
+	}); err == nil && namedFromPrompt && s.opts.Titler != nil && th.TitleStyle != model.TitleStyleRequest && !th.IsSide() {
 		go s.nameThread(th, memberID, in.Prompt, promptTitle)
 	}
 	promptForProvider := prompt
@@ -538,7 +552,8 @@ func (s *Server) startTurn(lt *liveTurn, th model.Thread, memberID string, in mo
 	if delta := providerSwitchDeltaSummary(lt.ctx, earlier, targetProvider); delta != "" {
 		promptForProvider = delta + "\n\n" + promptForProvider
 	}
-	return s.prepareTurn(lt, th, proj, memberID, in, promptForProvider, attImages, modelID, target, accessMode, effort, historySummary(lt.ctx, compactedHistory(earlier, notesFrom)), userMsg), nil
+	promptForProvider = sideChatRequest(lt.ctx, sideContext, promptForProvider)
+	return s.prepareTurn(lt, th, proj, memberID, in, promptForProvider, attImages, modelID, target, accessMode, effort, history, userMsg), nil
 }
 
 func isDefaultThreadTitle(title string) bool {
@@ -651,6 +666,7 @@ func (s *Server) prepareTurn(lt *liveTurn, th model.Thread, proj model.Project, 
 		ApprovalFeedbackHandler: s.requestToolApproval,
 		QuestionHandler:         s.requestInteractiveQuestion,
 		ProviderSessions:        maps.Clone(sessions.ProviderSessions),
+		SideChat:                th.IsSide(),
 		OnSessionID: func(provider model.Provider, sessionID, accountID string) {
 			s.persistProviderSession(threadID, provider, sessionID, accountID)
 		},
@@ -790,10 +806,12 @@ func (s *Server) turnFor(threadID string) *liveTurn {
 // before cancelling it and skipping checkpoint creation for that turn.
 var preTurnSnapshotTimeout = 1500 * time.Millisecond
 
-func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harness.TurnRequest) {
-	defer close(lt.done)
-	defer lt.cancel()
-
+// preTurnSnapshot snapshots the turn's folder for its checkpoint, giving up after preTurnSnapshotTimeout. A side
+// chat takes none: it changes no files, and its parent may be changing them right now.
+func (s *Server) preTurnSnapshot(lt *liveTurn, th model.Thread, dir string) (checkpoint.Snapshot, error) {
+	if th.IsSide() {
+		return checkpoint.Snapshot{}, errSideChatNoCheckpoint
+	}
 	type snapResult struct {
 		snap checkpoint.Snapshot
 		err  error
@@ -801,29 +819,34 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 	snapCtx, snapCancel := context.WithCancel(lt.ctx)
 	snapCh := make(chan snapResult, 1)
 	go func() {
-		b, e := s.snapshotWorkspace(snapCtx, req.WorkspacePath)
+		b, e := s.snapshotWorkspace(snapCtx, dir)
 		snapCh <- snapResult{snap: b, err: e}
 	}()
-	var before checkpoint.Snapshot
-	var snapErr error
 	timer := time.NewTimer(preTurnSnapshotTimeout)
 	select {
 	case sr := <-snapCh:
 		timer.Stop()
 		snapCancel()
-		before, snapErr = sr.snap, sr.err
-		if snapErr != nil && lt.ctx.Err() == nil {
-			log.Printf("checkpoint: thread %s: snapshot before the turn: %v", th.ID, snapErr)
+		if sr.err != nil && lt.ctx.Err() == nil {
+			log.Printf("checkpoint: thread %s: snapshot before the turn: %v", th.ID, sr.err)
 		}
+		return sr.snap, sr.err
 	case <-timer.C:
 		// Never let snapshotWorkspace keep running concurrently while the turn edits files;
 		// cancel immediately and skip checkpoint creation for this turn.
 		snapCancel()
-		snapErr = context.Canceled
 		if lt.ctx.Err() == nil {
 			log.Printf("checkpoint: thread %s: snapshot before the turn timed out after %v; skipping checkpoint", th.ID, preTurnSnapshotTimeout)
 		}
+		return checkpoint.Snapshot{}, context.Canceled
 	}
+}
+
+func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harness.TurnRequest) {
+	defer close(lt.done)
+	defer lt.cancel()
+
+	before, snapErr := s.preTurnSnapshot(lt, th, req.WorkspacePath)
 
 	var res *harness.TurnResult
 	var runErr error
@@ -907,12 +930,21 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 		CheckpointID:    checkpointID,
 		FileChanges:     fileChanges,
 	}
+	if th.IsSide() {
+		// A side chat runs in Plan mode only to stay read-only: its answers are no plans, even once it is a thread.
+		reply.AccessMode = ""
+	}
 	routedID, routedLabel := "", ""
 
 	switch {
 	case runErr == nil:
-		// Images the answer shows or the turn wrote into the workspace.
-		steps = append(steps, s.collectTurnImages(th.ProjectID, th.ID, req.MemberID, req.WorkspacePath, answer, lt.startedAt)...)
+		// Images the answer shows or the turn wrote into the workspace. A side chat writes none, and the images its
+		// parent writes meanwhile in the same folder are the parent's.
+		imagesSince := lt.startedAt
+		if th.IsSide() {
+			imagesSince = time.Time{}
+		}
+		steps = append(steps, s.collectTurnImages(th.ProjectID, th.ID, req.MemberID, req.WorkspacePath, answer, imagesSince)...)
 		provider, _ := router.ResolveModelProvider(req.ModelID, req.Prompt)
 		reply.Content = answer
 		reply.Blocks = steps
@@ -929,7 +961,7 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 		var next *liveTurn
 		var clearContextPlanPrompt string
 		var clearContextMode model.AccessMode
-		if res.PlanApprovedClearContext && strings.TrimSpace(res.ApprovedPlan) != "" && lt.ctx.Err() == nil {
+		if res.PlanApprovedClearContext && strings.TrimSpace(res.ApprovedPlan) != "" && lt.ctx.Err() == nil && !th.IsSide() {
 			clearContextMode = res.TargetAccessMode
 			if clearContextMode == "" || clearContextMode == model.AccessPlan {
 				clearContextMode = model.AccessDefaultPermissions
@@ -951,7 +983,9 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 			t.LastActiveProvider = provider
 			t.RoutedAccountID = routedID
 			t.RoutedAccountLabel = routedLabel
-			t.UnreadCount++
+			if !th.IsSide() {
+				t.UnreadCount++
+			}
 			if res.Usage != nil {
 				usage := *res.Usage
 				t.Usage = &usage
@@ -1023,7 +1057,7 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 		if runNext != nil {
 			go runNext()
 		} else {
-			if req.HookRunner != nil {
+			if req.HookRunner != nil && !th.IsSide() {
 				scopeFilter := ""
 				if provider == model.ProviderClaude {
 					scopeFilter = "project"
@@ -1084,7 +1118,9 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, req harn
 			t.Status = model.ThreadError
 			t.ResumeCount = 0
 			t.PausedTurn = nil
-			t.UnreadCount++
+			if !th.IsSide() {
+				t.UnreadCount++
+			}
 		})
 		s.finishTurn(lt, th.ID, model.StreamEvent{Type: "error", ThreadID: th.ID, MessageID: lt.reply.ID, Message: &lt.reply, Thread: &lt.thread, Error: errText, Timestamp: now})
 	}

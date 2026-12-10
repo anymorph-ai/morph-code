@@ -910,6 +910,7 @@ struct MorphCodeSlashCommand: Identifiable {
         case terminal
         case fork
         case newThread
+        case sideChat
         case skill(CodeSkillItem)
     }
 
@@ -937,6 +938,8 @@ struct MorphCodeSlashCommand: Identifiable {
             MorphCodeSlashCommand(id: "diff", command: "/diff", title: L("Changes (Git Diff)__v2"), detail: L("File and hunk diffs, staging, and commits"), icon: "doc.badge.gearshape", action: .diff),
             MorphCodeSlashCommand(id: "terminal", command: "/terminal", title: L("Interactive Terminal"), detail: L("Open a live PTY shell"), icon: "terminal", action: .terminal),
             MorphCodeSlashCommand(id: "fork", command: "/fork", title: L("Fork Conversation"), detail: L("Duplicate into a new thread from here"), icon: "arrow.triangle.branch", action: .fork),
+            MorphCodeSlashCommand(id: "side", command: "/side", title: L("Side Chat"), detail: L("Ask on the side without interrupting the thread · /side <question>"), icon: "bubble.left.and.bubble.right", action: .sideChat),
+            MorphCodeSlashCommand(id: "btw", command: "/btw", title: L("Side Chat"), detail: L("Ask on the side without interrupting the thread · /btw <question>"), icon: "bubble.left.and.bubble.right", action: .sideChat),
             MorphCodeSlashCommand(id: "new", command: "/new", title: L("New Thread__v2"), detail: L("Start a new thread in the current project"), icon: "plus.bubble", action: .newThread),
         ]
     }
@@ -960,12 +963,19 @@ struct MorphCodeSlashCommand: Identifiable {
         return builtIns + skillCommands
     }
 
-    /// The commands the composer's text calls up: the text is one `/word` with nothing after it.
-    static func matching(_ text: String, skills: [CodeSkillItem], limit: Int = 8) -> [MorphCodeSlashCommand] {
+    /// The commands the composer's text calls up: the text is one `/word` with nothing after it. A side chat only
+    /// reads, so it offers the effort levels and skills alone.
+    static func matching(_ text: String, skills: [CodeSkillItem], limit: Int = 8, inSideChat: Bool = false) -> [MorphCodeSlashCommand] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("/"), !trimmed.contains(" "), !trimmed.contains("\n") else { return [] }
         let needle = String(trimmed.dropFirst()).lowercased()
-        let commands = all(skills: skills)
+        let commands = all(skills: skills).filter { command in
+            guard inSideChat else { return true }
+            switch command.action {
+            case .effort, .skill: return true
+            default: return false
+            }
+        }
         guard !needle.isEmpty else { return Array(commands.prefix(limit)) }
         // Commands whose name starts with the text come first, then ones that mention it.
         let prefixed = commands.filter { $0.command.dropFirst().lowercased().hasPrefix(needle) }
@@ -985,6 +995,19 @@ struct MorphCodeSlashCommand: Identifiable {
 
     static var reviewPrompt: String {
         L("Please review the current changes. Inspect both the working tree `git diff` and all branch changes against the base branch, and list bugs, behavioral regressions, security issues, and missing tests in order of severity with file:line references.")
+    }
+
+    /// The question in `/side <question>` or `/btw <question>`, which goes to a new side chat instead of the thread.
+    static func sideChatQuestion(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for command in ["/side", "/btw"] {
+            guard trimmed.lowercased().hasPrefix(command) else { continue }
+            let rest = trimmed.dropFirst(command.count)
+            guard let first = rest.first, first.isWhitespace else { continue }
+            let question = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+            return question.isEmpty ? nil : question
+        }
+        return nil
     }
 }
 

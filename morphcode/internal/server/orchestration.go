@@ -203,7 +203,7 @@ func (s *Server) handleListChildThreads(w http.ResponseWriter, r *http.Request) 
 	}
 	children := make([]childView, 0)
 	for _, th := range s.store.ListThreads(memberID, "") {
-		if th.ParentThreadID != parentID {
+		if th.ParentThreadID != parentID || th.IsSide() {
 			continue
 		}
 		children = append(children, childView{

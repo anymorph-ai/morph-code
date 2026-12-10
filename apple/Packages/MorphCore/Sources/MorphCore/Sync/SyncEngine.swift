@@ -145,6 +145,11 @@ public protocol MorphTransport: Sendable {
     func fetchCodeMessagesPage(threadId: String, before: String?, limit: Int?) async throws -> CodeThreadMessagesResponse
     /// Forks a thread up to a message, in a new worktree on its own branch when `createWorktree` is set.
     func forkCodeThread(threadId: String, upToMessageId: String?, createWorktree: Bool, branch: String?, baseBranch: String?) async throws -> CodeForkThreadResponse
+    /// Opens a side chat on a thread: a hidden, read-only child thread that starts from the thread's context. A nil
+    /// model or effort takes the thread's.
+    func createCodeSideChat(threadId: String, model: String?, effort: CodeReasoningEffort?) async throws -> CodeThread
+    /// Continues a side chat as a thread of its own, with the parent's conversation it knew in front of its messages.
+    func promoteCodeSideChat(threadId: String) async throws -> CodeForkThreadResponse
     func updateCodeThreadPinned(threadId: String, pinned: Bool) async throws -> CodeThread
     /// Decides an approval with a note the agent reads, or with `allow_prefix` and the prefix to remember. `scope` is
     /// "project" or "global" for a prefix rule.
@@ -516,6 +521,12 @@ public extension MorphTransport {
     func forkCodeThread(threadId: String, upToMessageId: String?, createWorktree: Bool, branch: String?, baseBranch: String?) async throws -> CodeForkThreadResponse {
         guard !createWorktree, branch == nil, baseBranch == nil else { throw SyncError.httpStatus(501, "unsupported") }
         return try await forkCodeThread(threadId: threadId, messageId: upToMessageId, title: nil)
+    }
+    func createCodeSideChat(threadId: String, model: String?, effort: CodeReasoningEffort?) async throws -> CodeThread {
+        throw SyncError.httpStatus(501, "unsupported")
+    }
+    func promoteCodeSideChat(threadId: String) async throws -> CodeForkThreadResponse {
+        throw SyncError.httpStatus(501, "unsupported")
     }
     func updateCodeThreadPinned(threadId: String, pinned: Bool) async throws -> CodeThread {
         throw SyncError.httpStatus(501, "unsupported")
@@ -1816,6 +1827,24 @@ public final class URLSessionMorphTransport: MorphTransport, Sendable {
                 baseBranch: Self.nonEmpty(baseBranch)
             )
         )
+    }
+
+    public func createCodeSideChat(threadId: String, model: String?, effort: CodeReasoningEffort?) async throws -> CodeThread {
+        struct Payload: Encodable {
+            let model: String?
+            let reasoningEffort: CodeReasoningEffort?
+        }
+        let res: CodeThreadEnvelope = try await postJSON(
+            path: "v1/code/threads/\(threadId)/side",
+            body: Payload(model: Self.nonEmpty(model), reasoningEffort: effort),
+            timeoutInterval: 20
+        )
+        return res.thread
+    }
+
+    public func promoteCodeSideChat(threadId: String) async throws -> CodeForkThreadResponse {
+        struct Payload: Encodable {}
+        return try await postJSON(path: "v1/code/threads/\(threadId)/promote", body: Payload(), timeoutInterval: 20)
     }
 
     public func updateCodeThreadPinned(threadId: String, pinned: Bool) async throws -> CodeThread {

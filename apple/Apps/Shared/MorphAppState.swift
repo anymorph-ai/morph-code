@@ -52,6 +52,12 @@ public final class MorphAppState {
     public internal(set) var listedCodeThreads: [CodeThread] = []
     public internal(set) var archivedCodeThreads: [CodeThread] = []
     public internal(set) var snoozedCodeThreads: [CodeThread] = []
+    /// Each thread's side chats, newest first. They stay in `codeThreads` but out of every list, search and triage.
+    public internal(set) var codeSideChatsByParent: [String: [CodeThread]] = [:]
+    /// The side chat the Side Chat panel shows for each thread.
+    public internal(set) var codeOpenSideChatByParent: [String: String] = [:]
+    /// The side chat whose composer takes the focus as soon as it is on screen.
+    public internal(set) var codeSideChatFocusRequest: String?
     public internal(set) var codeThreadUsage: [String: CodeTokenUsage] = [:]
     public internal(set) var localCodeDaemonVersion: String?
     public internal(set) var codeApprovals: [CodeApproval] = []

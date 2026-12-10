@@ -9,6 +9,7 @@ public enum CodeInspectorSection: String, CaseIterable, Identifiable, Hashable, 
     case artifacts
     case terminal
     case preview
+    case sideChat
 
     public var id: String { rawValue }
 
@@ -18,6 +19,7 @@ public enum CodeInspectorSection: String, CaseIterable, Identifiable, Hashable, 
         case .artifacts: return L("Files")
         case .terminal: return L("Terminal")
         case .preview: return L("Preview")
+        case .sideChat: return L("Side Chat")
         }
     }
 }
@@ -174,8 +176,8 @@ public struct MorphCodeInspectorView: View {
 
     private var visibleSections: [CodeInspectorSection] {
         showDeveloperInspector
-            ? [.changes, .artifacts, .terminal, .preview]
-            : [.preview, .artifacts, .changes]
+            ? [.changes, .artifacts, .terminal, .preview, .sideChat]
+            : [.preview, .artifacts, .changes, .sideChat]
     }
 
     private func sectionLabel(_ section: CodeInspectorSection) -> String {
@@ -186,7 +188,7 @@ public struct MorphCodeInspectorView: View {
         case .preview: return L("Preview")
         case .artifacts: return L("Artifacts")
         case .changes: return L("Changes")
-        case .terminal: return section.title
+        case .terminal, .sideChat: return section.title
         }
     }
 
@@ -259,6 +261,8 @@ public struct MorphCodeInspectorView: View {
                     terminalPane
                 case .preview:
                     MorphWebPreviewView(state: state, project: activeProject, thread: activeThread)
+                case .sideChat:
+                    MorphCodeSideChatPane(state: state, parent: activeThread)
                 }
             }
         }
@@ -326,6 +330,8 @@ public struct MorphCodeInspectorView: View {
                 if state.codeProjectScriptsByProject[pid] == nil {
                     await state.refreshCodeProjectScripts(projectId: pid)
                 }
+            case .sideChat:
+                break
             }
         }
     }

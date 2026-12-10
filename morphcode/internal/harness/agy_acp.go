@@ -1429,6 +1429,46 @@ func (a *AgyACPAdapter) resumeSession(ctx context.Context, w *warmAgyWorker, req
 	return nil, lastErr
 }
 
+// ForkThread copies the source agy session into a new one for req.ThreadID with ACP `session/fork`, which agy
+// announces under sessionCapabilities, so the copy continues the whole conversation natively.
+func (a *AgyACPAdapter) ForkThread(ctx context.Context, req TurnRequest, sourceSessionID string) (string, error) {
+	src := strings.TrimSpace(sourceSessionID)
+	if src == "" || req.ThreadID == "" {
+		return "", ErrForkUnsupported
+	}
+	w, err := a.getOrStartWorker(req)
+	if err != nil {
+		return "", err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, agyResumeTimeout)
+	defer cancel()
+	raw, err := w.client.Call(callCtx, "session/fork", map[string]any{
+		"sessionId":  src,
+		"cwd":        req.WorkspacePath,
+		"mcpServers": loadACPMCPServers(req),
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "rpc error -32601") {
+			return "", ErrForkUnsupported
+		}
+		return "", err
+	}
+	meta := parseAgySessionNew(raw, req.WorkspacePath)
+	if meta.sessionID == "" {
+		return "", errors.New("agy acp session/fork returned empty sessionId")
+	}
+	meta.plugins = pluginBindingOf(req)
+	if len(meta.availableModels) > 0 {
+		a.mu.Lock()
+		a.models = meta.availableModels
+		a.mu.Unlock()
+	}
+	w.mu.Lock()
+	w.sessionMap[req.ThreadID] = meta
+	w.mu.Unlock()
+	return meta.sessionID, nil
+}
+
 func (a *AgyACPAdapter) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()

@@ -51,9 +51,24 @@ extension MorphAppState {
 
         let now = Date()
         let hiddenProjectIds = Set(localProjects.lazy.filter(\.isConversations).map(\.id))
+        // Side chats stay in `codeThreads`, so their panel finds and runs them like any thread, but show only under
+        // their parent's side panel.
+        var sideChats: [String: [CodeThread]] = [:]
+        var mainThreads: [CodeThread] = []
+        mainThreads.reserveCapacity(mergedThreads.count)
+        for thread in mergedThreads {
+            if thread.isSideChat {
+                if let parentId = thread.parentThreadId {
+                    sideChats[parentId, default: []].append(thread)
+                }
+            } else {
+                mainThreads.append(thread)
+            }
+        }
+        assignIfChanged(\.codeSideChatsByParent, sideChats)
         let visible = hiddenProjectIds.isEmpty
-            ? mergedThreads
-            : mergedThreads.filter { !hiddenProjectIds.contains($0.projectId) }
+            ? mainThreads
+            : mainThreads.filter { !hiddenProjectIds.contains($0.projectId) }
         assignIfChanged(\.visibleCodeThreads, visible)
         assignIfChanged(\.listedCodeThreads, visible.filter { !$0.isEffectivelyArchived })
         assignIfChanged(\.archivedCodeThreads, visible
@@ -474,7 +489,7 @@ extension MorphAppState {
         }
         let hiddenProjectIds = Set(snapshot.projects.lazy.filter(\.isConversations).map(\.id))
         let candidates = snapshot.threads
-            .filter { !$0.isEffectivelyArchived && !$0.isSnoozed && !hiddenProjectIds.contains($0.projectId) }
+            .filter { !$0.isEffectivelyArchived && !$0.isSnoozed && !$0.isSideChat && !hiddenProjectIds.contains($0.projectId) }
             .sorted { a, b in
                 let aPriority = (a.unreadCount > 0 || a.status == "running" || a.status == "awaiting_approval") ? 0 : 1
                 let bPriority = (b.unreadCount > 0 || b.status == "running" || b.status == "awaiting_approval") ? 0 : 1

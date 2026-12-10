@@ -137,6 +137,9 @@ type TurnRequest struct {
 	ProjectEnvProvider func() map[string]string
 	// SystemPromptOverride optionally overrides the default system prompt.
 	SystemPromptOverride string
+	// SideChat marks a side chat's turn: its provider session is a throwaway copy of the parent's, which an adapter
+	// keeps out of the provider's own history where it can (Codex ephemeral threads).
+	SideChat bool
 	// UseExclusiveMCP tells turnMCPConfig to expose ONLY ExclusiveMCPServers.
 	UseExclusiveMCP     bool
 	ExclusiveMCPServers []MCPServerSpec
@@ -1951,6 +1954,7 @@ func (c *CodexAppServerAdapter) RunTurn(ctx context.Context, req TurnRequest, em
 		if config := codexThreadConfig(req); config != nil {
 			forkParams["config"] = config
 		}
+		markCodexEphemeral(forkParams, req, true)
 		var forked struct {
 			Thread struct {
 				ID string `json:"id"`
@@ -1985,6 +1989,7 @@ func (c *CodexAppServerAdapter) RunTurn(ctx context.Context, req TurnRequest, em
 		if config := codexThreadConfig(req); config != nil {
 			startParams["config"] = config
 		}
+		markCodexEphemeral(startParams, req, false)
 		thRaw, err := w.client.Call(ctx, "thread/start", startParams)
 		if err != nil {
 			return &TurnResult{RateLimited: isRateLimitError(err)}, err
@@ -2116,6 +2121,18 @@ func codexThreadParams(req TurnRequest) map[string]any {
 	return params
 }
 
+// markCodexEphemeral keeps a side chat's Codex thread in memory only, so it never joins the member's Codex history.
+// Codex returns an ephemeral fork without its turns, which the adapter does not read anyway.
+func markCodexEphemeral(params map[string]any, req TurnRequest, fork bool) {
+	if !req.SideChat {
+		return
+	}
+	params["ephemeral"] = true
+	if fork {
+		params["excludeTurns"] = true
+	}
+}
+
 // resumeThread loads a Codex thread a daemon restart left behind with the official `thread/resume`, and maps the
 // Morph thread to it.
 func (c *CodexAppServerAdapter) resumeThread(ctx context.Context, w *warmCodexWorker, req TurnRequest, sessionID string) (string, error) {
@@ -2162,6 +2179,7 @@ func (c *CodexAppServerAdapter) ForkThread(ctx context.Context, req TurnRequest,
 	}
 	params := codexThreadParams(req)
 	params["threadId"] = src
+	markCodexEphemeral(params, req, true)
 	raw, err := w.client.Call(ctx, "thread/fork", params)
 	if err != nil {
 		return "", err

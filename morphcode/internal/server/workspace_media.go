@@ -101,7 +101,8 @@ func sanitizeUploadFilename(name string) string {
 }
 
 // collectTurnImages discovers images referenced in Markdown (`![alt](path)`) and newly written
-// image files inside workDir during the turn, registers them as Artifacts, and returns inline blocks.
+// image files inside workDir during the turn, registers them as Artifacts, and returns inline blocks. A zero since
+// skips the scan for new files, for a turn that writes none while another thread may write in the same folder.
 func (s *Server) collectTurnImages(projectID, threadID, memberID, workDir, markdown string, since time.Time) []model.TurnBlock {
 	seen := make(map[string]bool)
 	type candidate struct {
@@ -129,7 +130,7 @@ func (s *Server) collectTurnImages(projectID, threadID, memberID, workDir, markd
 	}
 
 	// 2. Newly created/modified image files inside workDir during this turn (bounded fast scan).
-	if workDir != "" {
+	if workDir != "" && !since.IsZero() {
 		skip := map[string]bool{
 			".git": true, "node_modules": true, ".build": true, ".derived": true,
 			".worktrees": true, ".morph-uploads": true, ".venv": true, "dist": true,
@@ -418,12 +419,16 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, ok := s.memberThread(r, id); !ok {
+	th, ok := s.memberThread(r, id)
+	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "thread_not_found"})
 		return
 	}
 	if lt := s.turnFor(id); lt != nil {
 		lt.cancel()
+	}
+	if !th.IsSide() {
+		s.deleteSideChats(memberFromReq(r), id)
 	}
 	if !s.store.DeleteThread(id) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "thread_not_found"})

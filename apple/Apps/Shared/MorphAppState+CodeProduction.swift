@@ -896,7 +896,7 @@ extension MorphAppState {
     // MARK: - FTS5 Search & Background Notifications
 
     func syncCodeSearchAndApprovalRulesFromState() {
-        store.indexCodeThreadsAsync(codeThreads)
+        store.indexCodeThreadsAsync(codeThreads.filter { !$0.isSideChat })
         var mergedRules: [CodeApprovalRule] = []
         var seen = Set<String>()
         for r in (localCodeState?.approvalRules ?? []) {
@@ -926,6 +926,11 @@ extension MorphAppState {
         guard isCodeNotificationEnabled(for: kind) else { return }
         let viewingThisThread: Bool = {
             #if os(macOS)
+            // A side chat is in view while its panel shows it beside its thread.
+            if let side = codeThreads.first(where: { $0.id == threadId }), side.isSideChat {
+                return NSApp.isActive && appMode == .code && isCodeSideChatShown
+                    && selectedCodeThread?.id == side.parentThreadId
+            }
             return NSApp.isActive && appMode == .code && selectedCodeThread?.id == threadId
             #else
             return UIApplication.shared.applicationState == .active && appMode == .code && isCodeThreadOnScreen && selectedCodeThread?.id == threadId

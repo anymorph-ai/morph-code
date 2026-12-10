@@ -307,6 +307,18 @@ public struct MorphCodeWorkspaceView: View {
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomSafeArea = $0 }
         #endif
         .environment(\.morphOpenFileLocation, openFileLocationAction)
+        .environment(\.morphAskInSideChat, askInSideChatAction)
+    }
+
+    /// Ask in Side Chat on text selected in the thread's answers. A side chat's own answers go into its composer.
+    private var askInSideChatAction: MorphAskInSideChatAction? {
+        guard let thread = activeThread else { return nil }
+        let state = state
+        let target = thread.isSideChat ? thread.parentThreadId.flatMap { id in state.codeThreads.first { $0.id == id } } : thread
+        guard let target else { return nil }
+        return MorphAskInSideChatAction(identity: thread.id) { text in
+            Task { await state.showCodeSideChat(for: target, quote: text) }
+        }
     }
 
     private var isCodeWorkspaceVisible: Bool {
@@ -377,6 +389,13 @@ public struct MorphCodeWorkspaceView: View {
                 if let boundThreadId, unread > 0 {
                     state.markCodeThreadReadIfViewing(boundThreadId, allowBoundWindow: true)
                 }
+            }
+            // ⌘⌥S, `/side` and Ask in Side Chat put the focus in the side chat they show, once it is on screen.
+            .onChange(of: state.codeSideChatFocusRequest) { _, _ in
+                takeSideChatFocusIfRequested()
+            }
+            .onAppear {
+                takeSideChatFocusIfRequested()
             }
             // Skills become / commands; a project brings its own.
             .task(id: activeProject?.id) {
@@ -1367,6 +1386,8 @@ public struct MorphCodeWorkspaceView: View {
             if isLatest,
                activeRun == nil,
                let thread = activeThread,
+               // A side chat runs in Plan mode only to stay read-only; its answers are no plans to implement.
+               !thread.isSideChat,
                thread.accessMode == .plan || msg.accessMode == .plan,
                !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                msg.content != "작업을 중지했습니다.",
@@ -1946,7 +1967,8 @@ public struct MorphCodeWorkspaceView: View {
         if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             copyButton(msg)
         }
-        if activeRun == nil {
+        // A side chat continues as a thread from its bar, with the thread's conversation in front of its own.
+        if activeRun == nil, !isSideChat {
             lucideActionButton(.gitBranch, label: L("Branch Thread Here")) {
                 Task { await state.forkCodeThread(threadId: msg.threadId, messageId: msg.id) }
             }
@@ -2011,7 +2033,18 @@ public struct MorphCodeWorkspaceView: View {
         voiceDictator.stop()
         promptHistoryIndex = nil
         promptHistorySavedDraft = ""
-        if let loopCmd = CodeLoopCommand.parse(composerText) {
+        if !isSideChat, let question = MorphCodeSlashCommand.sideChatQuestion(composerText) {
+            // `/side <question>` asks it in a new side chat and leaves the thread alone.
+            guard activeThread != nil else {
+                state.showInfo(L("Open a thread to start a side chat."))
+                return
+            }
+            composerText = ""
+            Task { await state.showCodeSideChat(for: activeThread, question: question) }
+            return
+        }
+        // A side chat answers questions; it schedules no loops.
+        if !isSideChat, let loopCmd = CodeLoopCommand.parse(composerText) {
             composerText = ""
             Task {
                 await state.handleCodeLoopCommand(
@@ -2325,7 +2358,7 @@ public struct MorphCodeWorkspaceView: View {
     }
 
     private func composerDock() -> some View {
-        let slashMatches = MorphCodeSlashCommand.matching(composerText, skills: state.codeSkills)
+        let slashMatches = MorphCodeSlashCommand.matching(composerText, skills: state.codeSkills, inSideChat: isSideChat)
         let mentionMatches = activeMention.map {
             MorphComposerMentionItem.items(for: $0, files: state.codeFileSearchResults)
         } ?? []
@@ -2365,6 +2398,8 @@ public struct MorphCodeWorkspaceView: View {
                     submitPrompt(mode: alternate)
                 },
                 onCycleMode: {
+                    // A side chat stays read-only.
+                    guard !isSideChat else { return }
                     let mode = accessModeBinding
                     mode.wrappedValue = mode.wrappedValue.next
                     state.showInfo(L("Permission mode: %@", mode.wrappedValue.label))
@@ -2425,7 +2460,17 @@ public struct MorphCodeWorkspaceView: View {
                 codeShelf
             } leading: {
                 toolsMenu
-                MorphCodeAccessModeMenu(mode: accessModeBinding)
+                if isSideChat {
+                    MorphComposerControlLabel(
+                        glyph: .symbol("eye"),
+                        title: L("Read-only"),
+                        collapsedSymbol: "eye",
+                        showsChevron: false
+                    )
+                    .help(L("Side chats only read; they never change files."))
+                } else {
+                    MorphCodeAccessModeMenu(mode: accessModeBinding)
+                }
             } trailing: {
                 MorphCodeModelMenu(state: state, model: modelBinding, effort: effortBinding)
                 MorphCodeEffortMenu(state: state, model: modelBinding.wrappedValue, effort: effortBinding)
@@ -2736,6 +2781,14 @@ public struct MorphCodeWorkspaceView: View {
             if let tid = activeThread?.id {
                 Task { await state.forkCodeThread(threadId: tid) }
             }
+        case .sideChat:
+            guard let thread = activeThread else {
+                state.showInfo(L("Open a thread to start a side chat."))
+                return
+            }
+            // The side chat's composer takes the focus.
+            Task { await state.showCodeSideChat(for: thread) }
+            return
         case .clear, .newThread:
             state.startNewCodeThreadHere()
         }
@@ -2880,10 +2933,24 @@ public struct MorphCodeWorkspaceView: View {
     }
 
     private var composerPlaceholder: String {
+        if isSideChat {
+            return activeRun != nil ? L("Ask a follow-up on the side") : L("Ask about this thread on the side…")
+        }
         if activeRun != nil {
             return state.codeFollowUpMode == .steer ? L("Steer the running task") : L("Queue the next task")
         }
         return accessModeBinding.wrappedValue == .plan ? L("Ask Morph Code to analyze and plan…") : L("Ask Morph Code to build, fix, or explain…")
+    }
+
+    /// A side chat's conversation: read-only, beside the thread it asks about.
+    private var isSideChat: Bool {
+        activeThread?.isSideChat == true
+    }
+
+    private func takeSideChatFocusIfRequested() {
+        guard let boundThreadId, state.codeSideChatFocusRequest == boundThreadId else { return }
+        state.codeSideChatFocusRequest = nil
+        composerFocused = true
     }
 
     private func copyText(_ text: String) {

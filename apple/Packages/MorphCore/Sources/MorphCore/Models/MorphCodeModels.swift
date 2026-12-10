@@ -707,8 +707,10 @@ public struct CodeThread: Codable, Sendable, Identifiable, Equatable {
     public var settledAt: String?
     /// ISO-8601 timestamp until which the thread is snoozed.
     public var snoozedUntil: String?
-    /// Parent thread id when this thread was delegated as a child task.
+    /// Parent thread id when this thread was delegated as a child task, forked from a side chat, or is a side chat.
     public let parentThreadId: String?
+    /// "side" for a side chat: a read-only conversation on its parent's context that stays out of thread lists.
+    public let kind: String?
     /// Pull requests linked to this thread.
     public var linkedPRs: [CodeLinkedPR]?
     /// Issues linked to this thread.
@@ -741,6 +743,7 @@ public struct CodeThread: Codable, Sendable, Identifiable, Equatable {
         case settledAt
         case snoozedUntil
         case parentThreadId
+        case kind
         case linkedPRs = "linkedPrs"
         case linkedIssues
         case createdAt
@@ -775,7 +778,8 @@ public struct CodeThread: Codable, Sendable, Identifiable, Equatable {
         snoozedUntil: String? = nil,
         parentThreadId: String? = nil,
         linkedPRs: [CodeLinkedPR]? = nil,
-        linkedIssues: [CodeLinkedIssue]? = nil
+        linkedIssues: [CodeLinkedIssue]? = nil,
+        kind: String? = nil
     ) {
         self.id = id
         self.projectId = projectId
@@ -801,6 +805,7 @@ public struct CodeThread: Codable, Sendable, Identifiable, Equatable {
         self.settledAt = settledAt
         self.snoozedUntil = snoozedUntil
         self.parentThreadId = parentThreadId
+        self.kind = kind
         self.linkedPRs = linkedPRs
         self.linkedIssues = linkedIssues
         self.createdAt = createdAt
@@ -809,6 +814,11 @@ public struct CodeThread: Codable, Sendable, Identifiable, Equatable {
 
     public var isPinned: Bool {
         pinned == true
+    }
+
+    /// A side chat lives in its parent's side panel, never in thread lists, search or notifications.
+    public var isSideChat: Bool {
+        kind == "side"
     }
 
     public var isArchived: Bool {

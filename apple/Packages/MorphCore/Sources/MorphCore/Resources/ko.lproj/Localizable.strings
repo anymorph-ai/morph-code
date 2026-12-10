@@ -137,9 +137,15 @@
 "Arguments (space-separated, e.g. -y @modelcontextprotocol/server-github)" = "인수 (공백으로 구분, 예: -y @modelcontextprotocol/server-github)";
 "Artifacts" = "산출물";
 "Ask" = "확인";
+"Ask a follow-up on the side" = "이어서 물어보기";
+"Ask about this thread" = "이 스레드에 대해 물어보기";
+"Ask about this thread on the side…" = "작업을 멈추지 않고 이 스레드에 대해 물어보기…";
+"Ask in Side Chat" = "사이드 챗에서 질문";
 "Ask Morph Code to analyze and plan…" = "Morph Code에 분석과 계획을 요청하세요…";
 "Ask Morph Code to build, fix, or explain…" = "Morph Code에 구현, 수정 또는 설명을 요청하세요…";
 "Ask for approval before running risky actions" = "위험 작업 실행 전 승인 요청";
+"Ask on the side without interrupting the thread · /btw <question>" = "스레드를 멈추지 않고 옆에서 질문 · /btw <질문>";
+"Ask on the side without interrupting the thread · /side <question>" = "스레드를 멈추지 않고 옆에서 질문 · /side <질문>";
 "Ask question" = "질문하기";
 "At minute %@" = "매시 %@분";
 "Attach" = "첨부";
@@ -283,7 +289,9 @@
 "Context %1$@%% · %2$@/%3$@ · View details" = "컨텍스트 %1$@%% · %2$@/%3$@ · 자세히 보기";
 "Context compacted" = "컨텍스트 압축됨";
 "Context: %1$@ / %2$@ tokens" = "컨텍스트 %1$@ / %2$@ 토큰";
+"Continue as Thread" = "스레드로 이어 가기";
 "Continue in Terminal CLI" = "터미널 CLI에서 이어서 하기";
+"Continued the side chat as a thread." = "사이드 챗을 스레드로 이어 갔습니다.";
 "Continues in the '%@' thread on each run." = "실행할 때마다 '%@' 스레드에 이어서 씁니다.";
 "Conversation" = "대화";
 "Copied" = "복사됨";
@@ -303,11 +311,13 @@
 "Couldn't attach image: %@. Make sure it's a valid image file such as PNG, JPEG, or HEIC." = "이미지를 첨부하지 못했습니다: %@. PNG, JPEG, HEIC 같은 이미지 파일인지 확인해 주세요.";
 "Couldn't commit. %@" = "커밋하지 못했습니다. %@";
 "Couldn't compact context. %@" = "컨텍스트를 압축하지 못했습니다. %@";
+"Couldn't continue the side chat as a thread. %@" = "사이드 챗을 스레드로 이어 가지 못했습니다. %@";
 "Couldn't create PR. %@" = "PR을 생성하지 못했습니다. %@";
 "Couldn't create worktree. %@" = "Worktree를 만들지 못했습니다. %@";
 "Couldn't delete queued message." = "대기 중인 메시지를 지우지 못했습니다.";
 "Couldn't delete schedule. %@" = "예약을 삭제하지 못했습니다. %@";
 "Couldn't delete skill. %@" = "스킬을 삭제하지 못했습니다. %@";
+"Couldn't delete the side chat. %@" = "사이드 챗을 삭제하지 못했습니다. %@";
 "Couldn't edit queued message." = "대기 중인 메시지를 고치지 못했습니다.";
 "Couldn't edit request. %@" = "요청을 고치지 못했습니다. %@";
 "Couldn't export Markdown. %@" = "Markdown 내보내기에 실패했습니다. %@";
@@ -344,6 +354,7 @@
 "Couldn't send task. %@" = "작업을 보내지 못했습니다. %@";
 "Couldn't send terminal input. %@" = "터미널 입력을 보내지 못했습니다. %@";
 "Couldn't stage changes. %@" = "스테이징하지 못했습니다. %@";
+"Couldn't start a side chat. %@" = "사이드 챗을 시작하지 못했습니다. %@";
 "Couldn't start delegated task. %@" = "위임 작업을 시작하지 못했습니다. %@";
 "Couldn't start recurring loop. %@" = "반복 루프를 시작하지 못했습니다. %@";
 "Couldn't stop loop. %@" = "루프를 중지하지 못했습니다. %@";
@@ -395,6 +406,8 @@
 "Delete Project" = "프로젝트 삭제";
 "Delete Project?" = "이 프로젝트를 삭제할까요?";
 "Delete Scheduled Task?" = "예약을 삭제할까요?";
+"Delete Side Chat" = "사이드 챗 삭제";
+"Delete Side Chat?" = "이 사이드 챗을 삭제할까요?";
 "Delete Thread?" = "이 스레드를 삭제할까요?";
 "Delete Worktree" = "Worktree 삭제";
 "Delete memory" = "기억 삭제";
@@ -711,6 +724,7 @@
 "Network Sandbox" = "네트워크 샌드박스";
 "New Conversation" = "새 대화";
 "New Morph Code Window" = "새 Morph Code 창";
+"New Side Chat" = "새 사이드 챗";
 "New Skill" = "새 스킬";
 "New Terminal tab" = "새 터미널 탭";
 "New Thread" = "새 스레드";
@@ -777,6 +791,8 @@
 "Only notifies when you are viewing another thread or Morph Code is in the background. Clicking a notification jumps directly to that thread." = "다른 스레드를 보고 있거나 Morph Code가 백그라운드에 있을 때만 알립니다. 알림을 클릭하면 해당 스레드로 바로 이동합니다.";
 "Open" = "개방";
 "Open %@" = "%@ 열기";
+"Open a thread to ask about it on the side." = "스레드를 열면 작업을 멈추지 않고 옆에서 물어볼 수 있습니다.";
+"Open a thread to start a side chat." = "사이드 챗을 시작하려면 스레드를 여세요.";
 "Open Archive" = "보관함 열기";
 "Open Changes (Git Diff)" = "변경 사항 열기 (Git Diff)";
 "Open Harness & MCP Settings" = "하네스 및 MCP 설정 열기";
@@ -785,6 +801,7 @@
 "Open Interactive Terminal" = "대화형 터미널 열기";
 "Open Live View" = "라이브 뷰 열기";
 "Open Preview" = "미리보기 열기";
+"Open Side Chat" = "사이드 챗 열기";
 "Open Terminal Panel" = "터미널 패널 열기";
 "Open Web Preview" = "웹 미리보기 열기";
 "Open With · Share" = "다른 앱으로 열기 · 공유";
@@ -881,6 +898,7 @@
 "Read output" = "출력 읽기";
 "Read resource" = "리소스 읽기";
 "Read the %1$@ skill (`%2$@`) and follow its instructions for the following task: " = "%1$@ 스킬(`%2$@`)을 읽고 그 지침대로 다음 작업을 해 주세요: ";
+"Read-only" = "읽기 전용";
 "Read-only analysis and implementation planning" = "읽기 전용으로 분석하고 구현 계획만 수립합니다";
 "Read-only analysis and planning; implement after approval" = "읽기 전용 분석·설계 후 승인 구현";
 "Read__v2" = "읽음";
@@ -987,6 +1005,10 @@
 "Running subagent" = "서브에이전트 실행 중";
 "Runs %@." = "%@에 실행합니다.";
 "Runs only while the local bridge on this Mac is active." = "이 Mac의 로컬 브리지가 켜져 있을 때만 실행됩니다.";
+"Side Chat" = "사이드 챗";
+"Side chats know the thread’s conversation and what it is doing now, but nothing here reaches it. They only read and never change files." = "사이드 챗은 스레드의 대화와 지금 하는 작업을 알지만, 여기 대화는 스레드에 남지 않습니다. 읽기만 하고 파일은 바꾸지 않습니다.";
+"Side Chats of This Thread" = "이 스레드의 사이드 챗";
+"Side chats only read; they never change files." = "사이드 챗은 읽기만 하고 파일을 바꾸지 않습니다.";
 "SKILL.md Body (Markdown)" = "SKILL.md 본문 (Markdown)";
 "Save" = "저장";
 "Save & Sync" = "저장 및 동기화";
@@ -1152,6 +1174,7 @@
 "Terminal 1" = "터미널 1";
 "The conversation and run history for “%@” will be deleted, and the active run will be stopped. This cannot be undone." = "‘%@’의 대화와 실행 기록이 지워지고, 실행 중인 작업도 멈춥니다. 되돌릴 수 없습니다.";
 "The conversation and run history for “%@” will be deleted. This cannot be undone." = "‘%@’의 대화와 실행 기록이 지워집니다. 되돌릴 수 없습니다.";
+"The side chat “%@” will be deleted. The thread is not affected." = "사이드 챗 ‘%@’을(를) 삭제합니다. 스레드에는 영향이 없습니다.";
 "The task stopped due to an error." = "오류가 발생해 작업이 중단되었습니다.";
 "Theme" = "화면 모드";
 "Thinking.." = "생각하는 중…";
@@ -1298,3 +1321,4 @@
 "stdio (Command)" = "stdio (명령)";
 "used browser" = "브라우저 사용";
 "“%@” will no longer run. Threads from previous runs will remain in your project list." = "‘%@’ 예약을 더 실행하지 않습니다. 지난 실행의 스레드는 프로젝트 목록에 남습니다.";
+"⌘⌥S · Ask about the thread without interrupting it" = "⌘⌥S · 스레드를 멈추지 않고 질문";

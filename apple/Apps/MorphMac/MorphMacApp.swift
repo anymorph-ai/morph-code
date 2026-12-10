@@ -92,6 +92,11 @@ struct MorphMacApp: App {
                     appState.isCodeInspectorPresented = true
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
+                // ⌘⌥S as in Codex. Text selected in an answer goes along as a quote.
+                Button(L("Side Chat")) {
+                    appState.toggleCodeSideChat(quote: MorphMarkdownNSTextView.keyWindowSelection())
+                }
+                .keyboardShortcut("s", modifiers: [.command, .option])
                 Divider()
                 Button(L("Import CLI Sessions…")) {
                     appState.isSidebarVisible = true

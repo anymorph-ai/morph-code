@@ -702,9 +702,10 @@ func (s *Server) handleImportCLISession(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	// The same session imported again opens the thread it was imported into.
+	// The same session imported again opens the thread it was imported into. A side chat's session is the side chat's
+	// own, so importing it makes a thread of it.
 	for _, th := range s.store.ListThreads(memberID, proj.ID) {
-		if th.ProviderSessions[provider] == sessionID && th.ArchivedAt == "" {
+		if th.ProviderSessions[provider] == sessionID && th.ArchivedAt == "" && !th.IsSide() {
 			writeJSON(w, http.StatusOK, map[string]any{"project": proj, "thread": th, "messages": s.store.ListMessages(th.ID), "existing": true})
 			return
 		}
