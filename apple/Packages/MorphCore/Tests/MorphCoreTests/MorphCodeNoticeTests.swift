@@ -96,4 +96,18 @@ final class MorphCodeNoticeTests: XCTestCase {
         XCTAssertEqual(MorphNotificationText.cleanInline("## **제목** [링크](https://a.com)", limit: 40), "제목 링크")
         XCTAssertEqual(MorphNotificationText.excerpt(String(repeating: "a", count: 50), limit: 10), "aaaaaaaaa…")
     }
+
+    func testLocalNotificationPolicyDelegatesSoundToNotificationCenter() {
+        XCTAssertTrue(MorphLocalNotificationPolicy.usesDefaultSystemSound(soundEnabled: true))
+        XCTAssertFalse(MorphLocalNotificationPolicy.usesDefaultSystemSound(soundEnabled: false))
+
+        XCTAssertEqual(
+            MorphLocalNotificationPolicy.foregroundPresentation(hasNotificationSound: true),
+            .init(banner: true, list: true, sound: true)
+        )
+        XCTAssertEqual(
+            MorphLocalNotificationPolicy.foregroundPresentation(hasNotificationSound: false),
+            .init(banner: true, list: true, sound: false)
+        )
+    }
 }

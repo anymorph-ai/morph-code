@@ -421,3 +421,29 @@ public struct BridgeFeedParser: Sendable {
         return nil
     }
 }
+
+/// Sound and foreground presentation policy for local notifications delivered via `UNUserNotificationCenter`.
+/// All platforms delegate sound to Notification Center (`content.sound = .default` + foreground `.sound`
+/// presentation) instead of playing `NSSound` directly, so macOS Focus mode, Notification Center sound
+/// settings, Alert volume, and the "Play sound effects through" output device setting are always respected.
+public enum MorphLocalNotificationPolicy {
+    public struct ForegroundPresentation: Equatable, Sendable {
+        public let banner: Bool
+        public let list: Bool
+        public let sound: Bool
+
+        public init(banner: Bool, list: Bool, sound: Bool) {
+            self.banner = banner
+            self.list = list
+            self.sound = sound
+        }
+    }
+
+    public static func usesDefaultSystemSound(soundEnabled: Bool) -> Bool {
+        soundEnabled
+    }
+
+    public static func foregroundPresentation(hasNotificationSound: Bool) -> ForegroundPresentation {
+        ForegroundPresentation(banner: true, list: true, sound: hasNotificationSound)
+    }
+}

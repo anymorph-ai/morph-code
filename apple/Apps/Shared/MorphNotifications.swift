@@ -47,7 +47,6 @@ final class MorphNotificationManager: NSObject, UNUserNotificationCenterDelegate
 
     func deliver(_ event: CodeNotificationEvent, state: MorphAppState) {
         guard state.isCodeNotificationEnabled(for: event.kind) else { return }
-        playSound(for: event.kind, state: state)
         guard canUseNotificationCenter else { return }
 
         let content = UNMutableNotificationContent()
@@ -62,7 +61,9 @@ final class MorphNotificationManager: NSObject, UNUserNotificationCenterDelegate
         content.body = cleanBody.isEmpty ? "Thread updated." : cleanBody
         content.userInfo = ["threadId": event.threadId]
         content.threadIdentifier = "code-\(event.threadId)"
-        content.sound = nil
+        content.sound = MorphLocalNotificationPolicy.usesDefaultSystemSound(
+            soundEnabled: state.codeNotificationSoundEnabled
+        ) ? .default : nil
 
         let request = UNNotificationRequest(
             identifier: "morph-code-\(event.kind.rawValue)-\(event.threadId)-\(UUID().uuidString)",
@@ -74,21 +75,18 @@ final class MorphNotificationManager: NSObject, UNUserNotificationCenterDelegate
         }
     }
 
-    private func playSound(for kind: CodeNotificationEvent.Kind, state: MorphAppState) {
-        guard state.codeNotificationSoundEnabled else { return }
-        let name: String = switch kind {
-        case .turnCompleted: "Glass"
-        case .turnFailed: "Basso"
-        case .approvalRequired, .questionRequired: "Ping"
-        }
-        NSSound(named: NSSound.Name(name))?.play()
-    }
-
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .list]
+        let presentation = MorphLocalNotificationPolicy.foregroundPresentation(
+            hasNotificationSound: notification.request.content.sound != nil
+        )
+        var options: UNNotificationPresentationOptions = []
+        if presentation.banner { options.insert(.banner) }
+        if presentation.list { options.insert(.list) }
+        if presentation.sound { options.insert(.sound) }
+        return options
     }
 
     nonisolated func userNotificationCenter(
