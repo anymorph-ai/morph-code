@@ -83,6 +83,7 @@ final class CodeInteractiveModelsTests: XCTestCase {
         XCTAssertEqual(items.count, 1)
     }
 
+
     func testGitFileDiffHunkDecoding() throws {
         let raw = """
         {
@@ -109,5 +110,14 @@ final class CodeInteractiveModelsTests: XCTestCase {
         XCTAssertEqual(decoded.path, "app.swift")
         XCTAssertEqual(decoded.hunks.count, 1)
         XCTAssertEqual(decoded.hunks[0].newLines, 3)
+    }
+
+    func testQuestionOptionWithoutValueFallsBackToLabel() throws {
+        let raw = """
+        [{"value": "", "label": "거절해서 지우기"}, {"label": "그대로 두기"}, {"value": "keep", "label": "유지"}]
+        """
+        let options = try JSONDecoder().decode([CodeQuestionOption].self, from: Data(raw.utf8))
+        XCTAssertEqual(options.map(\.value), ["거절해서 지우기", "그대로 두기", "keep"])
+        XCTAssertEqual(Set(options.map(\.id)).count, 3)
     }
 }

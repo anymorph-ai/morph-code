@@ -101,15 +101,15 @@ final class VoiceDictationTests: XCTestCase {
             sampleRate: 24000,
             provider: "azure"
         )
-        cache.store(session, forServerKey: "https://morph.example.com|dev")
+        cache.store(session, forServerKey: "http://127.0.0.1:4415|local")
 
-        XCTAssertEqual(cache.validSession(forServerKey: "https://morph.example.com|dev", now: 5_000), session)
+        XCTAssertEqual(cache.validSession(forServerKey: "http://127.0.0.1:4415|local", now: 5_000), session)
         XCTAssertNil(cache.validSession(forServerKey: "https://other.server|aaron", now: 5_000))
         // Within 300s expiry safety margin -> expired
-        XCTAssertNil(cache.validSession(forServerKey: "https://morph.example.com|dev", now: 9_800))
+        XCTAssertNil(cache.validSession(forServerKey: "http://127.0.0.1:4415|local", now: 9_800))
 
         cache.invalidate()
-        XCTAssertNil(cache.validSession(forServerKey: "https://morph.example.com|dev", now: 5_000))
+        XCTAssertNil(cache.validSession(forServerKey: "http://127.0.0.1:4415|local", now: 5_000))
     }
 
     func testRealtimeAudioChunkQueueBuffersInOrderBoundsMemoryAndRemembersCommit() {
@@ -150,5 +150,163 @@ final class VoiceDictationTests: XCTestCase {
         let transcription = try XCTUnwrap(input["transcription"] as? [String: Any])
         XCTAssertEqual(transcription["keywords"] as? [String], ["Morph", "SwiftUI"])
         XCTAssertEqual(transcription["prompt"] as? String, "Korean English coding")
+    }
+
+    // MARK: - VoiceDictationEditorSession (Live Editing + Hybrid Typing)
+
+    func testEditorSessionInsertsAtCursorInMiddleOfExistingTextWithSmartSpacing() {
+        let initial = "첫 줄\n\n셋째 줄"
+        // Caret on the empty middle line (after "첫 줄\n")
+        let caret = ("첫 줄\n" as NSString).length
+        var session = VoiceDictationEditorSession(
+            initialText: initial,
+            selection: VoiceTextRange(location: caret, length: 0)
+        )
+
+        let p1 = session.apply(.delta(itemId: "item_1", delta: "둘째"))
+        XCTAssertNil(p1.error)
+        XCTAssertEqual(p1.patch?.fullText, "첫 줄\n둘째\n셋째 줄")
+        XCTAssertEqual(session.documentText, "첫 줄\n둘째\n셋째 줄")
+        XCTAssertTrue(session.didInsertSpeech)
+
+        let p2 = session.apply(.completed(itemId: "item_1", transcript: "둘째 줄입니다."))
+        XCTAssertEqual(p2.patch?.fullText, "첫 줄\n둘째 줄입니다.\n셋째 줄")
+        // After completion locks the item, activeSpan becomes empty right after the finalized segment.
+        XCTAssertEqual(session.activeSpan.length, 0)
+        XCTAssertEqual(session.activeSpan.location, ("첫 줄\n둘째 줄입니다." as NSString).length)
+    }
+
+    func testEditorSessionReplacesSelectedRangeOnlyWhenSpeechArrivesAndRestoresOnCancelIfSilent() {
+        let initial = "이 버그를 고쳐줘"
+        let sel = VoiceTextRange(location: 2, length: 2) // "버그"
+        var silent = VoiceDictationEditorSession(initialText: initial, selection: sel)
+        XCTAssertNil(silent.cancelPatch())
+        XCTAssertEqual(silent.documentText, initial)
+
+        var replacing = VoiceDictationEditorSession(initialText: initial, selection: sel)
+        let patch = replacing.apply(.delta(itemId: "item_1", delta: "성능 이슈")).patch
+        XCTAssertEqual(patch?.fullText, "이 성능 이슈를 고쳐줘")
+        // Canceling without manual edits restores exact original text.
+        let cancel = replacing.cancelPatch()
+        XCTAssertEqual(cancel?.fullText, initial)
+        XCTAssertEqual(replacing.documentText, initial)
+    }
+
+    func testEditorSessionPreservesManualEditBeforeLiveSpan() {
+        var session = VoiceDictationEditorSession(initialText: "기존 문장 ")
+        _ = session.apply(.delta(itemId: "item_1", delta: "로그인 버그"))
+        XCTAssertEqual(session.documentText, "기존 문장 로그인 버그")
+
+        // User fixes "기존" -> "새로운" BEFORE the active dictation span while mic is still on.
+        session.reconcileUserEdit(newText: "새로운 문장 로그인 버그")
+        XCTAssertTrue(session.didManualEdit)
+
+        // Next ASR delta must NOT revert "새로운" back to "기존"!
+        let p2 = session.apply(.delta(itemId: "item_1", delta: " 고쳐줘"))
+        XCTAssertEqual(p2.patch?.fullText, "새로운 문장 로그인 버그 고쳐줘")
+
+        let p3 = session.apply(.completed(itemId: "item_1", transcript: "로그인 버그 고쳐줘."))
+        XCTAssertEqual(p3.patch?.fullText, "새로운 문장 로그인 버그 고쳐줘.")
+    }
+
+    func testEditorSessionPreservesManualEditInsideLiveSpanAndAppendsLaterSpeech() {
+        var session = VoiceDictationEditorSession(initialText: "")
+        _ = session.apply(.delta(itemId: "item_1", delta: "그 애프터 코드 좀 봐줘"))
+        XCTAssertEqual(session.documentText, "그 애프터 코드 좀 봐줘")
+
+        // User manually corrects misrecognized "애프터" -> "어댑터" while microphone is STILL recording.
+        session.reconcileUserEdit(newText: "그 어댑터 코드 좀 봐줘")
+
+        // Subsequent ASR delta on the SAME item must append after user's text without reverting "어댑터".
+        let p2 = session.apply(.delta(itemId: "item_1", delta: " 그리고 테스트도 돌려줘"))
+        XCTAssertEqual(p2.patch?.fullText, "그 어댑터 코드 좀 봐줘 그리고 테스트도 돌려줘")
+
+        // Final completion with punctuation polish on the earlier frozen part must keep "어댑터" intact!
+        let p3 = session.apply(.completed(itemId: "item_1", transcript: "그, 애프터 코드 좀 봐줘. 그리고 테스트도 돌려줘."))
+        XCTAssertEqual(p3.patch?.fullText, "그 어댑터 코드 좀 봐줘 그리고 테스트도 돌려줘.")
+        XCTAssertTrue(session.documentText.contains("어댑터"))
+        XCTAssertFalse(session.documentText.contains("애프터"))
+    }
+
+    func testEditorSessionAllowsHybridTypingBetweenLiveVoiceBurstsWhileMicStaysOn() {
+        var session = VoiceDictationEditorSession(initialText: "먼저 ")
+        _ = session.apply(.delta(itemId: "item_1", delta: "로그인 로직 확인해줘"))
+        XCTAssertEqual(session.documentText, "먼저 로그인 로직 확인해줘")
+
+        // User types a newline and a label right at the end while mic is still on.
+        session.reconcileUserEdit(newText: "먼저 로그인 로직 확인해줘\n특히 ")
+
+        // User speaks the next phrase -> should appear cleanly after "\n특히 ".
+        let p2 = session.apply(.delta(itemId: "item_2", delta: "토큰 만료 처리 부분"))
+        XCTAssertEqual(p2.patch?.fullText, "먼저 로그인 로직 확인해줘\n특히 토큰 만료 처리 부분")
+    }
+
+    func testEditorSessionSmartCancelKeepsManualEditsAndRemovesOnlyActiveUneditedSpeech() {
+        var session = VoiceDictationEditorSession(initialText: "초안")
+        _ = session.apply(.completed(itemId: "item_1", transcript: "첫 문장."))
+        XCTAssertEqual(session.documentText, "초안 첫 문장.")
+
+        // User edits manually, then speaks a second live fragment, then hits Cancel (×).
+        session.reconcileUserEdit(newText: "수정한 초안 첫 문장.")
+        _ = session.apply(.delta(itemId: "item_2", delta: "잡음 들어감"))
+        XCTAssertEqual(session.documentText, "수정한 초안 첫 문장. 잡음 들어감")
+
+        let cancel = session.cancelPatch()
+        XCTAssertEqual(cancel?.fullText, "수정한 초안 첫 문장.")
+        XCTAssertEqual(session.documentText, "수정한 초안 첫 문장.")
+    }
+
+    func testEditorSessionSmartSpacingAroundPunctuationAndWords() {
+        XCTAssertEqual(VoiceDictationEditorSession.formattedInsertion(spoken: "버그", before: "로그인", after: ""), " 버그")
+        XCTAssertEqual(VoiceDictationEditorSession.formattedInsertion(spoken: "버그", before: "로그인 ", after: ""), "버그")
+        XCTAssertEqual(VoiceDictationEditorSession.formattedInsertion(spoken: "버그", before: "로그인\n", after: ""), "버그")
+        XCTAssertEqual(VoiceDictationEditorSession.formattedInsertion(spoken: "버그", before: "(", after: ")"), "버그")
+        XCTAssertEqual(VoiceDictationEditorSession.formattedInsertion(spoken: "로그인", before: "", after: "버그"), "로그인 ")
+        XCTAssertEqual(VoiceDictationEditorSession.formattedInsertion(spoken: "입니다.", before: "테스트", after: ""), " 입니다.")
+        XCTAssertEqual(VoiceDictationEditorSession.formattedInsertion(spoken: ", 그리고", before: "테스트", after: ""), ", 그리고")
+    }
+
+    func testVoiceDictationPromptBuilderIncludesRecentPrecedingContext() {
+        let prompt = VoiceDictationPromptBuilder.build(
+            basePrompt: "Korean and English coding dictation.",
+            precedingText: "MorphVoiceDictator에서\nconfirm 로직을 "
+        )
+        XCTAssertTrue(prompt.contains("Korean and English coding dictation."))
+        XCTAssertTrue(prompt.contains("MorphVoiceDictator에서 confirm 로직을"))
+        XCTAssertLessThanOrEqual(prompt.count, 500)
+    }
+
+    func testVoiceInputHintInlinedIsIdempotentAndSkipsEmpty() {
+        XCTAssertEqual(VoiceInputHint.inlined(into: "   "), "   ")
+        let once = VoiceInputHint.inlined(into: "로그인 고쳐줘")
+        XCTAssertTrue(once.hasPrefix("로그인 고쳐줘\n\n"))
+        let twice = VoiceInputHint.inlined(into: once)
+        XCTAssertEqual(once, twice)
+    }
+
+    func testCodeWorkspaceStateTakesVoiceInputCapability() {
+        let snapshotWith = MorphCodeStateSnapshot(
+            memberId: "aaron",
+            projects: [],
+            threads: [],
+            approvals: [],
+            artifacts: [],
+            plugins: [],
+            accounts: [],
+            capabilities: ["quotes", VoiceInputHint.daemonCapability]
+        )
+        XCTAssertTrue(snapshotWith.takesVoiceInput)
+
+        let snapshotWithout = MorphCodeStateSnapshot(
+            memberId: "aaron",
+            projects: [],
+            threads: [],
+            approvals: [],
+            artifacts: [],
+            plugins: [],
+            accounts: [],
+            capabilities: ["quotes"]
+        )
+        XCTAssertFalse(snapshotWithout.takesVoiceInput)
     }
 }

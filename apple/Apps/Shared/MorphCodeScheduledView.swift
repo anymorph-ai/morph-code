@@ -476,6 +476,8 @@ struct CodeScheduleEditorSheet: View {
                 }
             }
             switch cadence.kind {
+            case .once:
+                timeRow
             case .everyMinutes:
                 MorphSettingsRow(L("Interval")) {
                     EmptyView()

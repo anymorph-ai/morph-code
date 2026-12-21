@@ -21,8 +21,14 @@ public struct CodeScheduleRun: Codable, Sendable, Identifiable, Equatable {
     }
 }
 
-/// A scheduled task: a prompt an agent runs on a recurrence, the way Codex runs automations. A task with a thread runs
-/// in that thread each time; one without starts a new thread in its project for every run.
+/// Distinguishes normal routines shown in Scheduled from one-shot snooze-wakeup tasks.
+public enum CodeSchedulePurpose {
+    public static let routine = ""
+    public static let snoozeWakeup = "snooze_wakeup"
+}
+
+/// A scheduled task: a prompt an agent runs on a recurrence or one-shot time, the way Codex runs automations. A task
+/// with a thread runs in that thread each time; one without starts a new thread in its project for every run.
 public struct CodeSchedule: Codable, Sendable, Identifiable, Equatable {
     public let id: String
     public let memberId: String
@@ -31,11 +37,15 @@ public struct CodeSchedule: Codable, Sendable, Identifiable, Equatable {
     public let projectId: String
     public let threadId: String?
     public let rrule: String
+    public let runAt: String?
+    public let oneShot: Bool?
     public let timezone: String
     public let model: String
     public let reasoningEffort: String?
     public let accessMode: String?
     public let enabled: Bool
+    public let purpose: String?
+    public let reviewOnRun: Bool?
     public let nextRunAt: String?
     public let lastRunAt: String?
     /// The latest runs, newest first.
@@ -53,11 +63,15 @@ public struct CodeSchedule: Codable, Sendable, Identifiable, Equatable {
         projectId: String,
         threadId: String? = nil,
         rrule: String,
+        runAt: String? = nil,
+        oneShot: Bool? = nil,
         timezone: String = "Asia/Seoul",
         model: String = "",
         reasoningEffort: String? = nil,
         accessMode: String? = nil,
         enabled: Bool = true,
+        purpose: String? = nil,
+        reviewOnRun: Bool? = nil,
         nextRunAt: String? = nil,
         lastRunAt: String? = nil,
         runs: [CodeScheduleRun] = [],
@@ -72,17 +86,50 @@ public struct CodeSchedule: Codable, Sendable, Identifiable, Equatable {
         self.projectId = projectId
         self.threadId = threadId
         self.rrule = rrule
+        self.runAt = runAt
+        self.oneShot = oneShot
         self.timezone = timezone
         self.model = model
         self.reasoningEffort = reasoningEffort
         self.accessMode = accessMode
         self.enabled = enabled
+        self.purpose = purpose
+        self.reviewOnRun = reviewOnRun
         self.nextRunAt = nextRunAt
         self.lastRunAt = lastRunAt
         self.runs = runs
         self.createdBy = createdBy
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    public var isOneShot: Bool {
+        oneShot == true || (!(runAt?.isEmpty ?? true) && rrule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    public var isSnoozeWakeup: Bool {
+        purpose == CodeSchedulePurpose.snoozeWakeup
+    }
+
+    /// Whether this schedule appears in the `Scheduled` sidebar list: all routine schedules plus active one-shot
+    /// `snooze_wakeup` tasks. Completed or disabled wakeup tasks stay hidden so they do not accumulate under Off.
+    public var isVisibleInScheduledList: Bool {
+        !isSnoozeWakeup || (enabled && !(nextRunAt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true))
+    }
+
+    /// Mirrors server `EffectiveReviewOnRun()`: explicit flag wins, otherwise one-shot / snooze-wakeup and normal
+    /// routines default to true while high-frequency minutely loops (< 15 min) default to false.
+    public var effectiveReviewOnRun: Bool {
+        if let reviewOnRun { return reviewOnRun }
+        if isSnoozeWakeup || isOneShot { return true }
+        return !Self.isHighFrequencyMinutelyRRule(rrule)
+    }
+
+    public static func isHighFrequencyMinutelyRRule(_ rrule: String) -> Bool {
+        let parts = CodeScheduleCadence.parts(of: rrule)
+        guard parts["FREQ"] == "MINUTELY" else { return false }
+        let interval = max(1, Int(parts["INTERVAL"] ?? "1") ?? 1)
+        return interval < 15
     }
 }
 
@@ -98,6 +145,9 @@ public struct CodeScheduleInput: Encodable, Sendable, Equatable {
     public var reasoningEffort: CodeReasoningEffort?
     public var accessMode: CodeAccessMode?
     public var enabled: Bool?
+    public var purpose: String?
+    public var reviewOnRun: Bool?
+    public var snoozeThread: Bool?
     /// ISO-8601 timestamp for a one-shot scheduled run.
     public var runAt: String?
     /// Relative delay in seconds for a one-shot scheduled run.
@@ -114,6 +164,9 @@ public struct CodeScheduleInput: Encodable, Sendable, Equatable {
         reasoningEffort: CodeReasoningEffort? = nil,
         accessMode: CodeAccessMode? = nil,
         enabled: Bool? = nil,
+        purpose: String? = nil,
+        reviewOnRun: Bool? = nil,
+        snoozeThread: Bool? = nil,
         runAt: String? = nil,
         afterSeconds: Int? = nil
     ) {
@@ -127,9 +180,55 @@ public struct CodeScheduleInput: Encodable, Sendable, Equatable {
         self.reasoningEffort = reasoningEffort
         self.accessMode = accessMode
         self.enabled = enabled
+        self.purpose = purpose
+        self.reviewOnRun = reviewOnRun
+        self.snoozeThread = snoozeThread
         self.runAt = runAt
         self.afterSeconds = afterSeconds
     }
+}
+
+/// Request payload for `POST /v1/code/threads/{id}/snooze` (time snooze, link to bound schedule, or smart snooze with prompt).
+public struct CodeThreadSnoozeInput: Encodable, Sendable, Equatable {
+    public var until: String?
+    public var afterSeconds: Int?
+    public var scheduleId: String?
+    public var prompt: String?
+    public var title: String?
+    public var timezone: String?
+    public var model: String?
+    public var reasoningEffort: CodeReasoningEffort?
+    public var accessMode: CodeAccessMode?
+    public var reviewOnRun: Bool?
+
+    public init(
+        until: String? = nil,
+        afterSeconds: Int? = nil,
+        scheduleId: String? = nil,
+        prompt: String? = nil,
+        title: String? = nil,
+        timezone: String? = nil,
+        model: String? = nil,
+        reasoningEffort: CodeReasoningEffort? = nil,
+        accessMode: CodeAccessMode? = nil,
+        reviewOnRun: Bool? = nil
+    ) {
+        self.until = until
+        self.afterSeconds = afterSeconds
+        self.scheduleId = scheduleId
+        self.prompt = prompt
+        self.title = title
+        self.timezone = timezone
+        self.model = model
+        self.reasoningEffort = reasoningEffort
+        self.accessMode = accessMode
+        self.reviewOnRun = reviewOnRun
+    }
+}
+
+public struct CodeThreadSnoozeResponse: Decodable, Sendable, Equatable {
+    public let thread: CodeThread
+    public let schedule: CodeSchedule?
 }
 
 public struct CodeScheduleRunResponse: Decodable, Sendable, Equatable {
@@ -141,12 +240,13 @@ public struct CodeScheduleRunResponse: Decodable, Sendable, Equatable {
 /// writes the RFC 5545 RRULE subset morphcode runs (morphcode/internal/schedule).
 public struct CodeScheduleCadence: Equatable, Sendable {
     public enum Kind: String, CaseIterable, Identifiable, Sendable {
-        case everyMinutes, hourly, daily, weekdays, weekly, monthly, custom
+        case once, everyMinutes, hourly, daily, weekdays, weekly, monthly, custom
 
         public var id: String { rawValue }
 
         public var label: String {
             switch self {
+            case .once: return L("Once")
             case .everyMinutes: return L("Every N minutes")
             case .hourly: return L("Hourly")
             case .daily: return L("Daily")
@@ -159,6 +259,7 @@ public struct CodeScheduleCadence: Equatable, Sendable {
     }
 
     public var kind: Kind
+    public var oneShotDate: Date
     public var hour: Int
     public var minute: Int
     /// ISO weekdays, 1 for Monday through 7 for Sunday.
@@ -180,6 +281,7 @@ public struct CodeScheduleCadence: Equatable, Sendable {
 
     public init(
         kind: Kind = .daily,
+        oneShotDate: Date = Date().addingTimeInterval(3600),
         hour: Int = 9,
         minute: Int = 0,
         weekdays: Set<Int> = [1],
@@ -188,12 +290,51 @@ public struct CodeScheduleCadence: Equatable, Sendable {
         customRule: String = ""
     ) {
         self.kind = kind
+        self.oneShotDate = oneShotDate
         self.hour = hour
         self.minute = minute
         self.weekdays = weekdays
         self.monthDay = monthDay
         self.minuteInterval = minuteInterval
         self.customRule = customRule
+    }
+
+    /// Reads an existing schedule (either one-shot or recurring) back into the editor model.
+    public init(schedule: CodeSchedule) {
+        if schedule.isOneShot {
+            let parsed = (schedule.runAt ?? schedule.nextRunAt).flatMap(Self.parseISO) ?? Date().addingTimeInterval(3600)
+            self.init(kind: .once, oneShotDate: parsed)
+        } else {
+            self.init(rrule: schedule.rrule)
+        }
+    }
+
+    private static func parseISO(_ raw: String) -> Date? {
+        let wf = ISO8601DateFormatter()
+        wf.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = wf.date(from: raw) { return d }
+        let st = ISO8601DateFormatter()
+        st.formatOptions = [.withInternetDateTime]
+        return st.date(from: raw)
+    }
+
+    public var oneShotISO: String {
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime]
+        return fmt.string(from: oneShotDate)
+    }
+
+    public static func == (lhs: CodeScheduleCadence, rhs: CodeScheduleCadence) -> Bool {
+        guard lhs.kind == rhs.kind else { return false }
+        if lhs.kind == .once {
+            return Int(lhs.oneShotDate.timeIntervalSince1970) == Int(rhs.oneShotDate.timeIntervalSince1970)
+        }
+        return lhs.hour == rhs.hour
+            && lhs.minute == rhs.minute
+            && lhs.weekdays == rhs.weekdays
+            && lhs.monthDay == rhs.monthDay
+            && lhs.minuteInterval == rhs.minuteInterval
+            && lhs.customRule == rhs.customRule
     }
 
     /// Reads a stored rule back into the preset it came from, or into a rule typed by hand.
@@ -233,6 +374,8 @@ public struct CodeScheduleCadence: Equatable, Sendable {
     public var rrule: String {
         let time = "BYHOUR=\(hour);BYMINUTE=\(minute)"
         switch kind {
+        case .once:
+            return ""
         case .everyMinutes:
             return "FREQ=MINUTELY;INTERVAL=\(max(Self.minMinuteInterval, minuteInterval))"
         case .hourly:
@@ -306,10 +449,28 @@ public struct CodeScheduleCadence: Equatable, Sendable {
         return words + zone
     }
 
+    /// How often a schedule runs, supporting both one-shot and recurring tasks.
+    public static func label(for schedule: CodeSchedule) -> String {
+        if schedule.isOneShot {
+            return L("Once")
+        }
+        return label(for: schedule.rrule, timezone: schedule.timezone)
+    }
+
+    /// Short cadence label for a schedule row, supporting both one-shot and recurring tasks.
+    public static func shortLabel(for schedule: CodeSchedule) -> String {
+        if schedule.isOneShot {
+            return L("Once")
+        }
+        return shortLabel(for: schedule.rrule)
+    }
+
     /// How often a rule runs in a word or two, such as "매일"/"Daily", "평일"/"Weekdays" or "30분마다"/"Every 30 min".
     public static func shortLabel(for rrule: String) -> String {
         let cadence = CodeScheduleCadence(rrule: rrule)
         switch cadence.kind {
+        case .once:
+            return L("Once")
         case .everyMinutes:
             return cadence.minuteInterval == 1 ? L("Every minute") : L("Every %@ min", cadence.minuteInterval)
         case .custom:
@@ -381,6 +542,10 @@ public enum CodeLoopCommand: Equatable, Sendable {
 
         // No explicit interval token: default to 10 minutes (matching Claude Code's `/loop` default).
         return .start(rrule: "FREQ=MINUTELY;INTERVAL=10", intervalLabel: L("Every %@ min", 10), prompt: rest)
+    }
+
+    static func isValidIntervalToken(_ token: String) -> Bool {
+        parseInterval(token) != nil
     }
 
     private static func parseInterval(_ token: String) -> (rrule: String, label: String)? {

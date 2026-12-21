@@ -658,6 +658,8 @@ struct MorphCodeRunModeMenu: View {
             return L("Work directly in the local repository folder")
         case .worktree:
             return L("Create an isolated git worktree on a new branch")
+        case .cloud:
+            return L("Run on a remote daemon")
         }
     }
 }

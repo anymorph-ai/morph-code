@@ -15,7 +15,7 @@ public struct CodeImagePayload: Sendable, Equatable {
 
 /// Turns whatever image a member pastes, drops or picks into a `CodeImagePayload`.
 ///
-/// Claude takes images up to 5 MB of base64 and scales anything over 1568 px down; GPT reads at most 2048 px; Gemini
+/// Claude takes images up to 5 MB of base64 and scales anything over 1568 px down; GPT reads at most 2048 px; agy
 /// sends the bytes inline. So an image keeps its own bytes when it is already a PNG, JPEG, GIF or WebP that is
 /// upright, within 2048 px and within 3.75 MB (5 MB once base64-encoded). Anything else (TIFF from the clipboard,
 /// HEIC from an iPhone, a 5K screenshot, a photo stored sideways) is redrawn upright within those bounds: as PNG when
@@ -44,7 +44,8 @@ public enum CodeImageNormalizer {
     public static func normalize(
         _ data: Data,
         maxBytes: Int = defaultMaxBytes,
-        maxLongEdge: Int = defaultMaxLongEdge
+        maxLongEdge: Int = defaultMaxLongEdge,
+        reencodeAsJPEG: Bool = false
     ) throws -> CodeImagePayload {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(source) > 0,
@@ -60,13 +61,13 @@ public enum CodeImageNormalizer {
         let orientation = (properties[kCGImagePropertyOrientation] as? UInt32)
             .flatMap(CGImagePropertyOrientation.init(rawValue:)) ?? .up
 
-        if let type, let kind = passthrough[type], orientation == .up,
+        if !reencodeAsJPEG, let type, let kind = passthrough[type], orientation == .up,
            max(width, height) <= maxLongEdge, data.count <= maxBytes {
             return CodeImagePayload(data: data, mimeType: kind.mime, fileExtension: kind.ext, pixelWidth: width, pixelHeight: height)
         }
 
         var longEdge = min(max(width, height), maxLongEdge)
-        let prefersJPEG = type.map(lossySources.contains) ?? false
+        let prefersJPEG = reencodeAsJPEG || (type.map(lossySources.contains) ?? false)
         // Each pass shrinks the picture a quarter until it fits; a 2048 px image that still does not fit after the
         // lowest JPEG quality is noise, and noise at 512 px always fits.
         while longEdge >= 256 {

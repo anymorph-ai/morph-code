@@ -867,7 +867,7 @@ public struct MorphCodeWorkspaceView: View {
                         threadEmptyErrorState(source: source, message: message, thread: thread)
                             .transition(.opacity)
                     }
-                case .none, .inlineSyncing:
+                case .none, .inlineSyncing, .inlineError:
                     EmptyView()
                 }
             }

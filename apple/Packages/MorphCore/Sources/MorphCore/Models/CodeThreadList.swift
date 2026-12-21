@@ -1,16 +1,16 @@
 import Foundation
 
 /// Single-source-of-truth visual & triage priority for a Morph Code thread across sidebar rows,
-/// folder headers, Dock/iOS badges, mode switchers, secondary windows, and keyboard triage (`⌥⌘↓`).
+/// folder headers, Dock/iOS badges, mode switchers, secondary windows, and keyboard triage (`⌥⌘A`).
 public enum CodeThreadVisualStatus: Int, Comparable, Sendable, Equatable, CaseIterable {
     /// Blocked on the member: approval card, interactive question, or cloud browser handoff (amber/orange).
     case awaitingAction = 0
     /// Turn ended in error and has not been read yet (red).
     case failed = 1
-    /// Turn finished normally and has not been read yet (green).
-    case completedUnread = 2
     /// Turn currently running (4-dot animation).
-    case running = 3
+    case running = 2
+    /// Turn finished normally and has not been read yet (green).
+    case completedUnread = 3
     /// Calm read thread (no status dot).
     case idle = 4
 
@@ -29,30 +29,111 @@ public enum CodeThreadVisualStatus: Int, Comparable, Sendable, Equatable, CaseIt
     }
 }
 
+/// Connection and sync lifecycle for an active remote Mac workspace (shown in the sidebar status strip).
+public enum RemoteMacConnectionState: Equatable, Sendable {
+    case connecting(deviceName: String)
+    case reconnecting(deviceName: String)
+    case syncing(deviceName: String)
+    case connected(deviceName: String)
+    case offline(deviceName: String)
+
+    public var isBusy: Bool {
+        switch self {
+        case .connecting, .reconnecting, .syncing:
+            return true
+        case .connected, .offline:
+            return false
+        }
+    }
+
+    public var isDisconnected: Bool {
+        switch self {
+        case .connecting, .reconnecting, .offline:
+            return true
+        case .syncing, .connected:
+            return false
+        }
+    }
+
+    public static func resolve(
+        deviceName: String,
+        hasReceivedStatus: Bool,
+        isEventsSocketConnected: Bool,
+        isReconnecting: Bool,
+        isOnline: Bool,
+        isSyncingWorkspace: Bool
+    ) -> RemoteMacConnectionState {
+        if !hasReceivedStatus {
+            return .connecting(deviceName: deviceName)
+        }
+        if isReconnecting || (!isEventsSocketConnected && !isOnline) {
+            return .reconnecting(deviceName: deviceName)
+        }
+        if !isOnline {
+            return .offline(deviceName: deviceName)
+        }
+        if isSyncingWorkspace {
+            return .syncing(deviceName: deviceName)
+        }
+        return .connected(deviceName: deviceName)
+    }
+}
+
+/// Per-row remote sync/connection state for threads displayed in the sidebar list (T3-style).
+public enum CodeThreadRemoteRowSyncState: Equatable, Sendable {
+    case none
+    /// Remote Mac is connecting, reconnecting, or offline while this thread is active/running.
+    case connecting
+    /// Live stream is attaching or uncached messages are actively syncing from the remote host.
+    case syncing
+}
+
 /// What occupies the rightmost status/action slot of a Morph Code sidebar thread row.
-/// Hovering a non-running thread swaps any status dot out for the quick-archive button in the
-/// same trailing slot instead of placing the archive icon in front of the dot.
+/// Hovering a thread swaps any status mark out for the quick snooze and archive buttons in the same trailing slot
+/// instead of placing them in front of it. Archive is left out while a turn runs.
 public enum CodeThreadTrailingAccessory: Equatable, Sendable {
-    case quickArchive
+    /// The hover buttons that take the place of the status mark: snooze, archive or both.
+    case quickActions(snooze: Bool, archive: Bool)
     case statusDot(CodeThreadVisualStatus)
     case spinner
+    case connecting
+    case syncing
     case none
 
+    /// - Parameters:
+    ///   - allowsQuickSnooze: Snooze shows on hover even while a turn runs, since a snoozed thread keeps working.
+    ///   - keepsQuickActions: The snooze menu is open, so the buttons stay after the pointer leaves the row.
     public static func resolve(
         visualStatus: CodeThreadVisualStatus,
         isRunning: Bool,
         isHovered: Bool,
-        allowsQuickArchive: Bool
+        allowsQuickArchive: Bool,
+        allowsQuickSnooze: Bool = false,
+        keepsQuickActions: Bool = false,
+        remoteRowSyncState: CodeThreadRemoteRowSyncState = .none
     ) -> CodeThreadTrailingAccessory {
-        if allowsQuickArchive && isHovered && !isRunning && visualStatus != .running {
-            return .quickArchive
+        if isHovered || keepsQuickActions {
+            let archive = allowsQuickArchive && !isRunning && visualStatus != .running
+            if archive || allowsQuickSnooze {
+                return .quickActions(snooze: allowsQuickSnooze, archive: archive)
+            }
         }
         switch visualStatus {
         case .awaitingAction, .failed, .completedUnread:
             return .statusDot(visualStatus)
         case .running:
-            return .spinner
+            switch remoteRowSyncState {
+            case .connecting:
+                return .connecting
+            case .syncing:
+                return .syncing
+            case .none:
+                return .spinner
+            }
         case .idle:
+            if remoteRowSyncState == .syncing {
+                return .syncing
+            }
             return .none
         }
     }
@@ -172,7 +253,7 @@ extension CodeThread {
         return .idle
     }
 
-    /// Orders threads by triage priority (`awaitingAction -> failed -> completedUnread -> running -> idle`,
+    /// Orders threads by triage priority (`awaitingAction -> failed -> running -> completedUnread -> idle`,
     /// tie-breaking newest-first), nests delegated children beneath their parent, and flags the first calm
     /// top-level row when active-status threads sit above it.
     ///
@@ -284,6 +365,78 @@ extension CodeThread {
         return ids
     }
 
+    /// Flattens active (non-archived, non-snoozed, non-scheduled-run) threads in the exact top-to-bottom order
+    /// displayed in the Morph Code sidebar: pinned section first, then each folder project in `projects` order,
+    /// with every section sorted by `nestedByTriage`.
+    public static func sidebarNavigationOrder(
+        threads: [CodeThread],
+        projects: [CodeProject],
+        listedUnder: [String: String],
+        excludingThreadIds: Set<String> = [],
+        signals: (CodeThread) -> CodeThreadSignals,
+        stickyThreadId: String? = nil,
+        stickyStatus: CodeThreadVisualStatus? = nil,
+        now: Date = Date()
+    ) -> [CodeThread] {
+        let pinnedSection = pinnedSectionIds(in: threads)
+        let pinnedCandidates = threads.filter {
+            pinnedSection.contains($0.id)
+                && !excludingThreadIds.contains($0.id)
+                && $0.isActiveForTriage(now: now)
+        }
+        var ordered: [CodeThread] = []
+        ordered.reserveCapacity(threads.count)
+        var seen = Set<String>()
+
+        for entry in nestedByTriage(
+            pinnedCandidates,
+            signals: signals,
+            stickyThreadId: stickyThreadId,
+            stickyStatus: stickyStatus
+        ) {
+            if seen.insert(entry.thread.id).inserted {
+                ordered.append(entry.thread)
+            }
+        }
+
+        let hiddenInProjects = excludingThreadIds.union(pinnedSection)
+        for project in projects {
+            let candidates = threads.filter {
+                listedUnder[$0.projectId] == project.id
+                    && !hiddenInProjects.contains($0.id)
+                    && $0.isActiveForTriage(now: now)
+            }
+            for entry in nestedByTriage(
+                candidates,
+                signals: signals,
+                stickyThreadId: stickyThreadId,
+                stickyStatus: stickyStatus
+            ) {
+                if seen.insert(entry.thread.id).inserted {
+                    ordered.append(entry.thread)
+                }
+            }
+        }
+        return ordered
+    }
+
+    /// Returns the previous (`delta < 0`) or next (`delta > 0`) thread relative to `currentId` in `ordered`,
+    /// wrapping around the ends. Returns `nil` when `ordered` is empty or the only thread is already selected.
+    public static func adjacentThread(
+        from currentId: String?,
+        in ordered: [CodeThread],
+        delta: Int
+    ) -> CodeThread? {
+        guard !ordered.isEmpty, delta != 0 else { return nil }
+        if let currentId, let idx = ordered.firstIndex(where: { $0.id == currentId }) {
+            guard ordered.count > 1 else { return nil }
+            let count = ordered.count
+            let nextIdx = ((idx + delta) % count + count) % count
+            return ordered[nextIdx]
+        }
+        return delta > 0 ? ordered.first : ordered.last
+    }
+
     /// The first thread up the delegation chain whose parent is not listed. A cycle in the chain ends at the last
     /// thread before it repeats.
     private static func topmostAncestor(of thread: CodeThread, in listed: [String: CodeThread]) -> CodeThread {
@@ -335,5 +488,108 @@ extension CodeProject {
         let moved = next.remove(at: from)
         next.insert(moved, at: to)
         return next
+    }
+
+    /// Returns true when dropping `sourceId` at boundary `insertionIndex` (`0...current.count`) changes the order.
+    public static func canReorder(current: [String], moving sourceId: String, toInsertionIndex insertionIndex: Int) -> Bool {
+        guard let from = current.firstIndex(of: sourceId) else { return false }
+        let clamped = min(max(insertionIndex, 0), current.count)
+        return clamped != from && clamped != from + 1
+    }
+
+    /// Moves `sourceId` to boundary `insertionIndex` (`0` = before the first folder, `current.count` = after the last),
+    /// returning the updated ordered project id list.
+    public static func reorderedIds(current: [String], moving sourceId: String, toInsertionIndex insertionIndex: Int) -> [String] {
+        guard let from = current.firstIndex(of: sourceId) else {
+            return current
+        }
+        let clamped = min(max(insertionIndex, 0), current.count)
+        guard clamped != from, clamped != from + 1 else {
+            return current
+        }
+        var next = current
+        let moved = next.remove(at: from)
+        let destination = from < clamped ? clamped - 1 : clamped
+        next.insert(moved, at: destination)
+        return next
+    }
+}
+
+/// Visual state of a sidebar project folder icon: open when expanded, filled-outline when collapsed with visible
+/// threads, and dimmed empty outline when collapsed with no visible threads.
+public enum CodeProjectFolderIconState: Equatable, Sendable {
+    case open
+    case closedWithThreads
+    case closedEmpty
+
+    public static func resolve(isExpanded: Bool, hasThreads: Bool) -> Self {
+        if isExpanded { return .open }
+        return hasThreads ? .closedWithThreads : .closedEmpty
+    }
+}
+
+/// Visual chrome for a Morph Code sidebar project header row.
+///
+/// Touch platforms always reveal the quick "new thread" button (since there is no pointer hover to discover it),
+/// while the row's hover highlight fill only appears during actual pointer hover and never while reordering.
+public struct CodeProjectHeaderChrome: Equatable, Sendable {
+    public let showsNewThreadButton: Bool
+    public let showsHoverBackground: Bool
+
+    public init(showsNewThreadButton: Bool, showsHoverBackground: Bool) {
+        self.showsNewThreadButton = showsNewThreadButton
+        self.showsHoverBackground = showsHoverBackground
+    }
+
+    public static func resolve(
+        isPointerHovered: Bool,
+        isTouchPlatform: Bool,
+        isDraggingAnyProject: Bool
+    ) -> Self {
+        guard !isDraggingAnyProject else {
+            return Self(showsNewThreadButton: false, showsHoverBackground: false)
+        }
+        return Self(
+            showsNewThreadButton: isTouchPlatform || isPointerHovered,
+            showsHoverBackground: isPointerHovered
+        )
+    }
+}
+
+/// Physical key-code fallback for Control-only Morph Code shortcuts (`⌃\``, `⌃⇧G`, `⌃⇧M`) when a non-ASCII
+/// keyboard layout (such as Korean 2-Set IME, where keyCode 50 emits `₩`, 5 emits `ㅎ`, and 46 emits `ㅡ`)
+/// prevents macOS menu key-equivalent matching from firing.
+///
+/// Returns `nil` when `charactersIgnoringModifiers` already matches the ASCII menu key equivalent so the SwiftUI
+/// `CommandMenu` shortcut handles it without double-firing.
+public enum MorphControlShortcutFallback: Equatable, Sendable {
+    case toggleTerminal
+    case openChanges
+    case openModelPicker
+
+    public static let ansiGraveKeyCode: UInt16 = 50
+    public static let ansiGKeyCode: UInt16 = 5
+    public static let ansiMKeyCode: UInt16 = 46
+
+    public static func resolve(
+        keyCode: UInt16,
+        control: Bool,
+        shift: Bool,
+        option: Bool,
+        command: Bool,
+        charactersIgnoringModifiers: String?
+    ) -> Self? {
+        guard control, !option, !command else { return nil }
+        let lower = charactersIgnoringModifiers?.lowercased()
+        switch keyCode {
+        case ansiGraveKeyCode where !shift:
+            return lower == "`" ? nil : .toggleTerminal
+        case ansiGKeyCode where shift:
+            return lower == "g" ? nil : .openChanges
+        case ansiMKeyCode where shift:
+            return lower == "m" ? nil : .openModelPicker
+        default:
+            return nil
+        }
     }
 }

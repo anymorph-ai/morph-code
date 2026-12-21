@@ -42,6 +42,8 @@ struct CodeWorkLogView: View {
                     CodeQuestionLine(block: block)
                 case .userInput(let block):
                     CodeUserInputLine(block: block)
+                case .compaction, .modelSwitch:
+                    EmptyView()
                 }
             }
         }
@@ -345,6 +347,8 @@ private struct CodeLiveWorkFeedView<UserInput: View>: View {
                 case .userInput(let block):
                     userInput(block)
                         .morphSubmitRise(distance: 14, initialScale: 1.0)
+                case .compaction, .modelSwitch:
+                    EmptyView()
                 }
             }
         }

@@ -18,4 +18,12 @@ final class CodeHarnessConfigTests: XCTestCase {
         XCTAssertEqual(CodeHarnessConfig.tokenLimitLabel(200_000), "200k")
         XCTAssertEqual(CodeHarnessConfig.tokenLimitLabel(1_000_000), "1M")
     }
+
+    func testAgyHarnessModeAlwaysResolvesToNative() {
+        let cfg = CodeHarnessConfig(providerHarnesses: ["claude": "morphcode", "codex": "native", "agy": "morphcode"])
+        XCTAssertEqual(cfg.harnessMode(for: "agy"), .native)
+        XCTAssertEqual(cfg.harnessMode(for: "AGY"), .native)
+        XCTAssertEqual(cfg.harnessMode(for: "claude"), .morphcode)
+        XCTAssertEqual(cfg.harnessMode(for: "codex"), .native)
+    }
 }

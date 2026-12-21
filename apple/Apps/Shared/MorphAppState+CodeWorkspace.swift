@@ -177,7 +177,7 @@ extension MorphAppState {
     public func codeNewThreadModeLabel(_ mode: CodeNewThreadMode) -> String {
         switch mode {
         case .local: return localDeviceDisplayName
-        case .worktree: return mode.label
+        case .worktree, .cloud: return mode.label
         }
     }
 

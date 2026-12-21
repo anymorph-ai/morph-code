@@ -743,4 +743,363 @@ final class ConversationScrollPolicyTests: XCTestCase {
         XCTAssertFalse(policy.followsLatest)
         XCTAssertEqual(cmd, .none)
     }
+
+    func testSmallUpwardTrackpadScrollWithinBottomToleranceStillDisengagesFollow() {
+        var policy = ConversationScrollPolicy()
+        let t0 = Date(timeIntervalSince1970: 16_000)
+
+        let atBottom = ConversationScrollPolicy.Metrics(
+            contentHeight: 2000,
+            containerHeight: 700,
+            topInset: 0,
+            bottomInset: 100,
+            offset: 1300
+        )
+        _ = policy.geometryChanged(
+            from: atBottom,
+            to: atBottom,
+            now: t0,
+            isUserInteracting: false,
+            isProgrammaticAnimating: false,
+            reduceMotion: false
+        )
+        XCTAssertTrue(policy.followsLatest)
+
+        // First 2pt of a gentle trackpad upward scroll still lies inside bottomTolerance (4pt),
+        // yet active upward interaction must immediately disengage auto-follow.
+        let nudgedUp = ConversationScrollPolicy.Metrics(
+            contentHeight: 2000,
+            containerHeight: 700,
+            topInset: 0,
+            bottomInset: 100,
+            offset: 1298
+        )
+        let cmd = policy.geometryChanged(
+            from: atBottom,
+            to: nudgedUp,
+            now: t0.addingTimeInterval(0.008),
+            isUserInteracting: true,
+            isProgrammaticAnimating: false,
+            reduceMotion: false
+        )
+        XCTAssertFalse(policy.followsLatest)
+        XCTAssertEqual(cmd, .none)
+    }
+
+    func testUpwardTrackpadScrollFromBottomOverscrollDisengagesFollow() {
+        var policy = ConversationScrollPolicy()
+        let t0 = Date(timeIntervalSince1970: 16_500)
+
+        let overscrolledBottom = ConversationScrollPolicy.Metrics(
+            contentHeight: 2000,
+            containerHeight: 700,
+            topInset: 0,
+            bottomInset: 100,
+            offset: 1318
+        )
+        _ = policy.geometryChanged(
+            from: overscrolledBottom,
+            to: overscrolledBottom,
+            now: t0,
+            isUserInteracting: true,
+            isProgrammaticAnimating: false,
+            reduceMotion: false
+        )
+
+        let pullingUp = ConversationScrollPolicy.Metrics(
+            contentHeight: 2000,
+            containerHeight: 700,
+            topInset: 0,
+            bottomInset: 100,
+            offset: 1308
+        )
+        let cmd = policy.geometryChanged(
+            from: overscrolledBottom,
+            to: pullingUp,
+            now: t0.addingTimeInterval(0.016),
+            isUserInteracting: true,
+            isProgrammaticAnimating: false,
+            reduceMotion: false
+        )
+        XCTAssertFalse(policy.followsLatest)
+        XCTAssertEqual(cmd, .none)
+    }
+
+    func testStreamingGrowthDoesNotSnapToBottomDuringActiveUserInteractionOrDeceleration() {
+        var policy = ConversationScrollPolicy()
+        let t0 = Date(timeIntervalSince1970: 17_000)
+
+        let atBottom = ConversationScrollPolicy.Metrics(
+            contentHeight: 2000,
+            containerHeight: 700,
+            topInset: 0,
+            bottomInset: 100,
+            offset: 1300
+        )
+        _ = policy.geometryChanged(
+            from: atBottom,
+            to: atBottom,
+            now: t0,
+            isUserInteracting: false,
+            isProgrammaticAnimating: false,
+            reduceMotion: false
+        )
+
+        // Streaming adds lines while the member has fingers on the trackpad (moved == 0, isUserInteracting == true).
+        let streamedWhileTouching = ConversationScrollPolicy.Metrics(
+            contentHeight: 2048,
+            containerHeight: 700,
+            topInset: 0,
+            bottomInset: 100,
+            offset: 1300
+        )
+        let duringTouchCmd = policy.geometryChanged(
+            from: atBottom,
+            to: streamedWhileTouching,
+            now: t0.addingTimeInterval(0.06),
+            isUserInteracting: true,
+            isProgrammaticAnimating: false,
+            reduceMotion: false
+        )
+        XCTAssertEqual(duringTouchCmd, .none)
+        XCTAssertTrue(policy.followsLatest)
+
+        // Once interaction ends, settleIfNeeded catches up to the bottom cleanly.
+        let afterLiftCmd = policy.settleIfNeeded(
+            now: t0.addingTimeInterval(0.12),
+            isUserInteracting: false,
+            isProgrammaticAnimating: false,
+            reduceMotion: false
+        )
+        XCTAssertEqual(afterLiftCmd, .jumpToBottom)
+    }
+
+    func testJumpToTopDisengagesFollowAndShowsJumpButtonWhileStreaming() {
+        var policy = ConversationScrollPolicy()
+        let t0 = Date(timeIntervalSince1970: 18_000)
+
+        let atBottom = ConversationScrollPolicy.Metrics(
+            contentHeight: 3000,
+            containerHeight: 700,
+            topInset: 40,
+            bottomInset: 100,
+            offset: 2260
+        )
+        _ = policy.geometryChanged(
+            from: atBottom,
+            to: atBottom,
+            now: t0,
+            isUserInteracting: false,
+            isProgrammaticAnimating: false,
+            reduceMotion: false
+        )
+        XCTAssertTrue(policy.followsLatest)
+
+        let jumpCmd = policy.jumpToTopRequested(now: t0.addingTimeInterval(0.05), reduceMotion: false)
+        XCTAssertEqual(jumpCmd, .animateToTop)
+        XCTAssertFalse(policy.followsLatest)
+
+        let atTopWithStreaming = ConversationScrollPolicy.Metrics(
+            contentHeight: 3200,
+            containerHeight: 700,
+            topInset: 40,
+            bottomInset: 100,
+            offset: -40
+        )
+        let afterTopCmd = policy.geometryChanged(
+            from: atBottom,
+            to: atTopWithStreaming,
+            now: t0.addingTimeInterval(0.25),
+            isUserInteracting: false,
+            isProgrammaticAnimating: false,
+            reduceMotion: false
+        )
+        XCTAssertEqual(afterTopCmd, .none)
+        XCTAssertFalse(policy.followsLatest)
+        XCTAssertTrue(policy.showsJumpToLatestButton)
+
+        // Pressing ⌘↓ immediately resumes following and scrolls back to the latest message.
+        let backDownCmd = policy.jumpToLatestTapped(reduceMotion: false)
+        XCTAssertEqual(backDownCmd, .animateToBottom)
+        XCTAssertTrue(policy.followsLatest)
+        XCTAssertFalse(policy.showsJumpToLatestButton)
+    }
+
+    func testJumpToTopRespectsReduceMotionAndNoOpsOnNonScrollableConversation() {
+        var shortPolicy = ConversationScrollPolicy()
+        let t0 = Date(timeIntervalSince1970: 18_500)
+        let shortMetrics = ConversationScrollPolicy.Metrics(
+            contentHeight: 300,
+            containerHeight: 700,
+            topInset: 40,
+            bottomInset: 100,
+            offset: -40
+        )
+        _ = shortPolicy.geometryChanged(
+            from: shortMetrics,
+            to: shortMetrics,
+            now: t0,
+            isUserInteracting: false,
+            isProgrammaticAnimating: false,
+            reduceMotion: false
+        )
+        XCTAssertEqual(shortPolicy.jumpToTopRequested(now: t0.addingTimeInterval(0.1), reduceMotion: false), .none)
+        XCTAssertTrue(shortPolicy.followsLatest, "Non-scrollable conversation must keep following future messages")
+
+        var tallPolicy = ConversationScrollPolicy()
+        let tallMetrics = ConversationScrollPolicy.Metrics(
+            contentHeight: 2400,
+            containerHeight: 700,
+            topInset: 0,
+            bottomInset: 100,
+            offset: 1700
+        )
+        _ = tallPolicy.geometryChanged(
+            from: tallMetrics,
+            to: tallMetrics,
+            now: t0,
+            isUserInteracting: false,
+            isProgrammaticAnimating: false,
+            reduceMotion: true
+        )
+        XCTAssertEqual(tallPolicy.jumpToTopRequested(now: t0.addingTimeInterval(0.1), reduceMotion: true), .jumpToTop)
+        XCTAssertFalse(tallPolicy.followsLatest)
+    }
+
+    func testInitialOpenLayoutGrowthDriftDoesNotDisengageFollowWhileUserScrollUpAlwaysWins() {
+        var policy = ConversationScrollPolicy()
+        let t0 = Date(timeIntervalSince1970: 20_000)
+
+        // Switching to a new conversation arms the initial settle window.
+        XCTAssertEqual(policy.conversationChanged(now: t0), .jumpToBottom)
+        XCTAssertTrue(policy.followsLatest)
+
+        // Frame 1: Initial viewport height before WebKit/LazyVStack finishes sizing rows.
+        let frame1 = ConversationScrollPolicy.Metrics(
+            contentHeight: 900,
+            containerHeight: 600,
+            topInset: 0,
+            bottomInset: 0,
+            offset: 300
+        )
+        _ = policy.geometryChanged(
+            from: frame1,
+            to: frame1,
+            now: t0.addingTimeInterval(0.02),
+            isUserInteracting: false,
+            isProgrammaticAnimating: false,
+            reduceMotion: false
+        )
+
+        // Frame 2 (within initial settle window): content grows as WebKit/rows expand and SwiftUI shifts offset
+        // slightly upward (-12pt) without user interaction. Must stay pinned and jump to the new bottom.
+        let frame2 = ConversationScrollPolicy.Metrics(
+            contentHeight: 1600,
+            containerHeight: 600,
+            topInset: 0,
+            bottomInset: 0,
+            offset: 288
+        )
+        let settleCmd = policy.geometryChanged(
+            from: frame1,
+            to: frame2,
+            now: t0.addingTimeInterval(0.15),
+            isUserInteracting: false,
+            isProgrammaticAnimating: false,
+            reduceMotion: false
+        )
+        XCTAssertTrue(policy.followsLatest, "Non-interactive layout drift during initial settle must not disengage auto-follow")
+        XCTAssertEqual(settleCmd, .jumpToBottom)
+
+        // Frame 3: User actively scrolls upward during the settle window -> user always wins immediately.
+        let userUp = ConversationScrollPolicy.Metrics(
+            contentHeight: 1600,
+            containerHeight: 600,
+            topInset: 0,
+            bottomInset: 0,
+            offset: 950
+        )
+        let landedAtBottom = ConversationScrollPolicy.Metrics(
+            contentHeight: 1600,
+            containerHeight: 600,
+            topInset: 0,
+            bottomInset: 0,
+            offset: 1000
+        )
+        let userCmd = policy.geometryChanged(
+            from: landedAtBottom,
+            to: userUp,
+            now: t0.addingTimeInterval(0.25),
+            isUserInteracting: true,
+            isProgrammaticAnimating: false,
+            reduceMotion: false
+        )
+        XCTAssertFalse(policy.followsLatest, "Active user scroll up must immediately disengage follow even during initial settle")
+        XCTAssertEqual(userCmd, .none)
+    }
+
+    func testShouldAnchorSizeChangesToBottomFollowsLifecycleAndDisarmsForScrollUpAndSubmitGlide() {
+        var policy = ConversationScrollPolicy()
+        let t0 = Date(timeIntervalSince1970: 21_000)
+
+        // Fresh conversation entry anchors size/inset changes synchronously to bottom.
+        _ = policy.conversationChanged(now: t0)
+        XCTAssertTrue(policy.shouldAnchorSizeChangesToBottom(now: t0, reduceMotion: false))
+
+        let atBottom = ConversationScrollPolicy.Metrics(
+            contentHeight: 3276,
+            containerHeight: 692,
+            topInset: 62,
+            bottomInset: 120,
+            offset: 2522
+        )
+        _ = policy.geometryChanged(
+            from: atBottom,
+            to: atBottom,
+            now: t0.addingTimeInterval(0.05),
+            isUserInteracting: false,
+            isProgrammaticAnimating: false,
+            reduceMotion: false
+        )
+        XCTAssertTrue(policy.shouldAnchorSizeChangesToBottom(now: t0.addingTimeInterval(0.05), reduceMotion: false))
+
+        // Submitting a prompt disarms synchronous size anchoring while the smooth glide runs,
+        // then re-arms once the glide completes.
+        _ = policy.submitTriggered(now: t0.addingTimeInterval(0.1), reduceMotion: false)
+        XCTAssertFalse(policy.shouldAnchorSizeChangesToBottom(now: t0.addingTimeInterval(0.15), reduceMotion: false))
+        XCTAssertTrue(policy.shouldAnchorSizeChangesToBottom(now: t0.addingTimeInterval(0.15), reduceMotion: true))
+        XCTAssertTrue(policy.shouldAnchorSizeChangesToBottom(now: t0.addingTimeInterval(0.70), reduceMotion: false))
+
+        // Scrolling up immediately disarms size anchoring so streaming never pulls the reader back down.
+        let scrolledUp = ConversationScrollPolicy.Metrics(
+            contentHeight: 3276,
+            containerHeight: 692,
+            topInset: 62,
+            bottomInset: 120,
+            offset: 1800
+        )
+        _ = policy.geometryChanged(
+            from: atBottom,
+            to: scrolledUp,
+            now: t0.addingTimeInterval(1.0),
+            isUserInteracting: true,
+            isProgrammaticAnimating: false,
+            reduceMotion: false
+        )
+        XCTAssertFalse(policy.shouldAnchorSizeChangesToBottom(now: t0.addingTimeInterval(1.05), reduceMotion: false))
+
+        // Tapping jump-to-latest re-arms bottom anchoring.
+        _ = policy.jumpToLatestTapped(reduceMotion: false)
+        XCTAssertTrue(policy.shouldAnchorSizeChangesToBottom(now: t0.addingTimeInterval(1.10), reduceMotion: false))
+
+        // History prepend and saved-offset anchor restore keep size anchoring disarmed.
+        policy.setHistoryPrependInProgress(true, now: t0.addingTimeInterval(2.0))
+        XCTAssertFalse(policy.shouldAnchorSizeChangesToBottom(now: t0.addingTimeInterval(2.05), reduceMotion: false))
+        policy.setHistoryPrependInProgress(false, now: t0.addingTimeInterval(2.1))
+        XCTAssertFalse(policy.shouldAnchorSizeChangesToBottom(now: t0.addingTimeInterval(2.2), reduceMotion: false))
+
+        _ = policy.conversationChanged(now: t0.addingTimeInterval(3.0))
+        policy.pauseFollowForAnchor(now: t0.addingTimeInterval(3.01))
+        XCTAssertFalse(policy.shouldAnchorSizeChangesToBottom(now: t0.addingTimeInterval(3.05), reduceMotion: false))
+    }
 }

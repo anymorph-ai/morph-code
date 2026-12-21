@@ -1,4 +1,10 @@
 import Foundation
+import CryptoKit
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// The launchd agent that runs this Mac's local `morphcode` daemon apart from the app.
 /// The daemon executes turns and persists workspace state, so running turns continue if the app quits
@@ -51,13 +57,98 @@ public enum MacBridgeAgent {
         return path.hasPrefix("/Applications/") || path.hasPrefix(userApps + "/")
     }
 
-    /// Lightweight fingerprint (`<size>:<mtime>`) for detecting when an app update replaced the bundled binary.
+    /// Info.plist key recording the pre-signing SHA-256 of the bundled `morphcode` Go binary.
+    public static let bundledBinarySHAInfoKey = "MorphCodeBinarySHA256"
+
+    /// Filesystem identity (`<dev>:<ino>`) matching Go's `ExecutableIdentity.ID` on Unix so Morph Code.app and
+    /// `morphcode /health` can detect when an `.app` bundle replacement unlinked the running helper's vnode.
+    public static func fileIdentity(atPath path: String) -> String? {
+        #if canImport(Darwin) || canImport(Glibc)
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        return "\(st.st_dev):\(st.st_ino)"
+        #else
+        return nil
+        #endif
+    }
+
+    /// Content fingerprint (`sha256:<hex>`) of a binary on disk.
     public static func binaryStamp(atPath path: String) -> String? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let size = attrs[.size] as? NSNumber,
-              let modified = attrs[.modificationDate] as? Date
-        else { return nil }
-        return "\(size.int64Value):\(Int64(modified.timeIntervalSince1970))"
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = (try? handle.read(upToCount: 65_536)) ?? nil
+            guard let chunk, !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
+        }
+        let digest = hasher.finalize()
+        return "sha256:" + digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Stamp for the bundled `morphcode` helper combining its filesystem identity (`inode:<dev>:<ino>`) with the
+    /// unsigned build SHA-256 stored in `Info.plist` (or file SHA-256 fallback).
+    public static func bundledBinaryStamp(bundleInfo: [String: Any]?, binaryPath: String) -> String? {
+        let contentHash: String?
+        if let raw = (bundleInfo?[bundledBinarySHAInfoKey] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            let lowered = raw.lowercased()
+            contentHash = lowered.hasPrefix("sha256:") ? lowered : "sha256:\(lowered)"
+        } else {
+            contentHash = binaryStamp(atPath: binaryPath)
+        }
+        if let id = fileIdentity(atPath: binaryPath) {
+            if let contentHash {
+                return "inode:\(id)|\(contentHash)"
+            }
+            return "inode:\(id)"
+        }
+        return contentHash
+    }
+
+    /// Action `Morph Code.app` should take to keep the launchd daemon aligned with the installed app bundle.
+    public enum BundledBridgeSyncDecision: Equatable, Sendable {
+        case upToDate
+        case refreshStampOnly
+        case upgradeDeferredIfBusy
+        case restartImmediatelyForReplacedBinary
+    }
+
+    public static func bundledBridgeSyncDecision(
+        existingProgram: String?,
+        bundledBinary: String,
+        currentStamp: String?,
+        storedStamp: String?,
+        onDiskFileIdentity: String?,
+        runningHealth: CodeDaemonHealth?
+    ) -> BundledBridgeSyncDecision {
+        if existingProgram != bundledBinary {
+            if runningHealth?.executableStale == true {
+                return .restartImmediatelyForReplacedBinary
+            }
+            return .upgradeDeferredIfBusy
+        }
+
+        if runningHealth?.executableStale == true {
+            return .restartImmediatelyForReplacedBinary
+        }
+
+        if let runningID = runningHealth?.executableIdentity?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !runningID.isEmpty,
+           let onDiskID = onDiskFileIdentity?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !onDiskID.isEmpty {
+            if runningID != onDiskID {
+                return .restartImmediatelyForReplacedBinary
+            }
+            if let currentStamp, storedStamp != currentStamp {
+                return .refreshStampOnly
+            }
+            return .upToDate
+        }
+
+        guard let currentStamp else { return .upToDate }
+        return storedStamp == currentStamp ? .upToDate : .restartImmediatelyForReplacedBinary
     }
 
     /// Returns true when the bundled `morphcode` inside an installed `Morph Code.app` should replace or restart the
@@ -85,8 +176,17 @@ public enum MacBridgeAgent {
             "/usr/local/bin/morphcode",
             "/opt/homebrew/bin/morphcode",
         ])
-        if let bundleURL, !isStableBundleLocation(bundleURL, home: home) {
-            candidates.append(bundledBinaryPath(bundleURL: bundleURL))
+        return candidates
+    }
+
+    /// Candidates when launching the local daemon directly as a child process (never persisted in launchd).
+    public static func directProcessBinaryCandidates(home: URL, bundleURL: URL? = nil) -> [String] {
+        var candidates = binaryCandidates(home: home, bundleURL: bundleURL)
+        if let bundleURL {
+            let bundled = bundledBinaryPath(bundleURL: bundleURL)
+            if !candidates.contains(bundled) {
+                candidates.append(bundled)
+            }
         }
         return candidates
     }
@@ -97,7 +197,14 @@ public enum MacBridgeAgent {
         var folders: [String] = []
         let shellFolders = (shellPath ?? "").split(separator: ":").map(String.init)
         let binaryFolder = URL(fileURLWithPath: binaryPath).deletingLastPathComponent().path
-        for folder in shellFolders + [binaryFolder, home.appendingPathComponent(".local/bin").path] + fallbackPath {
+        let userToolFolders = [
+            home.appendingPathComponent(".local/bin").path,
+            home.appendingPathComponent(".local/share/mise/shims").path,
+            home.appendingPathComponent("go/bin").path,
+            home.appendingPathComponent(".cargo/bin").path,
+            home.appendingPathComponent(".bun/bin").path,
+        ]
+        for folder in shellFolders + [binaryFolder] + userToolFolders + fallbackPath {
             let trimmed = folder.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty, !folders.contains(trimmed) {
                 folders.append(trimmed)
@@ -117,7 +224,11 @@ public enum MacBridgeAgent {
             "ThrottleInterval": 10,
             "ProcessType": "Interactive",
             "WorkingDirectory": home.path,
-            "EnvironmentVariables": ["PATH": path, "HOME": home.path],
+            "EnvironmentVariables": [
+                "PATH": path,
+                "HOME": home.path,
+                "MORPHCODE_LAUNCHD_MANAGED": "1",
+            ],
             "StandardOutPath": log,
             "StandardErrorPath": log,
         ]
@@ -140,5 +251,74 @@ public enum MacBridgeAgent {
             return program
         }
         return (dictionary["ProgramArguments"] as? [String])?.first
+    }
+
+    /// Restarts an already-loaded launchd agent in place via `kickstart -k` when the plist bytes did not change,
+    /// or falls back to a full `reloadLaunchAgent` when the plist changed or the service is not yet loaded.
+    public static func restartOrReloadLaunchAgent(
+        domain: String,
+        label: String = MacBridgeAgent.label,
+        plistPath: String,
+        plistChanged: Bool,
+        teardownAttempts: Int = 20,
+        bootstrapAttempts: Int = 8,
+        pollInterval: Duration = .milliseconds(250),
+        run: @Sendable ([String]) async -> Int32,
+        sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    ) async -> Bool {
+        let service = "\(domain)/\(label)"
+        if !plistChanged, await run(["print", service]) == 0 {
+            if await run(["kickstart", "-k", service]) == 0 {
+                return true
+            }
+        }
+        return await reloadLaunchAgent(
+            domain: domain,
+            label: label,
+            plistPath: plistPath,
+            teardownAttempts: teardownAttempts,
+            bootstrapAttempts: bootstrapAttempts,
+            pollInterval: pollInterval,
+            run: run,
+            sleep: sleep
+        )
+    }
+
+    /// Reloads a launchd agent cleanly after its plist is updated: sends `bootout`, waits until launchd finishes
+    /// tearing down the old service, retries `bootstrap` with backoff, and ensures the service is started.
+    public static func reloadLaunchAgent(
+        domain: String,
+        label: String = MacBridgeAgent.label,
+        plistPath: String,
+        teardownAttempts: Int = 20,
+        bootstrapAttempts: Int = 8,
+        pollInterval: Duration = .milliseconds(250),
+        run: @Sendable ([String]) async -> Int32,
+        sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    ) async -> Bool {
+        let service = "\(domain)/\(label)"
+        _ = await run(["bootout", service])
+
+        for _ in 0..<max(1, teardownAttempts) {
+            if await run(["print", service]) != 0 {
+                break
+            }
+            await sleep(pollInterval)
+        }
+
+        for attempt in 0..<max(1, bootstrapAttempts) {
+            if await run(["bootstrap", domain, plistPath]) == 0 {
+                _ = await run(["kickstart", service])
+                return true
+            }
+            if await run(["print", service]) == 0 {
+                _ = await run(["kickstart", "-k", service])
+                return true
+            }
+            if attempt + 1 < bootstrapAttempts {
+                await sleep(pollInterval)
+            }
+        }
+        return false
     }
 }

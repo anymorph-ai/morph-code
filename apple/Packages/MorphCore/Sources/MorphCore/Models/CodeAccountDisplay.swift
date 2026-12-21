@@ -16,12 +16,41 @@ public enum CodeDateParser {
 public extension CodeAccountView {
     /// Whether the account has 5-hour and 7-day usage windows to read.
     var hasQuotaWindows: Bool {
-        provider != "deepseek" && provider != "venice"
+        provider != "deepseek"
     }
 
-    /// Whether routing passes the account over for now: it failed its health check or waits out a cooldown.
+    /// Whether the account carries an active temporary cooldown timestamp (`cooldownUntil`).
+    private var hasActiveCooldownTimer: Bool {
+        !(cooldownUntil ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var hasLastError: Bool {
+        !(lastError ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Whether the account is waiting out a temporary cooldown timer or failed its health check.
     var isCoolingDown: Bool {
-        !healthy || !(cooldownUntil ?? "").isEmpty
+        !healthy || hasActiveCooldownTimer
+    }
+
+    /// Whether the provider holds the account until its owner passes an identity check, such as Google's
+    /// "Verify your account" for Antigravity.
+    var awaitsVerification: Bool {
+        needsVerification == true
+    }
+
+    /// The page that lifts the identity check. Only a page on Google's sign-in host opens.
+    var verificationPage: URL? {
+        guard awaitsVerification,
+              let raw = verificationUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.hasPrefix("https://accounts.google.com/")
+        else { return nil }
+        return URL(string: raw)
+    }
+
+    /// Whether routing skips the account right now.
+    var isOutOfRouting: Bool {
+        paused || !healthy || awaitsVerification
     }
 
     /// The plan the way its provider writes it: "max_20x" reads "Max 20x" and "api" reads "API".

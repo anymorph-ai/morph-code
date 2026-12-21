@@ -16,6 +16,7 @@ public enum MorphMarkdownLayout {
         case images
         case rule
         case table
+        case math
 
         public static var bullet: BlockKind { .bullet(depth: 0) }
         public static var task: BlockKind { .task(depth: 0) }
@@ -23,6 +24,17 @@ public enum MorphMarkdownLayout {
 
         public var isList: Bool {
             listDepth != nil
+        }
+
+        /// A block drawn as its own box or band: a code block (or the link card one link becomes), a table, a quote or
+        /// pictures.
+        public var isBlockContainer: Bool {
+            switch self {
+            case .code, .table, .quote, .images, .math:
+                return true
+            default:
+                return false
+            }
         }
 
         public var listDepth: Int? {
@@ -72,47 +84,54 @@ public enum MorphMarkdownLayout {
                 return 8
             }
             switch level {
-            case 1: return 20
-            case 2: return 18
-            case 3: return 16
-            default: return 14
+            case 1: return 22
+            case 2: return 20
+            case 3: return 18
+            default: return 16
             }
 
         case .paragraph(let isStandaloneEmphasis) where isStandaloneEmphasis:
             if case .heading = previous {
-                return 6
+                return 7
             }
-            return 14
+            return 16
 
         default:
             break
         }
 
         if case .heading(let prevLevel) = previous {
-            return prevLevel >= 4 ? 5 : 6
+            if current.isBlockContainer {
+                return 10
+            }
+            return prevLevel >= 4 ? 6 : 7
         }
 
         if case .paragraph(let wasEmphasis) = previous, wasEmphasis {
-            return current.isList ? 5 : 4
+            // A boxed block keeps clear room under a lead line; only the lead's own body text hugs it.
+            if current.isBlockContainer {
+                return 10
+            }
+            return current.isList ? 6 : 5
         }
 
         if let prevDepth = previous.listDepth, let currDepth = current.listDepth {
             if currDepth > prevDepth {
-                return 4
+                return 5
             }
             if currDepth < prevDepth {
-                return 7
+                return 9
             }
-            return currDepth > 0 ? 4 : 5
+            return currDepth > 0 ? 5 : 7
         }
 
         switch current {
         case .rule:
-            return 12
-        case .code, .table, .quote, .images:
-            return 11
+            return 14
+        case .code, .table, .quote, .images, .math:
+            return 14
         case .paragraph, .bullet, .task, .numbered, .heading:
-            return 11
+            return 14
         }
     }
 
@@ -246,11 +265,21 @@ public enum MorphMarkdownLayout {
 
     /// Returns true for Markdown thematic breaks (`---`, `***`, `___`, with optional spaces).
     public static func isHorizontalRule(_ trimmed: String) -> Bool {
-        let compact = trimmed.filter { $0 != " " && $0 != "\t" }
-        guard compact.count >= 3, let first = compact.first, first == "-" || first == "*" || first == "_" else {
-            return false
+        var marker: UInt8 = 0
+        var count = 0
+        for b in trimmed.utf8 {
+            if b == 0x20 || b == 0x09 { continue }
+            if marker == 0 {
+                guard b == 0x2D || b == 0x2A || b == 0x5F else { return false } // '-', '*', '_'
+                marker = b
+                count = 1
+            } else if b == marker {
+                count += 1
+            } else {
+                return false
+            }
         }
-        return compact.allSatisfy { $0 == first }
+        return count >= 3
     }
 
     /// Counts leading indentation columns (space = 1, tab = 2).
@@ -292,7 +321,15 @@ public enum MorphMarkdownLayout {
     /// particles without leaving any visible space or invisible character in the rendered `AttributedString`.
     private static let inlineDelimiterSentinel: Character = "\u{E000}"
 
-    private static func findClosingBacktickRun(in chars: [Character], after openEnd: Int, length: Int) -> Int? {
+    private static func findClosingBacktickRun(
+        in chars: [Character],
+        after openEnd: Int,
+        length: Int,
+        unmatchedLengths: inout Set<Int>
+    ) -> Int? {
+        if unmatchedLengths.contains(length) {
+            return nil
+        }
         var j = openEnd
         while j < chars.count {
             if chars[j] == "`" {
@@ -308,6 +345,7 @@ public enum MorphMarkdownLayout {
             }
             j += 1
         }
+        unmatchedLengths.insert(length)
         return nil
     }
 
@@ -395,10 +433,15 @@ public enum MorphMarkdownLayout {
         return nil
     }
 
-    /// Counts non-code, non-escaped exact `**` runs remaining on the current line starting at `start`.
-    private static func remainingDoubleStarCountOnLine(in chars: [Character], from start: Int) -> Int {
-        var count = 0
-        var j = start
+    /// Precomputes sorted indices of non-code, non-escaped exact `**` runs on the line starting at `lineStart`,
+    /// enabling O(log K) remaining-count checks instead of O(N) rescans per loose bold candidate.
+    private static func doubleStarPositionsOnLine(
+        in chars: [Character],
+        from lineStart: Int,
+        unmatchedBackticks: inout Set<Int>
+    ) -> [Int] {
+        var positions: [Int] = []
+        var j = lineStart
         while j < chars.count, chars[j] != "\n" {
             if chars[j] == "\\", j + 1 < chars.count {
                 j += 2
@@ -407,7 +450,7 @@ public enum MorphMarkdownLayout {
             if chars[j] == "`" {
                 var run = 0
                 while j + run < chars.count, chars[j + run] == "`" { run += 1 }
-                if let closeEnd = findClosingBacktickRun(in: chars, after: j + run, length: run) {
+                if let closeEnd = findClosingBacktickRun(in: chars, after: j + run, length: run, unmatchedLengths: &unmatchedBackticks) {
                     j = closeEnd
                 } else {
                     j += run
@@ -422,14 +465,28 @@ public enum MorphMarkdownLayout {
                 var run = 0
                 while j + run < chars.count, chars[j + run] == "*" { run += 1 }
                 if run == 2 {
-                    count += 1
+                    positions.append(j)
                 }
                 j += run
                 continue
             }
             j += 1
         }
-        return count
+        return positions
+    }
+
+    private static func countAtOrAfter(_ target: Int, in sortedPositions: [Int]) -> Int {
+        var low = 0
+        var high = sortedPositions.count
+        while low < high {
+            let mid = (low + high) / 2
+            if sortedPositions[mid] < target {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return sortedPositions.count - low
     }
 
     /// Trims accidental inner spaces in `** text **` spans (outside code spans) so CommonMark parses them
@@ -440,6 +497,10 @@ public enum MorphMarkdownLayout {
         var out = ""
         out.reserveCapacity(raw.count)
         var inBold = false
+        var unmatchedBackticks = Set<Int>()
+        var cachedLineStart = -1
+        var cachedDoubleStars: [Int] = []
+        var currentLineStart = 0
         var i = 0
         while i < chars.count {
             let c = chars[i]
@@ -449,6 +510,7 @@ public enum MorphMarkdownLayout {
                 }
                 out.append(c)
                 i += 1
+                currentLineStart = i
                 continue
             }
             if c == "\\", i + 1 < chars.count {
@@ -460,8 +522,11 @@ public enum MorphMarkdownLayout {
             if c == "`" {
                 var run = 0
                 while i + run < chars.count, chars[i + run] == "`" { run += 1 }
-                if let closeEnd = findClosingBacktickRun(in: chars, after: i + run, length: run) {
+                if let closeEnd = findClosingBacktickRun(in: chars, after: i + run, length: run, unmatchedLengths: &unmatchedBackticks) {
                     out.append(contentsOf: chars[i..<closeEnd])
+                    for k in i..<closeEnd where chars[k] == "\n" {
+                        currentLineStart = k + 1
+                    }
                     i = closeEnd
                 } else {
                     out.append(contentsOf: chars[i..<(i + run)])
@@ -501,7 +566,7 @@ public enum MorphMarkdownLayout {
                             if chars[j] == "`" {
                                 var codeRun = 0
                                 while j + codeRun < chars.count, chars[j + codeRun] == "`" { codeRun += 1 }
-                                if let closeEnd = findClosingBacktickRun(in: chars, after: j + codeRun, length: codeRun) {
+                                if let closeEnd = findClosingBacktickRun(in: chars, after: j + codeRun, length: codeRun, unmatchedLengths: &unmatchedBackticks) {
                                     j = closeEnd
                                     continue
                                 }
@@ -515,7 +580,15 @@ public enum MorphMarkdownLayout {
                                 var closeRun = 0
                                 while j + closeRun < chars.count, chars[j + closeRun] == "*" { closeRun += 1 }
                                 if closeRun == 2, j > i + 3, chars[j - 1] == " " {
-                                    let remaining = remainingDoubleStarCountOnLine(in: chars, from: j + 2)
+                                    if cachedLineStart != currentLineStart {
+                                        cachedLineStart = currentLineStart
+                                        cachedDoubleStars = doubleStarPositionsOnLine(
+                                            in: chars,
+                                            from: currentLineStart,
+                                            unmatchedBackticks: &unmatchedBackticks
+                                        )
+                                    }
+                                    let remaining = countAtOrAfter(j + 2, in: cachedDoubleStars)
                                     if remaining % 2 == 0 {
                                         foundClose = j
                                     }
@@ -565,11 +638,10 @@ public enum MorphMarkdownLayout {
         var tildeStack: [(start: Int, end: Int)] = []
         var underscoreStack: [(start: Int, end: Int)] = []
         var insertions: [(index: Int, text: String)] = []
+        var unmatchedBackticks = Set<Int>()
 
         func appendInsertion(at index: Int, text: String) {
-            if !insertions.contains(where: { $0.index == index && $0.text == text }) {
-                insertions.append((index, text))
-            }
+            insertions.append((index, text))
         }
 
         func recordFlankingSentinelIfNeeded(openerStart: Int, openerEnd: Int, closeStart: Int, closeEnd: Int) {
@@ -625,7 +697,7 @@ public enum MorphMarkdownLayout {
                 while i + run < chars.count, chars[i + run] == "`" {
                     run += 1
                 }
-                if let closeEnd = findClosingBacktickRun(in: chars, after: i + run, length: run) {
+                if let closeEnd = findClosingBacktickRun(in: chars, after: i + run, length: run, unmatchedLengths: &unmatchedBackticks) {
                     i = closeEnd
                 } else {
                     i += run
@@ -717,12 +789,20 @@ public enum MorphMarkdownLayout {
         }
 
         guard !insertions.isEmpty else { return input }
-        insertions.sort { $0.index < $1.index }
+        insertions.sort { lhs, rhs in
+            if lhs.index != rhs.index { return lhs.index < rhs.index }
+            return lhs.text < rhs.text
+        }
 
         var out = ""
         out.reserveCapacity(input.count + insertions.count * 2)
         var cursor = 0
+        var lastIndex = -1
+        var lastText = ""
         for ins in insertions {
+            if ins.index == lastIndex && ins.text == lastText { continue }
+            lastIndex = ins.index
+            lastText = ins.text
             if cursor < ins.index {
                 out.append(contentsOf: chars[cursor..<ins.index])
                 cursor = ins.index
@@ -744,6 +824,7 @@ public enum MorphMarkdownLayout {
         let chars = Array(raw)
         var out = ""
         out.reserveCapacity(raw.count + 4)
+        var unmatchedBackticks = Set<Int>()
 
         var i = 0
         while i < chars.count {
@@ -754,7 +835,7 @@ public enum MorphMarkdownLayout {
                 while i + run < chars.count, chars[i + run] == "`" {
                     run += 1
                 }
-                if let closeEnd = findClosingBacktickRun(in: chars, after: i + run, length: run) {
+                if let closeEnd = findClosingBacktickRun(in: chars, after: i + run, length: run, unmatchedLengths: &unmatchedBackticks) {
                     out.append(contentsOf: chars[i..<closeEnd])
                     i = closeEnd
                 } else {
@@ -814,30 +895,120 @@ public enum MorphMarkdownLayout {
         normalizeInlineEmphasis(escapeSingleTildeStrikethrough(raw))
     }
 
-    /// Removes temporary flanking-delimiter sentinels inserted by `normalizeInlineEmphasis`.
+    /// Removes temporary flanking-delimiter sentinels inserted by `normalizeInlineEmphasis` in linear time.
     public static func stripInlineSentinels(from attributed: inout AttributedString) {
         let tokens = ["\(inlineDelimiterSentinel) ", " \(inlineDelimiterSentinel)", "\(inlineDelimiterSentinel)"]
         for token in tokens {
-            while let range = attributed.range(of: token) {
+            var ranges: [Range<AttributedString.Index>] = []
+            var searchStart = attributed.startIndex
+            while searchStart < attributed.endIndex,
+                  let range = attributed[searchStart..<attributed.endIndex].range(of: token) {
+                ranges.append(range)
+                searchStart = range.upperBound
+            }
+            guard !ranges.isEmpty else { continue }
+            for range in ranges.reversed() {
                 attributed.removeSubrange(range)
             }
         }
     }
 
+    private final class InlineAttributedStringCache: @unchecked Sendable {
+        static let shared = InlineAttributedStringCache()
+
+        private struct Slot {
+            let key: ByteExactKey
+            var value: AttributedString?
+            var referenced: Bool
+        }
+
+        private let lock = NSLock()
+        private var indexByKey: [ByteExactKey: Int] = [:]
+        private var slots: [Slot] = []
+        private var clockHand: Int = 0
+        private let maxEntries = 2_048
+        private let maxCachedBytes = 16 * 1024
+
+        func get(_ raw: String) -> (hit: Bool, value: AttributedString?) {
+            guard raw.utf8.count <= maxCachedBytes else { return (false, nil) }
+            let key = ByteExactKey(raw, maxExactBytes: maxCachedBytes)
+            lock.lock()
+            defer { lock.unlock() }
+            guard let idx = indexByKey[key] else { return (false, nil) }
+            slots[idx].referenced = true
+            return (true, slots[idx].value)
+        }
+
+        func set(_ raw: String, value: AttributedString?) {
+            guard raw.utf8.count <= maxCachedBytes else { return }
+            let key = ByteExactKey(raw, maxExactBytes: maxCachedBytes)
+            lock.lock()
+            defer { lock.unlock() }
+            if let existing = indexByKey[key] {
+                slots[existing].value = value
+                slots[existing].referenced = true
+                return
+            }
+            if slots.count < maxEntries {
+                let idx = slots.count
+                slots.append(Slot(key: key, value: value, referenced: true))
+                indexByKey[key] = idx
+                return
+            }
+            // O(1) amortized Clock (Second-Chance) eviction — avoids O(N log N) sorting under lock.
+            while true {
+                if slots[clockHand].referenced {
+                    slots[clockHand].referenced = false
+                    clockHand += 1
+                    if clockHand == maxEntries { clockHand = 0 }
+                } else {
+                    let victimKey = slots[clockHand].key
+                    indexByKey.removeValue(forKey: victimKey)
+                    slots[clockHand] = Slot(key: key, value: value, referenced: true)
+                    indexByKey[key] = clockHand
+                    clockHand += 1
+                    if clockHand == maxEntries { clockHand = 0 }
+                    break
+                }
+            }
+        }
+
+        func clear() {
+            lock.lock()
+            indexByKey.removeAll(keepingCapacity: false)
+            slots.removeAll(keepingCapacity: false)
+            clockHand = 0
+            lock.unlock()
+        }
+    }
+
+    /// Clears the shared inline Markdown parse cache (e.g. under iOS memory pressure).
+    public static func clearInlineCache() {
+        InlineAttributedStringCache.shared.clear()
+    }
+
     /// Parses inline Markdown into an `AttributedString` with Korean/CJK flanking-emphasis support and
-    /// range-safe tilde handling.
+    /// range-safe tilde handling. Results are shared across prewarm, selectable views, find, and quote lookup.
     public static func parseInlineAttributedString(_ raw: String) -> AttributedString? {
+        let cached = InlineAttributedStringCache.shared.get(raw)
+        if cached.hit {
+            return cached.value
+        }
         let prepared = prepareInlineMarkdown(raw)
-        guard var attributed = try? AttributedString(
+        let parsed: AttributedString?
+        if var attributed = try? AttributedString(
             markdown: prepared,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) else {
-            return nil
+        ) {
+            if prepared.contains(inlineDelimiterSentinel) {
+                stripInlineSentinels(from: &attributed)
+            }
+            parsed = attributed
+        } else {
+            parsed = nil
         }
-        if prepared.contains(inlineDelimiterSentinel) {
-            stripInlineSentinels(from: &attributed)
-        }
-        return attributed
+        InlineAttributedStringCache.shared.set(raw, value: parsed)
+        return parsed
     }
 
     /// Minimum readable width per table column before switching to horizontal scrolling.
@@ -866,5 +1037,150 @@ public enum MorphMarkdownLayout {
     public static func tableNeedsHorizontalScroll(columnCount: Int, availableWidth: Double) -> Bool {
         guard availableWidth > 0, columnCount > 0 else { return false }
         return tableMinimumWidth(columnCount: columnCount) > availableWidth + 1
+    }
+
+    /// Precomputed horizontal-scroll metrics for a fenced code block so views can decide wrapping/scrolling
+    /// in O(1) without rescanning every Unicode scalar on each SwiftUI body pass.
+    public struct CodeBlockMetrics: Equatable, Sendable {
+        public let lineCount: Int
+        public let maxColumns: Double
+
+        public init(lineCount: Int, maxColumns: Double) {
+            self.lineCount = lineCount
+            self.maxColumns = maxColumns
+        }
+    }
+
+    public static func codeBlockMetrics(code: String) -> CodeBlockMetrics {
+        guard !code.isEmpty else { return CodeBlockMetrics(lineCount: 0, maxColumns: 0) }
+        var lineCount = 1
+        var currentColumns: Double = 0
+        var maxColumns: Double = 0
+        for scalar in code.unicodeScalars {
+            switch scalar.value {
+            case 0x0A: // '\n'
+                if currentColumns > maxColumns {
+                    maxColumns = currentColumns
+                }
+                currentColumns = 0
+                lineCount += 1
+            case 0x0D: // '\r'
+                continue
+            case 0x09: // '\t'
+                let colInt = Int(currentColumns.rounded(.down))
+                let rem = colInt % 4
+                currentColumns += Double(rem == 0 ? 4 : 4 - rem)
+            case 0x00..<0x80:
+                currentColumns += 1.0
+            case 0x1100...0x10FFFF:
+                currentColumns += 1.9
+            default:
+                currentColumns += 1.1
+            }
+        }
+        if currentColumns > maxColumns {
+            maxColumns = currentColumns
+        }
+        return CodeBlockMetrics(lineCount: lineCount, maxColumns: maxColumns)
+    }
+
+    public static func codeBlockNeedsHorizontalScroll(
+        metrics: CodeBlockMetrics,
+        fontSize: Double = 12,
+        availableWidth: Double
+    ) -> Bool {
+        guard availableWidth > 0, metrics.maxColumns > 0, fontSize > 0 else { return false }
+        let horizontalPadding = 24.0
+        let numbered = metrics.lineCount >= 3
+        let gutterWidth = numbered
+            ? (Double(String(metrics.lineCount).count) * fontSize * 0.62 + 2.0 + 12.0)
+            : 0.0
+        let charAdvance = fontSize * 0.64
+        let safetyMargin = 16.0
+        let estimatedWidth = horizontalPadding + gutterWidth + metrics.maxColumns * charAdvance + safetyMargin
+        return estimatedWidth > availableWidth
+    }
+
+    /// Estimates whether an unwrapped monospace fenced code block overflows `availableWidth` horizontally.
+    /// Uses a conservative column width (accounting for tabs, wide CJK/emoji scalars, line-number gutter, and padding)
+    /// so fitting blocks render directly without a nested horizontal `ScrollView` while overflowing lines never clip.
+    public static func codeBlockNeedsHorizontalScroll(
+        code: String,
+        fontSize: Double = 12,
+        availableWidth: Double
+    ) -> Bool {
+        guard availableWidth > 0, !code.isEmpty, fontSize > 0 else { return false }
+        return codeBlockNeedsHorizontalScroll(
+            metrics: codeBlockMetrics(code: code),
+            fontSize: fontSize,
+            availableWidth: availableWidth
+        )
+    }
+
+    /// Resolved outer dimensions for a horizontal-only scroll container hosting an unwrapped code block or wide table.
+    public struct HorizontalScrollContainerSize: Equatable, Sendable {
+        public let width: Double
+        public let height: Double
+
+        public init(width: Double, height: Double) {
+            self.width = width
+            self.height = height
+        }
+    }
+
+    /// Computes the outer frame size of a horizontal-only scroll container given the parent's width proposal and the
+    /// hosted content's ideal size. Reserves space for a legacy horizontal scroller only when one is actually shown so
+    /// the last code line or table row is never clipped.
+    public static func horizontalScrollContainerSize(
+        proposedWidth: Double?,
+        idealWidth: Double,
+        idealHeight: Double,
+        legacyHorizontalScrollerHeight: Double = 0,
+        autohidesScrollers: Bool = true
+    ) -> HorizontalScrollContainerSize {
+        let safeIdealWidth = idealWidth.isFinite ? max(0, idealWidth) : 0
+        let safeIdealHeight = idealHeight.isFinite ? max(0, idealHeight) : 0
+        let width: Double
+        if let proposedWidth, proposedWidth.isFinite, proposedWidth >= 0 {
+            width = proposedWidth
+        } else {
+            width = safeIdealWidth
+        }
+        let safeScrollerHeight = legacyHorizontalScrollerHeight.isFinite ? max(0, legacyHorizontalScrollerHeight) : 0
+        let reservesLegacyScroller = safeIdealHeight > 0
+            && safeScrollerHeight > 0
+            && (!autohidesScrollers || safeIdealWidth > width + 0.5)
+        let height = safeIdealHeight + (reservesLegacyScroller ? safeScrollerHeight : 0)
+        return HorizontalScrollContainerSize(width: width, height: height)
+    }
+
+    /// Whether a fenced code block's info string declares a Mermaid diagram (matching its first whitespace token).
+    public static func isMermaidLanguage(_ language: String?) -> Bool {
+        guard let firstToken = language?.split(whereSeparator: \.isWhitespace).first else {
+            return false
+        }
+        return firstToken.lowercased() == "mermaid"
+    }
+
+    /// Whether a fenced code block's info string declares a block math equation (`math` or `katex`).
+    public static func isMathLanguage(_ language: String?) -> Bool {
+        guard let firstToken = language?.split(whereSeparator: \.isWhitespace).first else {
+            return false
+        }
+        let lower = firstToken.lowercased()
+        return lower == "math" || lower == "katex"
+    }
+
+    /// Encodes a single string as a 1-element JSON array literal safe to inline inside an HTML `<script>` element.
+    public static func encodeJavaScriptStringLiteralArray(_ value: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+              let raw = String(data: data, encoding: .utf8) else {
+            return "[\"\"]"
+        }
+        return raw
+            .replacingOccurrences(of: "<", with: "\\u003c")
+            .replacingOccurrences(of: ">", with: "\\u003e")
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
     }
 }

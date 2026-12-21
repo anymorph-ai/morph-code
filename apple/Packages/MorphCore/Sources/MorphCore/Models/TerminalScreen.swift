@@ -1051,14 +1051,15 @@ public struct TerminalScreen: Sendable {
 // MARK: - Search and links
 
 extension TerminalScreen {
-    /// Where the query appears on the lines of `styledLines()`, scrollback included, top to bottom. Matches on a line
-    /// do not overlap.
-    public func search(query: String, caseSensitive: Bool = false) -> [TerminalSearchMatch] {
+    /// Searches precomputed styled lines without re-running `styledLines()`.
+    public static func search(in lines: [TerminalStyledLine], query: String, caseSensitive: Bool = false) -> [TerminalSearchMatch] {
         guard !query.isEmpty else { return [] }
         let options: NSString.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
         var matches: [TerminalSearchMatch] = []
-        for (lineIndex, line) in styledLines().enumerated() {
-            let text = line.text as NSString
+        for (lineIndex, line) in lines.enumerated() {
+            let plain = line.text
+            guard !plain.isEmpty else { continue }
+            let text = plain as NSString
             var searchStart = 0
             while searchStart < text.length {
                 let found = text.range(of: query, options: options, range: NSRange(location: searchStart, length: text.length - searchStart))
@@ -1070,20 +1071,50 @@ extension TerminalScreen {
         return matches
     }
 
+    /// Detects hyperlinks, URLs, and file paths on precomputed styled lines without re-running `styledLines()`.
+    public static func detectLinks(in lines: [TerminalStyledLine]) -> [TerminalLinkMatch] {
+        var links: [TerminalLinkMatch] = []
+        for (lineIndex, line) in lines.enumerated() {
+            var lineLinks = hyperlinkMatches(in: line, lineIndex: lineIndex)
+            let plain = line.text
+            guard !plain.isEmpty else {
+                if !lineLinks.isEmpty {
+                    links += lineLinks
+                }
+                continue
+            }
+            var textLinks: [TerminalLinkMatch] = []
+            if plain.utf8.contains(0x3A) && plain.contains("://") {
+                textLinks += urlMatches(in: plain, lineIndex: lineIndex)
+            }
+            if plain.utf8.contains(0x2E) {
+                textLinks += filePathMatches(in: plain, lineIndex: lineIndex)
+            }
+            if !textLinks.isEmpty {
+                for candidate in textLinks where !lineLinks.contains(where: { $0.overlaps(candidate) }) {
+                    lineLinks.append(candidate)
+                }
+            }
+            if lineLinks.count > 1 {
+                links += lineLinks.sorted { $0.utf16Location < $1.utf16Location }
+            } else if !lineLinks.isEmpty {
+                links += lineLinks
+            }
+        }
+        return links
+    }
+
+    /// Where the query appears on the lines of `styledLines()`, scrollback included, top to bottom. Matches on a line
+    /// do not overlap.
+    public func search(query: String, caseSensitive: Bool = false) -> [TerminalSearchMatch] {
+        Self.search(in: styledLines(), query: query, caseSensitive: caseSensitive)
+    }
+
     /// The links on the lines of `styledLines()`, top to bottom and left to right: OSC 8 hyperlinks first, then web
     /// addresses and file paths in the text outside them. A file path counts when it has a folder or a line number,
     /// such as `src/app.ts:12` or `main.swift:3:5`.
     public func detectLinks() -> [TerminalLinkMatch] {
-        var links: [TerminalLinkMatch] = []
-        for (lineIndex, line) in styledLines().enumerated() {
-            var lineLinks = Self.hyperlinkMatches(in: line, lineIndex: lineIndex)
-            let textLinks = Self.urlMatches(in: line.text, lineIndex: lineIndex) + Self.filePathMatches(in: line.text, lineIndex: lineIndex)
-            for candidate in textLinks where !lineLinks.contains(where: { $0.overlaps(candidate) }) {
-                lineLinks.append(candidate)
-            }
-            links += lineLinks.sorted { $0.utf16Location < $1.utf16Location }
-        }
-        return links
+        Self.detectLinks(in: styledLines())
     }
 
     /// http and https addresses up to the first space, quote or angle bracket.
