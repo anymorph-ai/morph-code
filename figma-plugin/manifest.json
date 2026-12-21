@@ -1,0 +1,19 @@
+{
+  "name": "Morph Figma Bridge",
+  "id": "morph-figma-bridge",
+  "api": "1.0.0",
+  "main": "code.js",
+  "ui": "ui.html",
+  "editorType": ["figma"],
+  "documentAccess": "dynamic-page",
+  "networkAccess": {
+    "allowedDomains": ["none"],
+    "devAllowedDomains": [
+      "http://localhost:4411",
+      "ws://localhost:4411",
+      "http://localhost:4419",
+      "ws://localhost:4419"
+    ],
+    "reasoning": "Connects to the local Morph Figma Bridge daemon over WebSocket to inspect, edit, and export Figma nodes."
+  }
+}

@@ -298,22 +298,3 @@ func prependMemoryPrefetchHints(req TurnRequest, promptText string) string {
 	}
 	return hints + "\n\n" + promptText
 }
-
-func canonicalPreviewTool(toolName, rawTitle string, inputMap map[string]any) string {
-	return ""
-}
-
-func extractToolPreviewByCanonical(canonical, rawText, inputJSON string) []model.ToolPreviewItem {
-	return nil
-}
-
-func extractToolPreview(toolName, rawTitle string, inputMap map[string]any, rawOutText, status string) []model.ToolPreviewItem {
-	return nil
-}
-
-func boundToolPreview(items []model.ToolPreviewItem) []model.ToolPreviewItem {
-	if len(items) > 10 {
-		return items[:10]
-	}
-	return items
-}

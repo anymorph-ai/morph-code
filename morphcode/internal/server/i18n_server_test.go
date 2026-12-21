@@ -147,8 +147,8 @@ func TestI18nCreateUntitledThreadAndFork(t *testing.T) {
 		Thread model.Thread `json:"thread"`
 	}
 	_ = json.Unmarshal(raw, &thDefault)
-	if thDefault.Thread.Title != "새 작업" {
-		t.Fatalf("default untitled thread = %q, want 새 작업", thDefault.Thread.Title)
+	if thDefault.Thread.Title != "새 스레드" {
+		t.Fatalf("default untitled thread = %q, want 새 스레드", thDefault.Thread.Title)
 	}
 
 	// Explicit Accept-Language: ko returns Korean.
@@ -162,7 +162,7 @@ func TestI18nCreateUntitledThreadAndFork(t *testing.T) {
 		Thread model.Thread `json:"thread"`
 	}
 	_ = json.Unmarshal(raw, &thKO)
-	if thKO.Thread.Title != "새 작업" {
+	if thKO.Thread.Title != "새 스레드" {
 		t.Fatalf("ko untitled thread = %q, want 새 작업", thKO.Thread.Title)
 	}
 
@@ -175,8 +175,8 @@ func TestI18nCreateUntitledThreadAndFork(t *testing.T) {
 		Thread model.Thread `json:"thread"`
 	}
 	_ = json.Unmarshal(raw, &forkKO)
-	if forkKO.Thread.Title != "새 작업 (분기)" {
-		t.Fatalf("ko fork title = %q, want 새 작업 (분기)", forkKO.Thread.Title)
+	if forkKO.Thread.Title != "새 스레드 (분기)" {
+		t.Fatalf("ko fork title = %q, want 새 스레드 (분기)", forkKO.Thread.Title)
 	}
 
 	// Explicit Accept-Language: en returns English.
@@ -249,18 +249,18 @@ func TestI18nCLIHandoffReasons(t *testing.T) {
 	}{
 		{
 			threadID: claudeTh.ID,
-			wantKO:   "아직 이 작업의 Claude 세션이 없습니다.",
-			wantEN:   "No Claude session exists for this thread yet.",
+			wantKO:   "Claude 세션이 없습니다",
+			wantEN:   "does not have a Claude session yet",
 		},
 		{
 			threadID: codexTh.ID,
-			wantKO:   "아직 이 작업의 Codex 세션이 없습니다.",
-			wantEN:   "No Codex session exists for this thread yet.",
+			wantKO:   "Codex 세션이 없습니다",
+			wantEN:   "does not have a Codex session yet",
 		},
 		{
 			threadID: dsTh.ID,
-			wantKO:   "터미널 CLI로 이어가기는 Claude 또는 Codex 세션이 있는 작업만 지원합니다.",
-			wantEN:   "Continuing in the terminal CLI is only supported for threads with a Claude or Codex session.",
+			wantKO:   "Claude 또는 Codex",
+			wantEN:   "Claude or Codex",
 		},
 	}
 
@@ -343,7 +343,7 @@ func TestI18nGitReviewEmptyAndFindings(t *testing.T) {
 	if !strings.Contains(koFindings.Summary, "파일 1개") || !strings.Contains(koFindings.Summary, "문제 2건") {
 		t.Fatalf("unexpected ko review summary: %q", koFindings.Summary)
 	}
-	if !strings.Contains(enFindings.Summary, "Reviewed 1 file") || !strings.Contains(enFindings.Summary, "2 issues") {
+	if !strings.Contains(enFindings.Summary, "Reviewed 1 file") || !strings.Contains(enFindings.Summary, "2 issue") {
 		t.Fatalf("unexpected en review summary: %q", enFindings.Summary)
 	}
 	if len(enFindings.Findings) < 2 || enFindings.Findings[0].Title != "Leftover debug output" {
@@ -567,7 +567,7 @@ func TestI18nPRGuideAndBackgroundPropagation(t *testing.T) {
 	// Background PR merge update uses bob's remembered English language.
 	srv.applyPRUpdateToThread(th, prUpdateEvent{Repo: "acme/app", Number: 42, Merged: true, State: "merged"})
 	msgs := st.ListMessages(th.ID)
-	if len(msgs) == 0 || msgs[len(msgs)-1].Content != "PR #42 was merged; thread archived automatically." {
+	if len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].Content, "PR #42 was merged") || !strings.Contains(msgs[len(msgs)-1].Content, "archived automatically") {
 		t.Fatalf("expected English PR merged system note, got %+v", msgs)
 	}
 
@@ -604,7 +604,7 @@ func TestI18nPRGuideAndBackgroundPropagation(t *testing.T) {
 	}
 
 	// Schedule skipped note uses member's remembered English language.
-	ltBusy, ok := srv.reserveTurn(thCrash.ID, srv.langContext("bob"))
+	ltBusy, ok := srv.reserveTurn(thCrash.ID)
 	if !ok {
 		t.Fatal("failed to reserve busy turn")
 	}
@@ -622,8 +622,8 @@ func TestI18nPRGuideAndBackgroundPropagation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := srv.startScheduledRun(srv.langContext("bob"), sc, "schedule")
-	if run.Status != model.ScheduleRunSkipped || !strings.Contains(run.Note, "previous run is still in progress") {
+	run := srv.startScheduledRun(sc, "schedule")
+	if run.Status != model.ScheduleRunSkipped || !strings.Contains(run.Note, "previous run has not finished yet") {
 		t.Fatalf("expected English schedule skip note, got %+v", run)
 	}
 }

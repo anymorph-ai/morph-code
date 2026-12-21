@@ -16,8 +16,8 @@ func TestBashGuardBlocksPatternAndMassKills(t *testing.T) {
 	blocked := []string{
 		// Real commands from morphcode session logs (2026-12-09/10).
 		`pkill -f "Google Chrome"`,
-		`cd /Users/tachyon/project/querying.ai && pkill -f "services/google-fallback/server.mjs"; pkill -f "Google Chrome"; sleep 4`,
-		`cd /Users/tachyon/project/querying.ai && pkill -f ab-bench.mjs; sleep 780; echo rested`,
+		`cd /tmp/project/demo && pkill -f "services/google-fallback/server.mjs"; pkill -f "Google Chrome"; sleep 4`,
+		`cd /tmp/project/demo && pkill -f ab-bench.mjs; sleep 780; echo rested`,
 		`pkill -x Morph`,
 		`killall node`,
 		`killall -9 "Google Chrome"`,

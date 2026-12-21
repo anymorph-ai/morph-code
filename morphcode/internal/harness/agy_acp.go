@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
@@ -41,6 +42,7 @@ type AgyACPAdapter struct {
 	warm       *warmAgyWorker
 	starting   chan struct{}
 	models     []string
+	modelsGen  atomic.Uint64
 }
 
 type agySessionMeta struct {
@@ -85,6 +87,7 @@ type agySessionState struct {
 	warningErr         string
 	title              string
 	toolBlocks         map[string]*model.TurnBlock
+	toolCanonical      map[string]string
 	meta               *agySessionMeta
 	contextUsed        int64
 	contextSize        int64
@@ -216,13 +219,17 @@ func (a *AgyACPAdapter) AvailableModels() []string {
 	return out
 }
 
-// WarmUp pre-starts a warm `agy acp` worker and discovers available models in the background.
-func (a *AgyACPAdapter) WarmUp(ctx context.Context, dataRoot string) {
-	ws := filepath.Join(dataRoot, "workspaces")
-	_ = os.MkdirAll(ws, 0o700)
-	req := TurnRequest{
-		DataRoot:      dataRoot,
-		WorkspacePath: ws,
+// ModelsGeneration returns a monotonic counter bumped whenever the live model list changes.
+func (a *AgyACPAdapter) ModelsGeneration() uint64 {
+	return a.modelsGen.Load()
+}
+
+// WarmUpWithRequest pre-starts a warm `agy acp` worker using req's settings and discovers live models.
+func (a *AgyACPAdapter) WarmUpWithRequest(ctx context.Context, req TurnRequest) {
+	if strings.TrimSpace(req.WorkspacePath) == "" {
+		ws := filepath.Join(req.DataRoot, "workspaces")
+		_ = os.MkdirAll(ws, 0o700)
+		req.WorkspacePath = ws
 	}
 	w, err := a.getOrStartWorker(req)
 	if err != nil {
@@ -231,18 +238,24 @@ func (a *AgyACPAdapter) WarmUp(ctx context.Context, dataRoot string) {
 	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	sessRaw, err := w.client.Call(probeCtx, "session/new", map[string]any{
-		"cwd":        ws,
+		"cwd":        req.WorkspacePath,
 		"mcpServers": []any{},
 	})
 	if err != nil {
 		return
 	}
-	meta := parseAgySessionNew(sessRaw, ws)
+	meta := parseAgySessionNew(sessRaw, req.WorkspacePath)
 	if len(meta.availableModels) > 0 {
 		a.mu.Lock()
 		a.models = meta.availableModels
 		a.mu.Unlock()
+		a.modelsGen.Add(1)
 	}
+}
+
+// WarmUp pre-starts a warm `agy acp` worker and discovers available models in the background.
+func (a *AgyACPAdapter) WarmUp(ctx context.Context, dataRoot string) {
+	a.WarmUpWithRequest(ctx, TurnRequest{DataRoot: dataRoot})
 }
 
 func (a *AgyACPAdapter) getOrStartWorker(req TurnRequest) (*warmAgyWorker, error) {
@@ -554,6 +567,18 @@ func (a *AgyACPAdapter) handleAgyNotification(w *warmAgyWorker, method string, p
 			tKind := agyToolKind(update.Kind, update.Name, update.Title)
 			tProvider := webToolProvider(update.Name, update.Title)
 			title := humanizeAgyTitle(tKind, update.Name, update.Title, inputMap)
+			if pluginTool, effInput, ok := unwrapMorphPluginCall(update.Name, update.Title, inputMap); ok {
+				pLabel, pKind, pProv := describeMorphPluginTool(pluginTool, effInput)
+				if pLabel != "" {
+					title = pLabel
+				}
+				if pKind != "" && pKind != model.ToolKindOther {
+					tKind = pKind
+				}
+				if pProv != "" {
+					tProvider = pProv
+				}
+			}
 			blk = &model.TurnBlock{
 				ID:           "blk-" + sanitizeIdentifier(callID),
 				Kind:         kind,
@@ -572,6 +597,18 @@ func (a *AgyACPAdapter) handleAgyNotification(w *warmAgyWorker, method string, p
 		if update.Kind != "" || update.Name != "" || update.Title != "" || len(inputMap) > 0 {
 			blk.ToolKind = agyToolKind(update.Kind, blk.ToolName, update.Title)
 			blk.ToolProvider = webToolProvider(blk.ToolName, update.Title)
+			if pluginTool, effInput, ok := unwrapMorphPluginCall(blk.ToolName, update.Title, inputMap); ok {
+				pLabel, pKind, pProv := describeMorphPluginTool(pluginTool, effInput)
+				if pKind != "" && pKind != model.ToolKindOther {
+					blk.ToolKind = pKind
+				}
+				if pProv != "" {
+					blk.ToolProvider = pProv
+				}
+				if pLabel != "" {
+					blk.Title = pLabel
+				}
+			}
 		}
 		if update.Title != "" || len(inputMap) > 0 {
 			rawTitle := update.Title
@@ -594,14 +631,29 @@ func (a *AgyACPAdapter) handleAgyNotification(w *warmAgyWorker, method string, p
 			blk.ToolKind = model.ToolKindExecute
 			blk.Command = cmdStr
 		}
+		if canon := canonicalPreviewTool(blk.ToolName, update.Title, inputMap); canon != "" && (canon != "morph_plugin_call" || state.toolCanonical[callID] == "") {
+			if state.toolCanonical == nil {
+				state.toolCanonical = make(map[string]string)
+			}
+			state.toolCanonical[callID] = canon
+		}
 		if p := firstStringField(inputMap, "AbsolutePath", "TargetFile", "FilePath", "Path", "path", "file_path"); p != "" {
-			blk.FilePath = p
+			if !isSpacePluginTool(blk.ToolName, update.Title, inputMap) && !strings.HasPrefix(state.toolCanonical[callID], "space_") {
+				blk.FilePath = p
+			}
 		}
 		if outText := extractToolOutputText(update.RawOutput, update.Content); outText != "" {
 			if blk.Kind == model.BlockTerminal {
 				blk.Stdout = truncateStr(outText, 12000)
 			} else {
 				blk.Content = truncateStr(outText, 4000)
+				canon := state.toolCanonical[callID]
+				if canon == "" {
+					canon = canonicalPreviewTool(blk.ToolName, update.Title, inputMap)
+				}
+				if preview := extractToolPreviewByCanonical(canon, outText, blk.Status); len(preview) > 0 {
+					blk.ToolPreview = preview
+				}
 			}
 		}
 		if blk.ToolKind == model.ToolKindAgent {
@@ -1067,6 +1119,7 @@ func (a *AgyACPAdapter) handleAgyElicitation(w *warmAgyWorker, client *JSONRPCCl
 	}
 
 	content := encodeAgyElicitationAnswers(questions, otherFields, resp.Answers)
+	appendAgyAttachmentNote(content, resp.Attachments)
 	_ = client.Respond(id, map[string]any{
 		"action":  "accept",
 		"content": content,

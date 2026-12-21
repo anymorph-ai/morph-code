@@ -141,6 +141,7 @@ func runServe(args []string) {
 	go srv.RunScheduler(ctx)
 	go srv.RunPRWatcher(ctx)
 	go srv.StartIdleWorkerReaper(ctx, 5*time.Minute, 30*time.Minute)
+	srv.StartMemoryWorker(ctx)
 
 	go func() {
 		log.Printf("morphcode daemon v%s listening on http://%s (data=%s)",
@@ -150,6 +151,8 @@ func runServe(args []string) {
 		}
 	}()
 	srv.ResumeInterruptedTurns()
+	srv.ResumeWorkflowRuns()
+	srv.ResumeWorktreeRetires()
 
 	<-ctx.Done()
 	drainTimeout := 15 * time.Second
@@ -217,6 +220,7 @@ func runBridge(args []string) {
 	go srv.RunScheduler(ctx)
 	go srv.RunPRWatcher(ctx)
 	go srv.StartIdleWorkerReaper(ctx, 5*time.Minute, 30*time.Minute)
+	srv.StartMemoryWorker(ctx)
 
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
@@ -229,6 +233,8 @@ func runBridge(args []string) {
 		}
 	}()
 	srv.ResumeInterruptedTurns()
+	srv.ResumeWorkflowRuns()
+	srv.ResumeWorktreeRetires()
 	<-ctx.Done()
 	shutDown(srv, httpSrv, 5*time.Second)
 }
