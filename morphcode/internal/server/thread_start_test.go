@@ -122,4 +122,5 @@ func TestStartThreadRestrictionsAndAuto(t *testing.T) {
 	if len(threads) != 1 || threads[0].AccessMode != model.AccessDefaultPermissions || threads[0].Model != "agy/gemini-4-neon-xhigh" || threads[0].ReasoningEffort != model.EffortXHigh {
 		t.Fatalf("did not inherit effective auto model: %+v", threads)
 	}
+	h.waitIdle(threads[0].ID)
 }

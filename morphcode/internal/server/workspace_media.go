@@ -1102,9 +1102,9 @@ func (s *Server) buildAvailableModelsWith(ctx context.Context, memberID string, 
 		keyAvail = s.providers.BuiltinKeyStatus()
 	}
 	healthy := map[model.Provider]bool{
-		model.ProviderAgy:      cliAvail[string(model.ProviderAgy)],
-		model.ProviderClaude:   cliAvail[string(model.ProviderClaude)] || keyAvail[string(model.ProviderClaude)],
-		model.ProviderCodex:    cliAvail[string(model.ProviderCodex)] || keyAvail[string(model.ProviderCodex)],
+		model.ProviderAgy:      cliAvail[string(model.ProviderAgy)] || (s.orch != nil && s.orch.NativeCLIAvailable(model.ProviderAgy)),
+		model.ProviderClaude:   cliAvail[string(model.ProviderClaude)] || keyAvail[string(model.ProviderClaude)] || (s.orch != nil && s.orch.NativeCLIAvailable(model.ProviderClaude)),
+		model.ProviderCodex:    cliAvail[string(model.ProviderCodex)] || keyAvail[string(model.ProviderCodex)] || (s.orch != nil && s.orch.NativeCLIAvailable(model.ProviderCodex)),
 		model.ProviderDeepSeek: keyAvail[string(model.ProviderDeepSeek)],
 	}
 	anyHealthy := healthy[model.ProviderAgy] || healthy[model.ProviderClaude] || healthy[model.ProviderCodex] || healthy[model.ProviderDeepSeek]

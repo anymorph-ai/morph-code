@@ -2920,6 +2920,39 @@ func NativeCLIAvailabilityGen() uint64 {
 
 var nativeCLIGen atomic.Uint64
 
+// isAdapterBinaryAvailable reports whether a real CLI adapter whose BinaryPath is a bare/default name
+// can actually be located on disk. Mock adapters, NativeAdapter, and adapters configured with explicit
+// paths (such as test fakes) always return true.
+func isAdapterBinaryAvailable(a Adapter) bool {
+	if a == nil {
+		return false
+	}
+	var bin string
+	switch ad := a.(type) {
+	case *ClaudeCLIAdapter:
+		bin = strings.TrimSpace(ad.BinaryPath)
+		if bin == "" {
+			bin = "claude"
+		}
+	case *CodexAppServerAdapter:
+		bin = strings.TrimSpace(ad.BinaryPath)
+		if bin == "" {
+			bin = "codex"
+		}
+	case *AgyACPAdapter:
+		bin = strings.TrimSpace(ad.BinaryPath)
+		if bin == "" {
+			bin = "agy"
+		}
+	default:
+		return true
+	}
+	if filepath.IsAbs(bin) || strings.ContainsRune(bin, filepath.Separator) {
+		return true
+	}
+	return findOfficialCLI(bin) != ""
+}
+
 // NativeCLIAvailable reports whether the official native CLI adapter for provider is available on disk.
 func (o *Orchestrator) NativeCLIAvailable(provider model.Provider) bool {
 	if o == nil {
@@ -2927,10 +2960,10 @@ func (o *Orchestrator) NativeCLIAvailable(provider model.Provider) bool {
 	}
 	if provider == model.ProviderAgy {
 		a, ok := o.selectAdapter(provider, TurnRequest{})
-		return ok && a != nil && DetectNativeCLIAvailability()[string(provider)]
+		return ok && isAdapterBinaryAvailable(a)
 	}
 	a := o.NativeCLIAdapters[provider]
-	return a != nil && DetectNativeCLIAvailability()[string(provider)]
+	return a != nil && isAdapterBinaryAvailable(a)
 }
 
 func (o *Orchestrator) canRunProvider(provider model.Provider, req TurnRequest) bool {
@@ -2941,17 +2974,23 @@ func (o *Orchestrator) canRunProvider(provider model.Provider, req TurnRequest) 
 	if !ok || adapter == nil {
 		return false
 	}
-	cliAvail := DetectNativeCLIAvailability()
-	if provider == model.ProviderAgy {
-		return cliAvail[string(provider)]
-	}
-	if o.Providers != nil && o.Providers.HasAPIKey(provider) {
+	switch ad := adapter.(type) {
+	case *AgyACPAdapter, *ClaudeCLIAdapter, *CodexAppServerAdapter:
+		return isAdapterBinaryAvailable(ad)
+	case *NativeAdapter:
+		if ad.StreamOverride != nil {
+			return true
+		}
+		if o.Providers != nil && o.Providers.HasAPIKey(provider) {
+			return true
+		}
+		if provider == model.ProviderClaude || provider == model.ProviderCodex {
+			return o.NativeCLIAvailable(provider)
+		}
+		return false
+	default:
 		return true
 	}
-	if provider == model.ProviderClaude || provider == model.ProviderCodex {
-		return cliAvail[string(provider)]
-	}
-	return false
 }
 
 // UsesSameNativeSession reports whether switching from prevProvider to nextProvider keeps the

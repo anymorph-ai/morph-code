@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
@@ -243,8 +244,16 @@ func TestWorkerMCPAttachedOnStandardTurnWithModelEffortAndWorkspace(t *testing.T
 	if failed || !strings.Contains(text, `"status":"running"`) || !strings.Contains(text, "morph://code/thread/") {
 		t.Fatalf("start_thread: %s", text)
 	}
-	if children := st.ListThreads(req.MemberID, p.ID); len(children) != 1 || children[0].AccessMode != req.AccessMode || children[0].Model != "claude/claude-opus-5-5" || children[0].ReasoningEffort != model.EffortHigh {
+	children := st.ListThreads(req.MemberID, p.ID)
+	if len(children) != 1 || children[0].AccessMode != req.AccessMode || children[0].Model != "claude/claude-opus-5-5" || children[0].ReasoningEffort != model.EffortHigh {
 		t.Fatalf("MCP did not start requested thread: %+v", children)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if cur, err := st.GetThread(children[0].ID); err == nil && cur.Status != model.ThreadRunning {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	// list_worker_models omits virtual meta-models.
 	isErr, listText := callTool(1, harness.WorkerListModelsToolName, map[string]any{})

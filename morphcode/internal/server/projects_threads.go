@@ -1678,13 +1678,15 @@ func (s *Server) runTurn(lt *liveTurn, th model.Thread, request string, quotes [
 	snapCtx, snapCancel := context.WithTimeout(lt.ctx, preTurnSnapshotTimeout)
 	defer snapCancel()
 	snapCh := make(chan snapResult, 1)
+	isHiddenChild := th.IsHiddenChild()
+	snapWorkspacePath := req.WorkspacePath
 	go func() {
 		// A side chat or subagent child takes no checkpoint: its work belongs to its parent's turn.
-		if th.IsHiddenChild() {
+		if isHiddenChild {
 			snapCh <- snapResult{err: errSideChatNoCheckpoint}
 			return
 		}
-		b, e := s.snapshotWorkspace(snapCtx, req.WorkspacePath)
+		b, e := s.snapshotWorkspace(snapCtx, snapWorkspacePath)
 		snapCh <- snapResult{snap: b, err: e}
 	}()
 	var (

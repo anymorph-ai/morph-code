@@ -133,9 +133,6 @@ func newSwitchHarness(t *testing.T, initialModel string, registerAgy bool) *swit
 	}
 	pool := router.NewProviderStore()
 
-	if registerAgy {
-	}
-
 	ds := newSwitchTestAdapter(true)
 	agy := newSwitchTestAdapter(false)
 	cl := newSwitchTestAdapter(true)
