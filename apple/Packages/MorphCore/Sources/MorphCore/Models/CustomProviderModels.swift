@@ -9,9 +9,9 @@ public enum CustomProviderProtocol: String, Codable, CaseIterable, Sendable, Ide
 
     public var label: String {
         switch self {
-        case .openAIChat: "OpenAI Compatible"
+        case .openAIChat: L("OpenAI-Compatible")
         case .openAIResponses: "OpenAI Responses"
-        case .anthropic: "Anthropic Compatible"
+        case .anthropic: L("Anthropic-Compatible")
         }
     }
 }

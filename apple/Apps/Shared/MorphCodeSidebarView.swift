@@ -747,7 +747,7 @@ public struct MorphCodeSidebarView: View {
                 Button(L("Tomorrow at 9:00 AM")) {
                     Task { await state.snoozeCodeThread(id: thread.id, until: MorphAppState.snoozeTomorrowMorningISO()) }
                 }
-                if thread.isSnoozed {
+                if thread.isSnoozed() {
                     Divider()
                     Button(L("Unsnooze")) {
                         Task { await state.snoozeCodeThread(id: thread.id, until: nil) }
@@ -1013,7 +1013,7 @@ private struct CodeThreadRow: View {
                 if let pr = thread.primaryLinkedPR {
                     CodeLinkedPRBadge(pr: pr, compact: true)
                 }
-                if thread.isSnoozed {
+                if thread.isSnoozed() {
                     Image(systemName: "moon.zzz")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(AnymorphColor.fgTertiary)
@@ -1027,11 +1027,13 @@ private struct CodeThreadRow: View {
                     Self.cloudMark
                 }
                 switch trailingAccessory {
-                case .quickArchive:
-                    Self.quickArchiveButton(action: onArchive)
+                case .quickActions(_, let archive):
+                    if archive {
+                        Self.quickArchiveButton(action: onArchive)
+                    }
                 case .statusDot(let status):
                     Self.statusDot(status)
-                case .spinner:
+                case .spinner, .connecting, .syncing:
                     Self.spinner
                 case .none:
                     EmptyView()

@@ -85,6 +85,16 @@ struct MorphConversationScroll: ViewModifier {
             withAnimation(animation) {
                 position.scrollTo(edge: .bottom)
             }
+        case .jumpToTop:
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                position.scrollTo(edge: .top)
+            }
+        case .animateToTop:
+            withAnimation(animation) {
+                position.scrollTo(edge: .top)
+            }
         }
     }
 

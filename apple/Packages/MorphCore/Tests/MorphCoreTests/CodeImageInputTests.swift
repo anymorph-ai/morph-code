@@ -48,6 +48,22 @@ final class CodeImageInputTests: XCTestCase {
 
     // MARK: Normalizing
 
+    func testReencodeAsJPEGAlwaysProducesUprightJPEGWithoutGPS() throws {
+        let jpeg = encode(cgImage(width: 640, height: 480), as: .jpeg, properties: [
+            kCGImagePropertyOrientation: 6,
+            kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 37.5, kCGImagePropertyGPSLatitudeRef: "N"]
+        ])
+        let photo = try CodeImageNormalizer.normalize(jpeg, reencodeAsJPEG: true).data
+        XCTAssertEqual(pixelSize(photo)?.width, 480)
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(photo as CFData, nil))
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        XCTAssertNil(props?[kCGImagePropertyGPSDictionary])
+        let png = encode(cgImage(width: 2000, height: 1200, noise: true), as: .png)
+        let converted = try CodeImageNormalizer.normalize(png, maxBytes: 1_000_000, reencodeAsJPEG: true).data
+        XCTAssertTrue(converted.starts(with: [0xff, 0xd8, 0xff]))
+        XCTAssertLessThanOrEqual(converted.base64EncodedString().count + 23, 1_500_000)
+        XCTAssertThrowsError(try CodeImageNormalizer.normalize(Data(), reencodeAsJPEG: true))
+    }
     func testKeepsASmallPNGByteForByte() throws {
         let png = encode(cgImage(width: 320, height: 200), as: .png)
         let image = try CodeImageNormalizer.normalize(png)

@@ -317,7 +317,7 @@ final class CodeTurnSummaryTests: XCTestCase {
         let nativeWeb = CodeTurnBlock(id: "blk-2", kind: "tool_call", status: "running", toolName: "WebSearch", toolKind: "web")
 
         XCTAssertEqual(CodeTurnSummary.liveProvider(entries: [read, search], approval: nil), "github")
-        XCTAssertEqual(CodeTurnSummary.liveStatus(entries: [read, search], approval: nil), "Searching web · GitHub API pricing")
+        XCTAssertEqual(CodeTurnSummary.liveStatus(entries: [read, search], approval: nil), "web search · GitHub API pricing")
         XCTAssertNil(CodeTurnSummary.liveProvider(entries: [search, nativeWeb], approval: nil))
         XCTAssertNil(CodeTurnSummary.liveProvider(entries: [read], approval: nil))
         XCTAssertNil(CodeTurnSummary.liveProvider(entries: [search], approval: nil, isCancelling: true))
@@ -366,8 +366,8 @@ final class CodeTurnSummaryTests: XCTestCase {
         live.apply(CodeStreamEvent(type: "compaction", block: doneBlock))
         XCTAssertEqual(live.entries.count, 1)
         XCTAssertEqual(live.entries[0].compaction?.postTokens, 33_000)
-        // Compaction blocks stay inline instead of folding into the collapsed work log.
-        XCTAssertTrue(CodeTurnSummary.workItems(live.entries).isEmpty)
+        // Compaction blocks remain in workItems in chronological position so dividers align with the steps before/after compaction.
+        XCTAssertEqual(CodeTurnSummary.workItems(live.entries), [.compaction(live.entries[0])])
 
         // TokenUsage decodes optional reasoningTokens cleanly while keeping older payloads compatible.
         let usageJSON = #"{"inputTokens":100000,"outputTokens":25000,"reasoningTokens":24000,"contextTokens":101000,"contextWindow":272000}"#
@@ -549,19 +549,18 @@ final class CodeTurnSummaryTests: XCTestCase {
         let own = CodeTurnBlock(id: "o1", kind: "tool_call", title: "mcp morph-plugins morph thread list", status: "ok", toolName: "mcp_morph-plugins_morph_thread_list", toolKind: "other")
         let nativeWeb = CodeTurnBlock(id: "w2", kind: "tool_call", title: "pricing", status: "ok", toolName: "WebSearch", toolKind: "web")
 
-        // A step that reached a service names the service in place of "Tool" or "Web", once.
-        XCTAssertEqual(linear.stepVerb, "Linear")
-        XCTAssertEqual(linear.stepRowDetail, "Search issues · plugin icons")
-        XCTAssertEqual(github.stepVerb, "GitHub")
-        XCTAssertEqual(github.stepRowDetail, "List checks")
-        XCTAssertEqual(gmail.stepVerb, "Gmail")
-        XCTAssertEqual(gmail.stepRowDetail, "Search threads")
+        // Plugin/tool steps extract the concise action verb and target separately while the icon carries the service mark.
+        XCTAssertEqual(linear.stepVerb, "Search")
+        XCTAssertEqual(linear.stepRowDetail, "plugin icons")
+        XCTAssertEqual(github.stepVerb, "Checks")
+        XCTAssertEqual(github.stepRowDetail, "")
+        XCTAssertEqual(gmail.stepVerb, "Search")
+        XCTAssertEqual(gmail.stepRowDetail, "")
         XCTAssertEqual(bare.stepVerb, "Notion")
         XCTAssertEqual(bare.stepRowDetail, "")
 
-        // The agent's own tools keep their kind word and full detail.
-        XCTAssertEqual(own.stepVerb, "Tool")
-        XCTAssertEqual(own.stepRowDetail, "Morph · Thread list")
+        XCTAssertEqual(own.stepVerb, "Threads")
+        XCTAssertEqual(own.stepRowDetail, "")
         XCTAssertEqual(nativeWeb.stepVerb, "Web")
         XCTAssertEqual(nativeWeb.stepRowDetail, "pricing")
     }

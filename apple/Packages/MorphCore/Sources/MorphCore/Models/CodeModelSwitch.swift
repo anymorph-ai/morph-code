@@ -25,7 +25,7 @@ public struct CodeModelSwitch: Equatable, Sendable {
         let model: String
         let effort: CodeReasoningEffort?
 
-        /// Whether two settings differ. Models compare by canonical family, and a
+        /// Whether two settings differ. agy writes its tier into the id, so models compare without it, and a
         /// setting without an effort compares by model only.
         func differs(from other: Setting) -> Bool {
             guard CodeModelMenu.isSameModel(model, other.model) else { return true }
@@ -44,7 +44,7 @@ public struct CodeModelSwitch: Equatable, Sendable {
         guard let model = message.model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty else {
             return nil
         }
-        return Setting(model: model, effort: message.reasoningEffort)
+        return Setting(model: CodeModelMenu.canonical(model), effort: message.reasoningEffort)
     }
 
     private static func change(from old: Setting, to new: Setting, options: [CodeModelOption]) -> CodeModelSwitch? {
@@ -95,5 +95,33 @@ public struct CodeModelSwitch: Equatable, Sendable {
             return nil
         }
         return change(from: last, to: Setting(model: model, effort: effort), options: options)
+    }
+
+    /// Builds a divider model from a `model_switch` timeline block recorded during a running turn.
+    public static func fromBlock(_ meta: CodeModelSwitchMeta?, options: [CodeModelOption]) -> CodeModelSwitch? {
+        guard let meta,
+              let rawFrom = meta.fromModel?.trimmingCharacters(in: .whitespacesAndNewlines), !rawFrom.isEmpty,
+              let rawTo = meta.toModel?.trimmingCharacters(in: .whitespacesAndNewlines), !rawTo.isEmpty else {
+            return nil
+        }
+        let old = Setting(model: CodeModelMenu.canonical(rawFrom), effort: meta.fromEffort)
+        let new = Setting(model: CodeModelMenu.canonical(rawTo), effort: meta.toEffort)
+        return change(from: old, to: new, options: options)
+    }
+
+    /// Reports whether the composer's selected model or effort differs from the thread's currently running turn.
+    public static func differs(
+        activeModel: String,
+        activeEffort: CodeReasoningEffort?,
+        selectedModel: String,
+        selectedEffort: CodeReasoningEffort,
+        options: [CodeModelOption]
+    ) -> Bool {
+        let trimmedActive = activeModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSelected = selectedModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedActive.isEmpty, !trimmedSelected.isEmpty else { return false }
+        let old = Setting(model: CodeModelMenu.canonical(trimmedActive), effort: activeEffort)
+        let new = Setting(model: CodeModelMenu.canonical(trimmedSelected), effort: selectedEffort)
+        return change(from: old, to: new, options: options) != nil
     }
 }

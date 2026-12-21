@@ -50,8 +50,13 @@ public final class MorphLocalization: Observable, @unchecked Sendable {
         self.enBundle = enPath.flatMap(Bundle.init(path:)) ?? Bundle.module
         self.koBundle = koPath.flatMap(Bundle.init(path:)) ?? Bundle.module
 
+        let envRaw = ProcessInfo.processInfo.environment["MORPH_APP_LANGUAGE"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
         let savedRaw = UserDefaults.standard.string(forKey: Self.userDefaultsKey)
-        let pref = savedRaw.flatMap(MorphAppLanguage.init(rawValue:)) ?? .system
+        let pref = envRaw.flatMap(MorphAppLanguage.init(rawValue:))
+            ?? savedRaw.flatMap(MorphAppLanguage.init(rawValue:))
+            ?? .system
         let resolved = Self.resolveCode(for: pref)
         self.stateLock = OSAllocatedUnfairLock(initialState: State(preference: pref, resolvedCode: resolved))
     }
@@ -182,6 +187,14 @@ public final class MorphLocalization: Observable, @unchecked Sendable {
         let locale = Locale(identifier: activeCodeUntracked == "ko" ? "ko_KR" : "en_US")
         let nsArgs: [CVarArg] = args.map { String(describing: $0) as NSString }
         return String(format: template, locale: locale, arguments: nsArgs)
+    }
+
+    public static var resourceBundleURL: URL {
+        Bundle.module.bundleURL
+    }
+
+    public static func resource(_ key: String.LocalizationValue) -> LocalizedStringResource {
+        LocalizedStringResource(key, bundle: .atURL(Bundle.module.bundleURL))
     }
 
     /// Loads the full key-value dictionary for a given `.lproj` code (`"en"` or `"ko"`). Used in tests.

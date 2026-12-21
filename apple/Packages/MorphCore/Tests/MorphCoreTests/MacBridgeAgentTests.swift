@@ -27,13 +27,13 @@ final class MacBridgeAgentTests: XCTestCase {
         )
         XCTAssertEqual(
             path,
-            "/Users/dev/.bun/bin:/opt/homebrew/bin:/usr/bin:/Users/dev/.local/bin:/usr/local/bin:/bin:/usr/sbin:/sbin"
+            "/Users/dev/.bun/bin:/opt/homebrew/bin:/usr/bin:/Users/dev/.local/bin:/Users/dev/.local/share/mise/shims:/Users/dev/go/bin:/Users/dev/.cargo/bin:/usr/local/bin:/bin:/usr/sbin:/sbin"
         )
     }
 
     func testSearchPathWithoutAShellPathUsesTheInstallFolders() {
         let path = MacBridgeAgent.searchPath(shellPath: nil, binaryPath: "/opt/homebrew/bin/morphcode", home: home)
-        XCTAssertEqual(path, "/opt/homebrew/bin:/Users/dev/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+        XCTAssertEqual(path, "/opt/homebrew/bin:/Users/dev/.local/bin:/Users/dev/.local/share/mise/shims:/Users/dev/go/bin:/Users/dev/.cargo/bin:/Users/dev/.bun/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
     }
 
     func testInstalledProgramReadsProgramOrNothing() throws {
@@ -57,7 +57,11 @@ final class MacBridgeAgentTests: XCTestCase {
 
         let devCandidates = MacBridgeAgent.binaryCandidates(home: home, bundleURL: derivedDataBundle)
         XCTAssertEqual(devCandidates.first, "/Users/dev/.local/bin/morphcode")
-        XCTAssertEqual(devCandidates.last, derivedDataBundle.appendingPathComponent("Contents/Helpers/morphcode").path)
+        XCTAssertFalse(devCandidates.contains(derivedDataBundle.appendingPathComponent("Contents/Helpers/morphcode").path))
+
+        let directCandidates = MacBridgeAgent.directProcessBinaryCandidates(home: home, bundleURL: derivedDataBundle)
+        XCTAssertEqual(directCandidates.first, "/Users/dev/.local/bin/morphcode")
+        XCTAssertEqual(directCandidates.last, derivedDataBundle.appendingPathComponent("Contents/Helpers/morphcode").path)
     }
 
     func testShouldUpgradeBundledBridgeWhenProgramOrStampChanges() {

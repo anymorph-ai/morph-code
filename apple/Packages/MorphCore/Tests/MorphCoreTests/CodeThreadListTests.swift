@@ -163,13 +163,32 @@ final class CodeThreadListTests: XCTestCase {
 
         XCTAssertEqual(
             entries.map(\.thread.id),
-            ["approval", "failed", "done-new", "sticky-read", "done-old", "running", "idle-new", "idle-old"]
+            ["approval", "failed", "running", "done-new", "sticky-read", "done-old", "idle-new", "idle-old"]
         )
         // Only the first calm row ("idle-new") carries the divider marker.
         XCTAssertEqual(
             entries.filter(\.startsCalmGroup).map(\.thread.id),
             ["idle-new"]
         )
+    }
+
+    func testVisualStatusOrderingPlacesRunningAboveCompletedUnread() {
+        XCTAssertLessThan(CodeThreadVisualStatus.awaitingAction, .failed)
+        XCTAssertLessThan(CodeThreadVisualStatus.failed, .running)
+        XCTAssertLessThan(CodeThreadVisualStatus.running, .completedUnread)
+        XCTAssertLessThan(CodeThreadVisualStatus.completedUnread, .idle)
+
+        let stillRunning = thread("running", status: "running", updatedAt: "2026-12-02T08:00:00Z")
+        let justCompleted = thread("completed", status: "idle", unreadCount: 1, updatedAt: "2026-12-02T10:00:00Z")
+        let calm = thread("idle", status: "idle", unreadCount: 0, updatedAt: "2026-12-02T09:00:00Z")
+
+        let entries = CodeThread.nestedByTriage(
+            [justCompleted, calm, stillRunning],
+            signals: { CodeThreadSignals(isRunning: $0.status == "running") }
+        )
+
+        XCTAssertEqual(entries.map(\.thread.id), ["running", "completed", "idle"])
+        XCTAssertEqual(entries.filter(\.startsCalmGroup).map(\.thread.id), ["idle"])
     }
 
     func testNestedByTriageLiftsParentWhenDelegatedChildCompletes() {
@@ -255,7 +274,7 @@ final class CodeThreadListTests: XCTestCase {
                     isHovered: true,
                     allowsQuickArchive: true
                 ),
-                .quickArchive
+                .quickActions(snooze: false, archive: true)
             )
             XCTAssertEqual(
                 CodeThreadTrailingAccessory.resolve(
@@ -274,7 +293,7 @@ final class CodeThreadListTests: XCTestCase {
         )
         XCTAssertEqual(
             CodeThreadTrailingAccessory.resolve(visualStatus: .idle, isRunning: false, isHovered: true, allowsQuickArchive: true),
-            .quickArchive
+            .quickActions(snooze: false, archive: true)
         )
 
         XCTAssertEqual(
@@ -289,5 +308,381 @@ final class CodeThreadListTests: XCTestCase {
             CodeThreadTrailingAccessory.resolve(visualStatus: .awaitingAction, isRunning: true, isHovered: true, allowsQuickArchive: true),
             .statusDot(.awaitingAction)
         )
+    }
+
+    func testTrailingAccessoryShowsConnectingAndSyncingForRemoteMacThreads() {
+        // Running thread on a reconnecting/offline remote Mac shows `.connecting` (T3-style) instead of fake spinner.
+        XCTAssertEqual(
+            CodeThreadTrailingAccessory.resolve(
+                visualStatus: .running,
+                isRunning: true,
+                isHovered: false,
+                allowsQuickArchive: true,
+                remoteRowSyncState: .connecting
+            ),
+            .connecting
+        )
+
+        // Running thread whose remote Mac is online but stream is still attaching/syncing shows `.syncing`.
+        XCTAssertEqual(
+            CodeThreadTrailingAccessory.resolve(
+                visualStatus: .running,
+                isRunning: true,
+                isHovered: false,
+                allowsQuickArchive: true,
+                remoteRowSyncState: .syncing
+            ),
+            .syncing
+        )
+
+        // Idle uncached thread actively loading messages shows `.syncing` until hydrated (unless hovered for quick archive).
+        XCTAssertEqual(
+            CodeThreadTrailingAccessory.resolve(
+                visualStatus: .idle,
+                isRunning: false,
+                isHovered: false,
+                allowsQuickArchive: true,
+                remoteRowSyncState: .syncing
+            ),
+            .syncing
+        )
+        XCTAssertEqual(
+            CodeThreadTrailingAccessory.resolve(
+                visualStatus: .idle,
+                isRunning: false,
+                isHovered: true,
+                allowsQuickArchive: true,
+                remoteRowSyncState: .syncing
+            ),
+            .quickActions(snooze: false, archive: true)
+        )
+
+        // Attention dots still take precedence over background syncing.
+        XCTAssertEqual(
+            CodeThreadTrailingAccessory.resolve(
+                visualStatus: .awaitingAction,
+                isRunning: false,
+                isHovered: false,
+                allowsQuickArchive: false,
+                remoteRowSyncState: .connecting
+            ),
+            .statusDot(.awaitingAction)
+        )
+    }
+
+    func testRemoteMacConnectionStateResolution() {
+        XCTAssertEqual(
+            RemoteMacConnectionState.resolve(
+                deviceName: "Mac Studio",
+                hasReceivedStatus: false,
+                isEventsSocketConnected: false,
+                isReconnecting: false,
+                isOnline: false,
+                isSyncingWorkspace: false
+            ),
+            .connecting(deviceName: "Mac Studio")
+        )
+        XCTAssertEqual(
+            RemoteMacConnectionState.resolve(
+                deviceName: "Mac Studio",
+                hasReceivedStatus: true,
+                isEventsSocketConnected: false,
+                isReconnecting: true,
+                isOnline: false,
+                isSyncingWorkspace: false
+            ),
+            .reconnecting(deviceName: "Mac Studio")
+        )
+        XCTAssertEqual(
+            RemoteMacConnectionState.resolve(
+                deviceName: "Mac Studio",
+                hasReceivedStatus: true,
+                isEventsSocketConnected: true,
+                isReconnecting: false,
+                isOnline: true,
+                isSyncingWorkspace: true
+            ),
+            .syncing(deviceName: "Mac Studio")
+        )
+        XCTAssertEqual(
+            RemoteMacConnectionState.resolve(
+                deviceName: "Mac Studio",
+                hasReceivedStatus: true,
+                isEventsSocketConnected: true,
+                isReconnecting: false,
+                isOnline: true,
+                isSyncingWorkspace: false
+            ),
+            .connected(deviceName: "Mac Studio")
+        )
+        XCTAssertEqual(
+            RemoteMacConnectionState.resolve(
+                deviceName: "Mac Studio",
+                hasReceivedStatus: true,
+                isEventsSocketConnected: true,
+                isReconnecting: false,
+                isOnline: false,
+                isSyncingWorkspace: false
+            ),
+            .offline(deviceName: "Mac Studio")
+        )
+    }
+
+    func testSidebarNavigationOrderMatchesPinnedAndProjectSectionsAndWraps() {
+        let p1 = project("p1", name: "alpha", createdAt: "2026-12-01T01:00:00Z")
+        let p2 = project("p2", name: "beta", createdAt: "2026-12-01T02:00:00Z")
+
+        let pinnedA = thread("pin-a", projectId: "p2", pinned: true, updatedAt: "2026-12-01T01:00:00Z")
+        let p1Active = thread("p1-run", projectId: "p1", status: "running", updatedAt: "2026-12-01T02:00:00Z")
+        let p1Idle = thread("p1-idle", projectId: "p1", updatedAt: "2026-12-01T03:00:00Z")
+        let p1Archived = thread("p1-arch", projectId: "p1", updatedAt: "2026-12-01T04:00:00Z", archivedAt: "2026-12-01T04:01:00Z")
+        let p2Idle = thread("p2-idle", projectId: "p2", updatedAt: "2026-12-01T05:00:00Z")
+        let schedRun = thread("sched-1", projectId: "p1", updatedAt: "2026-12-01T06:00:00Z")
+
+        let all = [p2Idle, p1Idle, p1Archived, pinnedA, p1Active, schedRun]
+        let listedUnder = ["p1": "p1", "p2": "p2"]
+        let ordered = CodeThread.sidebarNavigationOrder(
+            threads: all,
+            projects: [p1, p2],
+            listedUnder: listedUnder,
+            excludingThreadIds: ["sched-1"],
+            signals: { CodeThreadSignals(isRunning: $0.status == "running") }
+        )
+
+        XCTAssertEqual(ordered.map(\.id), ["pin-a", "p1-run", "p1-idle", "p2-idle"])
+
+        // Next & previous wrap cleanly across pinned and folder sections.
+        XCTAssertEqual(CodeThread.adjacentThread(from: "pin-a", in: ordered, delta: 1)?.id, "p1-run")
+        XCTAssertEqual(CodeThread.adjacentThread(from: "p2-idle", in: ordered, delta: 1)?.id, "pin-a")
+        XCTAssertEqual(CodeThread.adjacentThread(from: "pin-a", in: ordered, delta: -1)?.id, "p2-idle")
+        XCTAssertEqual(CodeThread.adjacentThread(from: "p1-idle", in: ordered, delta: -1)?.id, "p1-run")
+
+        // Unselected picks first when moving forward, last when moving backward.
+        XCTAssertEqual(CodeThread.adjacentThread(from: nil, in: ordered, delta: 1)?.id, "pin-a")
+        XCTAssertEqual(CodeThread.adjacentThread(from: nil, in: ordered, delta: -1)?.id, "p2-idle")
+
+        // Single already-selected thread does not redundantly re-select itself.
+        XCTAssertNil(CodeThread.adjacentThread(from: "pin-a", in: [pinnedA], delta: 1))
+        XCTAssertNil(CodeThread.adjacentThread(from: nil, in: [], delta: 1))
+    }
+
+    func testControlShortcutFallbackHandlesKoreanIMEWithoutDoubleFiringUSLayout() {
+        // US English ASCII characters already match SwiftUI menu equivalents -> fallback returns nil to avoid double-firing.
+        XCTAssertNil(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiGraveKeyCode,
+                control: true, shift: false, option: false, command: false,
+                charactersIgnoringModifiers: "`"
+            )
+        )
+        XCTAssertNil(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiGKeyCode,
+                control: true, shift: true, option: false, command: false,
+                charactersIgnoringModifiers: "G"
+            )
+        )
+        XCTAssertNil(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiMKeyCode,
+                control: true, shift: true, option: false, command: false,
+                charactersIgnoringModifiers: "m"
+            )
+        )
+
+        // Korean 2-Set IME emits ₩ / ㅎ / ㅡ -> fallback resolves cleanly.
+        XCTAssertEqual(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiGraveKeyCode,
+                control: true, shift: false, option: false, command: false,
+                charactersIgnoringModifiers: "₩"
+            ),
+            .toggleTerminal
+        )
+        XCTAssertEqual(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiGKeyCode,
+                control: true, shift: true, option: false, command: false,
+                charactersIgnoringModifiers: "ㅎ"
+            ),
+            .openChanges
+        )
+        XCTAssertEqual(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiMKeyCode,
+                control: true, shift: true, option: false, command: false,
+                charactersIgnoringModifiers: "ㅡ"
+            ),
+            .openModelPicker
+        )
+
+        // Unmodified or non-Control backtick / won presses must never toggle the terminal.
+        XCTAssertNil(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiGraveKeyCode,
+                control: false, shift: false, option: false, command: false,
+                charactersIgnoringModifiers: "`"
+            )
+        )
+        XCTAssertNil(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiGraveKeyCode,
+                control: false, shift: false, option: false, command: false,
+                charactersIgnoringModifiers: "₩"
+            )
+        )
+        XCTAssertNil(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiGraveKeyCode,
+                control: false, shift: true, option: false, command: false,
+                charactersIgnoringModifiers: "~"
+            )
+        )
+        XCTAssertNil(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiGraveKeyCode,
+                control: false, shift: false, option: true, command: false,
+                charactersIgnoringModifiers: "`"
+            )
+        )
+        XCTAssertNil(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiGraveKeyCode,
+                control: false, shift: false, option: false, command: true,
+                charactersIgnoringModifiers: "`"
+            )
+        )
+
+        // Wrong modifiers must never match.
+        XCTAssertNil(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiGraveKeyCode,
+                control: true, shift: true, option: false, command: false,
+                charactersIgnoringModifiers: "`"
+            )
+        )
+        XCTAssertNil(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiGraveKeyCode,
+                control: true, shift: true, option: false, command: false,
+                charactersIgnoringModifiers: "₩"
+            )
+        )
+        XCTAssertNil(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiGraveKeyCode,
+                control: true, shift: false, option: true, command: false,
+                charactersIgnoringModifiers: "`"
+            )
+        )
+        XCTAssertNil(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiGraveKeyCode,
+                control: true, shift: false, option: false, command: true,
+                charactersIgnoringModifiers: "`"
+            )
+        )
+        XCTAssertNil(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiGKeyCode,
+                control: true, shift: false, option: false, command: false,
+                charactersIgnoringModifiers: "ㅎ"
+            )
+        )
+        XCTAssertNil(
+            MorphControlShortcutFallback.resolve(
+                keyCode: MorphControlShortcutFallback.ansiMKeyCode,
+                control: true, shift: true, option: false, command: true,
+                charactersIgnoringModifiers: "ㅡ"
+            )
+        )
+    }
+
+    func testFolderIconStateDistinguishesCollapsedEmptyAndNonEmpty() {
+        XCTAssertEqual(CodeProjectFolderIconState.resolve(isExpanded: true, hasThreads: false), .open)
+        XCTAssertEqual(CodeProjectFolderIconState.resolve(isExpanded: true, hasThreads: true), .open)
+        XCTAssertEqual(CodeProjectFolderIconState.resolve(isExpanded: false, hasThreads: true), .closedWithThreads)
+        XCTAssertEqual(CodeProjectFolderIconState.resolve(isExpanded: false, hasThreads: false), .closedEmpty)
+    }
+
+    func testProjectHeaderChromeHidesHoverBackgroundAtRestOnTouchPlatforms() {
+        // Touch platforms (iOS/iPadOS) keep the quick "new thread" button visible at rest without painting a
+        // permanent hover fill across every project header row.
+        let touchResting = CodeProjectHeaderChrome.resolve(
+            isPointerHovered: false,
+            isTouchPlatform: true,
+            isDraggingAnyProject: false
+        )
+        XCTAssertTrue(touchResting.showsNewThreadButton)
+        XCTAssertFalse(touchResting.showsHoverBackground)
+
+        // An indirect pointer (e.g. iPad trackpad) hovering the row reveals the hover fill as well.
+        let touchPointerHovered = CodeProjectHeaderChrome.resolve(
+            isPointerHovered: true,
+            isTouchPlatform: true,
+            isDraggingAnyProject: false
+        )
+        XCTAssertTrue(touchPointerHovered.showsNewThreadButton)
+        XCTAssertTrue(touchPointerHovered.showsHoverBackground)
+
+        // macOS hides both button and hover fill at rest and shows both while pointer-hovered.
+        let desktopResting = CodeProjectHeaderChrome.resolve(
+            isPointerHovered: false,
+            isTouchPlatform: false,
+            isDraggingAnyProject: false
+        )
+        XCTAssertFalse(desktopResting.showsNewThreadButton)
+        XCTAssertFalse(desktopResting.showsHoverBackground)
+
+        let desktopHovered = CodeProjectHeaderChrome.resolve(
+            isPointerHovered: true,
+            isTouchPlatform: false,
+            isDraggingAnyProject: false
+        )
+        XCTAssertTrue(desktopHovered.showsNewThreadButton)
+        XCTAssertTrue(desktopHovered.showsHoverBackground)
+
+        // Reordering suppresses both the quick action and hover background on every platform.
+        for isTouch in [false, true] {
+            for isHovered in [false, true] {
+                let dragging = CodeProjectHeaderChrome.resolve(
+                    isPointerHovered: isHovered,
+                    isTouchPlatform: isTouch,
+                    isDraggingAnyProject: true
+                )
+                XCTAssertFalse(dragging.showsNewThreadButton)
+                XCTAssertFalse(dragging.showsHoverBackground)
+            }
+        }
+    }
+
+    func testProjectReorderByInsertionIndexCoversAllBoundariesAndNoOps() {
+        let ids = ["a", "b", "c", "d"]
+
+        // No-op boundaries immediately before or after the dragged item.
+        XCTAssertFalse(CodeProject.canReorder(current: ids, moving: "a", toInsertionIndex: 0))
+        XCTAssertFalse(CodeProject.canReorder(current: ids, moving: "a", toInsertionIndex: 1))
+        XCTAssertEqual(CodeProject.reorderedIds(current: ids, moving: "a", toInsertionIndex: 0), ids)
+        XCTAssertEqual(CodeProject.reorderedIds(current: ids, moving: "a", toInsertionIndex: 1), ids)
+
+        // Move downward to middle and very end.
+        XCTAssertTrue(CodeProject.canReorder(current: ids, moving: "a", toInsertionIndex: 2))
+        XCTAssertEqual(CodeProject.reorderedIds(current: ids, moving: "a", toInsertionIndex: 2), ["b", "a", "c", "d"])
+        XCTAssertTrue(CodeProject.canReorder(current: ids, moving: "a", toInsertionIndex: 4))
+        XCTAssertEqual(CodeProject.reorderedIds(current: ids, moving: "a", toInsertionIndex: 4), ["b", "c", "d", "a"])
+
+        // Move upward to top and middle.
+        XCTAssertTrue(CodeProject.canReorder(current: ids, moving: "d", toInsertionIndex: 0))
+        XCTAssertEqual(CodeProject.reorderedIds(current: ids, moving: "d", toInsertionIndex: 0), ["d", "a", "b", "c"])
+        XCTAssertTrue(CodeProject.canReorder(current: ids, moving: "c", toInsertionIndex: 1))
+        XCTAssertEqual(CodeProject.reorderedIds(current: ids, moving: "c", toInsertionIndex: 1), ["a", "c", "b", "d"])
+
+        // Out-of-bounds clamping and unknown/single-item guards.
+        XCTAssertEqual(CodeProject.reorderedIds(current: ids, moving: "c", toInsertionIndex: -5), ["c", "a", "b", "d"])
+        XCTAssertEqual(CodeProject.reorderedIds(current: ids, moving: "b", toInsertionIndex: 99), ["a", "c", "d", "b"])
+        XCTAssertFalse(CodeProject.canReorder(current: ids, moving: "missing", toInsertionIndex: 2))
+        XCTAssertEqual(CodeProject.reorderedIds(current: ids, moving: "missing", toInsertionIndex: 2), ids)
+        XCTAssertFalse(CodeProject.canReorder(current: ["only"], moving: "only", toInsertionIndex: 0))
+        XCTAssertFalse(CodeProject.canReorder(current: ["only"], moving: "only", toInsertionIndex: 1))
     }
 }

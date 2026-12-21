@@ -94,18 +94,51 @@ public enum MorphSyntaxHighlighter {
     private struct Spec: Sendable {
         var keywords: Set<String> = []
         var types: Set<String> = []
-        var lineComments: [String] = []
-        var blockComment: (open: String, close: String)?
+        var lineComments: [String] = [] {
+            didSet { lineCommentChars = lineComments.map { (raw: $0, chars: Array($0)) } }
+        }
+        var lineCommentChars: [(raw: String, chars: [Character])] = []
+        var blockComment: (open: String, close: String)? {
+            didSet {
+                blockCommentOpenChars = blockComment.map { Array($0.open) }
+                blockCommentCloseChars = blockComment.map { Array($0.close) }
+            }
+        }
+        var blockCommentOpenChars: [Character]?
+        var blockCommentCloseChars: [Character]?
         /// Quotes that open a string ending on the same line.
-        var quotes: [Character] = ["\"", "'"]
+        var quotes: [Character] = ["\"", "'"] {
+            didSet {
+                let masks = MorphSyntaxHighlighter.asciiMasks(for: quotes)
+                quoteLowMask = masks.low
+                quoteHighMask = masks.high
+            }
+        }
+        var quoteLowMask: UInt64 = (1 << 34) | (1 << 39) // '"' (34), '\'' (39)
+        var quoteHighMask: UInt64 = 0
         /// Delimiters of strings that may run over several lines, with whether a backslash escapes in them.
-        var multilineStrings: [(delimiter: String, escapes: Bool)] = []
+        var multilineStrings: [(delimiter: String, escapes: Bool)] = [] {
+            didSet {
+                multilineStringChars = multilineStrings.map { (raw: $0.delimiter, delimiter: Array($0.delimiter), escapes: $0.escapes) }
+            }
+        }
+        var multilineStringChars: [(raw: String, delimiter: [Character], escapes: Bool)] = []
         var capitalizedAreTypes = false
         var caseInsensitiveKeywords = false
         /// A `#` only starts a comment at the start of a line or after a blank, as in shell and YAML.
         var hashCommentNeedsBlank = false
         /// Characters an identifier may also contain, such as `-` in CSS or `$` in JavaScript.
-        var extraIdentifierCharacters: Set<Character> = []
+        var extraIdentifierCharacters: Set<Character> = [] {
+            didSet {
+                let masks = MorphSyntaxHighlighter.asciiMasks(for: extraIdentifierCharacters)
+                extraIdentLowMask = masks.low
+                extraIdentHighMask = masks.high
+                allowsDollarStart = extraIdentifierCharacters.contains("$")
+            }
+        }
+        var extraIdentLowMask: UInt64 = 0
+        var extraIdentHighMask: UInt64 = 0
+        var allowsDollarStart = false
         /// A prefix that marks an attribute or decorator, such as `@` in Swift and Python.
         var attributePrefix: Character?
         /// `$name` and `${...}` read as variables.
@@ -289,29 +322,320 @@ public enum MorphSyntaxHighlighter {
         return map
     }()
 
-    private static let operatorCharacters: Set<Character> = ["+", "-", "*", "/", "%", "=", "<", ">", "!", "&", "|", "^", "~", "?", ":"]
+    // Fast 128-entry ASCII classification table (eliminates `Set<Character>` hashing and ICU lookups in the lexer loop).
+    private static let asciiFlagLetter: UInt8 = 1 << 0
+    private static let asciiFlagDigit: UInt8 = 1 << 1
+    private static let asciiFlagHex: UInt8 = 1 << 2
+    private static let asciiFlagOperator: UInt8 = 1 << 3
+    private static let asciiFlagIdentStart: UInt8 = 1 << 4 // A-Z, a-z, '_'
+    private static let asciiFlagIdentPart: UInt8 = 1 << 5  // A-Z, a-z, 0-9, '_'
 
-    // MARK: - Tokenizing
+    private static let asciiTable: [UInt8] = {
+        var table = [UInt8](repeating: 0, count: 128)
+        for v in 0x41...0x5A { // A-Z
+            table[v] |= asciiFlagLetter | asciiFlagIdentStart | asciiFlagIdentPart
+        }
+        for v in 0x61...0x7A { // a-z
+            table[v] |= asciiFlagLetter | asciiFlagIdentStart | asciiFlagIdentPart
+        }
+        for v in 0x30...0x39 { // 0-9
+            table[v] |= asciiFlagDigit | asciiFlagHex | asciiFlagIdentPart
+        }
+        for v in 0x41...0x46 { // A-F
+            table[v] |= asciiFlagHex
+        }
+        for v in 0x61...0x66 { // a-f
+            table[v] |= asciiFlagHex
+        }
+        table[0x5F] |= asciiFlagIdentStart | asciiFlagIdentPart // '_'
+        for b in "+-*/%=<>!&|^~?:".utf8 {
+            table[Int(b)] |= asciiFlagOperator
+        }
+        return table
+    }()
+
+    private static func asciiMasks<S: Sequence>(for chars: S) -> (low: UInt64, high: UInt64) where S.Element == Character {
+        var low: UInt64 = 0
+        var high: UInt64 = 0
+        for ch in chars {
+            guard let v = ch.asciiValue else { continue }
+            if v < 64 {
+                low |= (UInt64(1) << UInt64(v))
+            } else if v < 128 {
+                high |= (UInt64(1) << UInt64(v - 64))
+            }
+        }
+        return (low, high)
+    }
+
+    @inline(__always)
+    private static func asciiMaskContains(_ value: UInt8, low: UInt64, high: UInt64) -> Bool {
+        if value < 64 {
+            return (low & (UInt64(1) << UInt64(value))) != 0
+        }
+        if value < 128 {
+            return (high & (UInt64(1) << UInt64(value - 64))) != 0
+        }
+        return false
+    }
+
+    @inline(__always)
+    private static func isOperatorCharacter(_ c: Character) -> Bool {
+        guard let v = c.asciiValue else { return false }
+        return (asciiTable[Int(v)] & asciiFlagOperator) != 0
+    }
+
+    @inline(__always)
+    private static func isASCIIDigit(_ c: Character) -> Bool {
+        guard let v = c.asciiValue else { return false }
+        return (asciiTable[Int(v)] & asciiFlagDigit) != 0
+    }
+
+    @inline(__always)
+    private static func isASCIIHexDigit(_ c: Character) -> Bool {
+        guard let v = c.asciiValue else { return false }
+        return (asciiTable[Int(v)] & asciiFlagHex) != 0
+    }
+
+    // MARK: - Incremental & Line Tokenizing
+
+    /// Carry-over lexical state across line boundaries (open block comments and multiline strings),
+    /// enabling O(line length) incremental tokenization for streaming code blocks.
+    public struct LexerState: Equatable, Sendable {
+        internal enum Carry: Equatable, Sendable {
+            case none
+            case blockComment
+            case string(delimiter: String, escapes: Bool)
+        }
+
+        internal var carry: Carry
+
+        public static let initial = LexerState()
+
+        public init() {
+            self.carry = .none
+        }
+
+        internal init(carry: Carry) {
+            self.carry = carry
+        }
+    }
+
+    /// Cached line-by-line tokenization snapshot used by `tokenizeIncremental(_:language:previous:)`
+    /// to reuse unchanged prefix lines in O(changed lines) instead of re-lexing the entire code block.
+    public struct IncrementalState: Equatable, Sendable {
+        public let normalizedLanguage: String
+        public let lineCount: Int
+        internal let lines: [String]
+        internal let tokens: [[SyntaxToken]]
+        internal let endStates: [LexerState]
+        internal let fellBackToPlain: Bool
+    }
+
+    /// Upper byte bound for full lexical tokenization so huge minified bundles or multi-MB pastes stay responsive.
+    private static let maxLexedBytes = 512 * 1024
+    private static let maxLexedLineBytes = 16 * 1024
+
+    private static func normalizeLanguage(_ language: String?) -> String {
+        guard let language, !language.isEmpty else { return "plain" }
+        let lower = language.lowercased()
+        return aliases[lower] ?? lower
+    }
+
+    private static func splitLines(_ code: String) -> [String] {
+        var lines: [String] = []
+        let utf8 = code.utf8
+        lines.reserveCapacity(max(1, utf8.count / 48))
+        var start = utf8.startIndex
+        var idx = start
+        while idx < utf8.endIndex {
+            if utf8[idx] == 0x0A { // '\n'
+                var end = idx
+                if end > start {
+                    let prev = utf8.index(before: end)
+                    if utf8[prev] == 0x0D { // '\r'
+                        end = prev
+                    }
+                }
+                lines.append(String(decoding: utf8[start..<end], as: UTF8.self))
+                idx = utf8.index(after: idx)
+                start = idx
+            } else {
+                idx = utf8.index(after: idx)
+            }
+        }
+        if start < utf8.endIndex {
+            var end = utf8.endIndex
+            let prev = utf8.index(before: end)
+            if utf8[prev] == 0x0D {
+                end = prev
+            }
+            lines.append(String(decoding: utf8[start..<end], as: UTF8.self))
+        } else if lines.isEmpty {
+            lines.append("")
+        }
+        return lines
+    }
+
+    /// Tokenizes a single line (without trailing newline) using and updating carry-over `LexerState`.
+    public static func tokenizeLine(
+        _ line: Substring,
+        language: String?,
+        state: inout LexerState
+    ) -> [SyntaxToken] {
+        let normalized = normalizeLanguage(language)
+        if normalized == "plain" || normalized.isEmpty {
+            state = .initial
+            return line.isEmpty ? [] : [SyntaxToken(text: String(line), kind: .plain)]
+        }
+        if normalized == "diff" {
+            state = .initial
+            return diffLine(String(line))
+        }
+        if normalized == "markdown" {
+            state = .initial
+            return markdownLine(String(line))
+        }
+        if line.utf8.count > maxLexedLineBytes {
+            state = .initial
+            return [SyntaxToken(text: String(line), kind: .plain)]
+        }
+        let spec = specs[normalized] ?? specs["generic"]!
+        var lexer = Lexer(spec: spec, carry: state.carry)
+        let tokens = lexer.line(line)
+        state.carry = lexer.carry
+        return tokens
+    }
+
+    /// Incrementally tokenizes `code`, reusing already-lexed prefix lines from `previous` whenever their UTF-8
+    /// bytes match, and lexing only the modified last line and newly appended lines.
+    public static func tokenizeIncremental(
+        _ code: String,
+        language: String?,
+        previous: IncrementalState?
+    ) -> (lines: [[SyntaxToken]], state: IncrementalState) {
+        let newLines = splitLines(code)
+        let normalized = normalizeLanguage(language)
+
+        if normalized == "plain" || normalized.isEmpty {
+            let tokens = newLines.map { $0.isEmpty ? [] : [SyntaxToken(text: $0, kind: .plain)] }
+            let state = IncrementalState(
+                normalizedLanguage: normalized,
+                lineCount: newLines.count,
+                lines: newLines,
+                tokens: tokens,
+                endStates: Array(repeating: .initial, count: newLines.count),
+                fellBackToPlain: false
+            )
+            return (tokens, state)
+        }
+        if normalized == "diff" {
+            let tokens = newLines.map(diffLine)
+            let state = IncrementalState(
+                normalizedLanguage: normalized,
+                lineCount: newLines.count,
+                lines: newLines,
+                tokens: tokens,
+                endStates: Array(repeating: .initial, count: newLines.count),
+                fellBackToPlain: false
+            )
+            return (tokens, state)
+        }
+        if normalized == "markdown" {
+            let tokens = newLines.map(markdownLine)
+            let state = IncrementalState(
+                normalizedLanguage: normalized,
+                lineCount: newLines.count,
+                lines: newLines,
+                tokens: tokens,
+                endStates: Array(repeating: .initial, count: newLines.count),
+                fellBackToPlain: false
+            )
+            return (tokens, state)
+        }
+        if code.utf8.count > maxLexedBytes {
+            let tokens = newLines.map { $0.isEmpty ? [] : [SyntaxToken(text: $0, kind: .plain)] }
+            let state = IncrementalState(
+                normalizedLanguage: normalized,
+                lineCount: newLines.count,
+                lines: newLines,
+                tokens: tokens,
+                endStates: Array(repeating: .initial, count: newLines.count),
+                fellBackToPlain: true
+            )
+            return (tokens, state)
+        }
+
+        let spec = specs[normalized] ?? specs["generic"]!
+        var commonPrefix = 0
+        if let prev = previous, prev.normalizedLanguage == normalized, !prev.fellBackToPlain {
+            let limit = min(prev.lines.count, newLines.count)
+            while commonPrefix < limit, prev.lines[commonPrefix].isByteEqual(to: newLines[commonPrefix]) {
+                commonPrefix += 1
+            }
+        }
+
+        var resultTokens: [[SyntaxToken]] = []
+        var resultStates: [LexerState] = []
+        resultTokens.reserveCapacity(newLines.count)
+        resultStates.reserveCapacity(newLines.count)
+
+        var startCarry: LexerState.Carry = .none
+        if let prev = previous, commonPrefix > 0 {
+            resultTokens.append(contentsOf: prev.tokens[0..<commonPrefix])
+            resultStates.append(contentsOf: prev.endStates[0..<commonPrefix])
+            startCarry = prev.endStates[commonPrefix - 1].carry
+        }
+
+        var lexer = Lexer(spec: spec, carry: startCarry)
+        for idx in commonPrefix..<newLines.count {
+            let line = newLines[idx]
+            if line.utf8.count > maxLexedLineBytes {
+                lexer.resetCarry()
+                resultTokens.append([SyntaxToken(text: line, kind: .plain)])
+                resultStates.append(.initial)
+            } else {
+                resultTokens.append(lexer.line(line[...]))
+                resultStates.append(LexerState(carry: lexer.carry))
+            }
+        }
+
+        let state = IncrementalState(
+            normalizedLanguage: normalized,
+            lineCount: newLines.count,
+            lines: newLines,
+            tokens: resultTokens,
+            endStates: resultStates,
+            fellBackToPlain: false
+        )
+        return (resultTokens, state)
+    }
 
     /// The tokens of each line of code, in order. A trailing newline does not make an extra empty line. Comments and
     /// strings that run over several lines carry over to the next ones.
     public static func tokenize(_ code: String, language: String?) -> [[SyntaxToken]] {
-        var lines = code.components(separatedBy: "\n").map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
-        if lines.count > 1, lines.last == "" {
-            lines.removeLast()
-        }
-        let normalized = language.map { aliases[$0.lowercased()] ?? $0.lowercased() } ?? "plain"
-        switch normalized {
-        case "plain", "":
+        let lines = splitLines(code)
+        let normalized = normalizeLanguage(language)
+        if normalized == "plain" || normalized.isEmpty {
             return lines.map { $0.isEmpty ? [] : [SyntaxToken(text: $0, kind: .plain)] }
-        case "diff":
+        }
+        if normalized == "diff" {
             return lines.map(diffLine)
-        case "markdown":
+        }
+        if normalized == "markdown" {
             return lines.map(markdownLine)
-        default:
-            let spec = specs[normalized] ?? specs["generic"]!
-            var lexer = Lexer(spec: spec)
-            return lines.map { lexer.line($0) }
+        }
+        if code.utf8.count > maxLexedBytes {
+            return lines.map { $0.isEmpty ? [] : [SyntaxToken(text: $0, kind: .plain)] }
+        }
+        let spec = specs[normalized] ?? specs["generic"]!
+        var lexer = Lexer(spec: spec)
+        return lines.map { line in
+            if line.utf8.count > maxLexedLineBytes {
+                lexer.resetCarry()
+                return [SyntaxToken(text: line, kind: .plain)]
+            }
+            return lexer.line(line[...])
         }
     }
 
@@ -350,21 +674,27 @@ public enum MorphSyntaxHighlighter {
     /// Scans lines one after another, keeping an open block comment or multi-line string between them.
     private struct Lexer {
         let spec: Spec
-        private enum Carry {
-            case none
-            case blockComment
-            case string(delimiter: [Character], escapes: Bool)
-        }
-        private var carry: Carry = .none
+        var carry: LexerState.Carry
         private var tokens: [SyntaxToken] = []
+        private var currentChars: [Character] = []
+        private var pendingRange: Range<Int>?
+        private var pendingKind: SyntaxTokenKind = .plain
 
-        init(spec: Spec) {
+        init(spec: Spec, carry: LexerState.Carry = .none) {
             self.spec = spec
+            self.carry = carry
         }
 
-        mutating func line(_ text: String) -> [SyntaxToken] {
+        mutating func resetCarry() {
+            carry = .none
+        }
+
+        mutating func line(_ text: Substring) -> [SyntaxToken] {
+            guard !text.isEmpty else { return [] }
             tokens = []
+            pendingRange = nil
             let chars = Array(text)
+            currentChars = chars
             var i = 0
             switch carry {
             case .none:
@@ -372,22 +702,32 @@ public enum MorphSyntaxHighlighter {
             case .blockComment:
                 i = scanBlockCommentBody(chars, from: 0)
             case let .string(delimiter, escapes):
-                i = scanMultilineStringBody(chars, from: 0, start: 0, delimiter: delimiter, escapes: escapes)
+                let delimChars = spec.multilineStringChars.first(where: { $0.raw == delimiter })?.delimiter ?? Array(delimiter)
+                i = scanMultilineStringBody(chars, from: 0, start: 0, delimiter: delimChars, escapes: escapes)
             }
             while i < chars.count {
                 i = scanToken(chars, at: i)
             }
+            flushPending()
+            currentChars = []
             return tokens
         }
 
-        private mutating func emit(_ chars: ArraySlice<Character>, _ kind: SyntaxTokenKind) {
-            guard !chars.isEmpty else { return }
-            let text = String(chars)
-            if let last = tokens.last, last.kind == kind {
-                tokens[tokens.count - 1] = SyntaxToken(text: last.text + text, kind: kind)
-            } else {
-                tokens.append(SyntaxToken(text: text, kind: kind))
+        private mutating func flushPending() {
+            guard let range = pendingRange else { return }
+            tokens.append(SyntaxToken(text: String(currentChars[range]), kind: pendingKind))
+            pendingRange = nil
+        }
+
+        private mutating func emit(_ slice: ArraySlice<Character>, _ kind: SyntaxTokenKind) {
+            guard !slice.isEmpty else { return }
+            if let range = pendingRange, pendingKind == kind, range.upperBound == slice.startIndex {
+                pendingRange = range.lowerBound..<slice.endIndex
+                return
             }
+            flushPending()
+            pendingRange = slice.startIndex..<slice.endIndex
+            pendingKind = kind
         }
 
         private static func matches(_ chars: [Character], _ at: Int, _ pattern: [Character]) -> Bool {
@@ -398,12 +738,28 @@ public enum MorphSyntaxHighlighter {
             return true
         }
 
+        @inline(__always)
         private func isIdentifierStart(_ c: Character) -> Bool {
-            c.isLetter || c == "_" || (c == "$" && spec.extraIdentifierCharacters.contains("$"))
+            if let v = c.asciiValue {
+                return (MorphSyntaxHighlighter.asciiTable[Int(v)] & MorphSyntaxHighlighter.asciiFlagIdentStart) != 0
+                    || (v == 0x24 && spec.allowsDollarStart)
+            }
+            return c.isLetter
         }
 
+        @inline(__always)
         private func isIdentifierPart(_ c: Character) -> Bool {
-            c.isLetter || c.isNumber || c == "_" || spec.extraIdentifierCharacters.contains(c)
+            if let v = c.asciiValue {
+                return (MorphSyntaxHighlighter.asciiTable[Int(v)] & MorphSyntaxHighlighter.asciiFlagIdentPart) != 0
+                    || MorphSyntaxHighlighter.asciiMaskContains(v, low: spec.extraIdentLowMask, high: spec.extraIdentHighMask)
+            }
+            return c.isLetter || c.isNumber || spec.extraIdentifierCharacters.contains(c)
+        }
+
+        @inline(__always)
+        private func isQuote(_ c: Character) -> Bool {
+            guard let v = c.asciiValue else { return spec.quotes.contains(c) }
+            return MorphSyntaxHighlighter.asciiMaskContains(v, low: spec.quoteLowMask, high: spec.quoteHighMask)
         }
 
         private mutating func scanToken(_ chars: [Character], at start: Int) -> Int {
@@ -417,16 +773,16 @@ public enum MorphSyntaxHighlighter {
             }
 
             // Comments.
-            if let block = spec.blockComment, Self.matches(chars, start, Array(block.open)) {
-                emit(chars[start..<(start + block.open.count)], .comment)
+            if let openChars = spec.blockCommentOpenChars, Self.matches(chars, start, openChars) {
+                emit(chars[start..<(start + openChars.count)], .comment)
                 carry = .blockComment
-                return scanBlockCommentBody(chars, from: start + block.open.count)
+                return scanBlockCommentBody(chars, from: start + openChars.count)
             }
-            for marker in spec.lineComments where Self.matches(chars, start, Array(marker)) {
-                if marker == "#", spec.hashCommentNeedsBlank, start > 0, chars[start - 1] != " ", chars[start - 1] != "\t" {
+            for marker in spec.lineCommentChars where Self.matches(chars, start, marker.chars) {
+                if marker.raw == "#", spec.hashCommentNeedsBlank, start > 0, chars[start - 1] != " ", chars[start - 1] != "\t" {
                     continue
                 }
-                if marker == "#", spec.dollarVariables, start > 0, chars[start - 1] == "$" {
+                if marker.raw == "#", spec.dollarVariables, start > 0, chars[start - 1] == "$" {
                     continue
                 }
                 emit(chars[start...], .comment)
@@ -434,25 +790,25 @@ public enum MorphSyntaxHighlighter {
             }
 
             // Strings.
-            for (delimiter, escapes) in spec.multilineStrings where Self.matches(chars, start, Array(delimiter)) {
-                carry = .string(delimiter: Array(delimiter), escapes: escapes)
-                return scanMultilineStringBody(chars, from: start + delimiter.count, start: start, delimiter: Array(delimiter), escapes: escapes)
+            for entry in spec.multilineStringChars where Self.matches(chars, start, entry.delimiter) {
+                carry = .string(delimiter: entry.raw, escapes: entry.escapes)
+                return scanMultilineStringBody(chars, from: start + entry.delimiter.count, start: start, delimiter: entry.delimiter, escapes: entry.escapes)
             }
             if spec.rustLifetimes, c == "'" {
                 return scanRustQuote(chars, at: start)
             }
-            if spec.quotes.contains(c) {
+            if isQuote(c) {
                 return scanString(chars, at: start, quote: c)
             }
 
             // Numbers, including .5 and colors such as #fff.
-            if c.isASCII, c.isNumber || (c == "." && start + 1 < chars.count && chars[start + 1].isASCII && chars[start + 1].isNumber
+            if MorphSyntaxHighlighter.isASCIIDigit(c) || (c == "." && start + 1 < chars.count && MorphSyntaxHighlighter.isASCIIDigit(chars[start + 1])
                 && (start == 0 || !isIdentifierPart(chars[start - 1]))) {
                 return scanNumber(chars, at: start)
             }
-            if spec.hashColors, c == "#", start + 1 < chars.count, chars[start + 1].isHexDigit {
+            if spec.hashColors, c == "#", start + 1 < chars.count, MorphSyntaxHighlighter.isASCIIHexDigit(chars[start + 1]) {
                 var end = start + 1
-                while end < chars.count, chars[end].isHexDigit { end += 1 }
+                while end < chars.count, MorphSyntaxHighlighter.isASCIIHexDigit(chars[end]) { end += 1 }
                 emit(chars[start..<end], .number)
                 return end
             }
@@ -489,12 +845,12 @@ public enum MorphSyntaxHighlighter {
                 return end
             }
 
-            if MorphSyntaxHighlighter.operatorCharacters.contains(c) {
+            if MorphSyntaxHighlighter.isOperatorCharacter(c) {
                 var end = start
-                while end < chars.count, MorphSyntaxHighlighter.operatorCharacters.contains(chars[end]) {
+                while end < chars.count, MorphSyntaxHighlighter.isOperatorCharacter(chars[end]) {
                     // A comment marker right after an operator still starts a comment.
-                    if end > start, let block = spec.blockComment, Self.matches(chars, end, Array(block.open)) { break }
-                    if end > start, spec.lineComments.contains(where: { Self.matches(chars, end, Array($0)) }) { break }
+                    if end > start, let openChars = spec.blockCommentOpenChars, Self.matches(chars, end, openChars) { break }
+                    if end > start, spec.lineCommentChars.contains(where: { Self.matches(chars, end, $0.chars) }) { break }
                     end += 1
                 }
                 emit(chars[start..<end], .operator)
@@ -540,8 +896,7 @@ public enum MorphSyntaxHighlighter {
         }
 
         private mutating func scanBlockCommentBody(_ chars: [Character], from start: Int) -> Int {
-            guard let block = spec.blockComment else { return chars.count }
-            let close = Array(block.close)
+            guard let close = spec.blockCommentCloseChars else { return chars.count }
             var i = start
             while i < chars.count {
                 if Self.matches(chars, i, close) {

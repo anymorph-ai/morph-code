@@ -26,6 +26,20 @@ final class CodeMessagePaginationTests: XCTestCase {
         XCTAssertEqual(merged.totalCount, 2)
     }
 
+    func testChangedMessageRevisionDoesNotKeepUnvalidatedOlderMessages() {
+        let merged = CodeMessagePagination.mergeLatestPage(
+            existing: [makeMessage("older"), makeMessage("first"), makeMessage("last")],
+            existingHasMore: false,
+            latest: [makeMessage("first", content: "updated"), makeMessage("last")],
+            latestHasMore: true,
+            latestTotalCount: 3,
+            messageRevisionChanged: true
+        )
+        XCTAssertEqual(merged.messages.map(\.id), ["first", "last"])
+        XCTAssertEqual(merged.messages.first?.content, "updated")
+        XCTAssertTrue(merged.hasMore)
+        XCTAssertEqual(merged.totalCount, 3)
+    }
     func testRefreshPreservesLoadedOlderPrefixWhenPagesOverlap() {
         let existing = (1...10).map { makeMessage("m\($0)") }
         let latest = (6...12).map { makeMessage("m\($0)") }
@@ -149,5 +163,60 @@ final class CodeMessagePaginationTests: XCTestCase {
         XCTAssertEqual(exhausted.messages.map(\.id), (5...12).map { "m\($0)" })
         XCTAssertFalse(exhausted.hasMore)
         XCTAssertEqual(exhausted.totalCount, 8)
+    }
+
+    func testDeltaFetchRequiresKnownBaselineAndDetectsMissingMessagesByTotalCount() {
+        XCTAssertFalse(
+            CodeMessagePagination.shouldAllowDeltaFetch(
+                force: false,
+                existingCount: 3,
+                knownOmittedOlderCount: nil,
+                threadMessageRevision: 0,
+                syncedMessageRevision: nil
+            )
+        )
+
+        XCTAssertTrue(
+            CodeMessagePagination.shouldAllowDeltaFetch(
+                force: false,
+                existingCount: 80,
+                knownOmittedOlderCount: 20,
+                threadMessageRevision: 2,
+                syncedMessageRevision: 2
+            )
+        )
+
+        XCTAssertFalse(
+            CodeMessagePagination.shouldAllowDeltaFetch(
+                force: false,
+                existingCount: 80,
+                knownOmittedOlderCount: 20,
+                threadMessageRevision: 3,
+                syncedMessageRevision: 2
+            )
+        )
+
+        XCTAssertTrue(
+            CodeMessagePagination.isDeltaResultConsistent(
+                mergedCount: 82,
+                omittedOlderCount: 20,
+                serverTotalCount: 102
+            )
+        )
+
+        XCTAssertFalse(
+            CodeMessagePagination.isDeltaResultConsistent(
+                mergedCount: 81,
+                omittedOlderCount: 20,
+                serverTotalCount: 102
+            )
+        )
+        XCTAssertFalse(
+            CodeMessagePagination.isDeltaResultConsistent(
+                mergedCount: 3,
+                omittedOlderCount: 0,
+                serverTotalCount: 4
+            )
+        )
     }
 }
