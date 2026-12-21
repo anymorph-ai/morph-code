@@ -181,29 +181,377 @@ extension View {
     }
 
     /// Opens any file in Morph's unified viewer sheet (PDF, image, Quick Look documents, Markdown, HTML/SVG, and code).
+    /// With `openInPanel`, the file goes to the Code inspector instead of opening a separate sheet.
     func morphFilePreview(
         _ item: Binding<MorphFileItem?>,
         load: @escaping (String) async -> Data?,
+        openInPanel: ((MorphFileItem, @escaping (String) async -> Data?) -> Void)? = nil,
         onError: @escaping (String) -> Void
     ) -> some View {
-        modifier(MorphFilePreview(item: item, load: load, onError: onError))
+        modifier(MorphFilePreview(item: item, load: load, openInPanel: openInPanel, onError: onError))
     }
 }
 
 #if os(iOS)
 private struct MorphImagePreview: ViewModifier {
     @Binding var item: MorphLightboxImageItem?
-    @State private var fileURL: URL?
+    @State private var presentedItem: MorphLightboxImageItem?
 
     func body(content: Content) -> some View {
         content
-            .quickLookPreview($fileURL)
             .onChange(of: item) { _, opened in
                 guard let opened else { return }
-                // Quick Look owns the preview from here; the next tap is a new item.
+                // The full-screen cover owns the preview from here; the next tap is a new item.
                 item = nil
-                fileURL = MorphPreviewFile.write(opened.data, name: opened.title, type: MorphPreviewFile.imageType(opened.data))
+                presentedItem = opened
             }
+            .fullScreenCover(item: $presentedItem) { opened in
+                MorphIOSImageLightboxScreen(item: opened) {
+                    presentedItem = nil
+                }
+            }
+    }
+}
+
+private struct MorphIOSImageLightboxScreen: View {
+    private static let maxCachedSlides = 12
+
+    let item: MorphLightboxImageItem
+    let close: () -> Void
+
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var currentIndex: Int
+    @State private var cachedDataById: [String: Data]
+    @State private var originalLoadedIds: Set<String> = []
+    @State private var failedIds: Set<String> = []
+    @State private var quickLookURL: URL?
+    @State private var copied = false
+    @State private var copyFeedbackTask: Task<Void, Never>?
+    @State private var prefetchTask: Task<Void, Never>?
+    @FocusState private var keyboardFocused: Bool
+
+    init(item: MorphLightboxImageItem, close: @escaping () -> Void) {
+        self.item = item
+        self.close = close
+        let initial = MorphLightboxGalleryState(count: item.slides.count, currentIndex: item.initialIndex)
+        _currentIndex = State(initialValue: initial.currentIndex)
+        var initialCache: [String: Data] = [:]
+        for slide in item.slides {
+            if let data = slide.data, !data.isEmpty {
+                initialCache[slide.id] = data
+            }
+        }
+        _cachedDataById = State(initialValue: initialCache)
+    }
+
+    private var galleryState: MorphLightboxGalleryState {
+        MorphLightboxGalleryState(count: item.slides.count, currentIndex: currentIndex)
+    }
+
+    private var currentSlide: MorphLightboxImageSlide {
+        item.slides[galleryState.currentIndex]
+    }
+
+    private var activeData: Data? {
+        cachedDataById[currentSlide.id] ?? currentSlide.data
+    }
+
+    private var usesSideNavButtons: Bool {
+        horizontalSizeClass == .regular
+    }
+
+    var body: some View {
+        let nav = galleryState
+        let slide = currentSlide
+        ZStack {
+            AnymorphColor.mediaBackdrop
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { close() }
+
+            if nav.hasMultiple {
+                TabView(selection: $currentIndex) {
+                    ForEach(Array(item.slides.enumerated()), id: \.element.id) { index, pageSlide in
+                        slideBody(pageSlide)
+                            .padding(.horizontal, usesSideNavButtons ? 76 : 16)
+                            .padding(.top, 64)
+                            .padding(.bottom, usesSideNavButtons ? 40 : 80)
+                            .tag(index)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+            } else {
+                slideBody(slide)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 64)
+                    .padding(.bottom, 40)
+            }
+
+            if nav.hasMultiple && usesSideNavButtons {
+                HStack {
+                    navButton("chevron.left", label: L("Previous Image"), enabled: nav.canGoPrevious) {
+                        step(by: -1)
+                    }
+                    Spacer(minLength: 0)
+                    navButton("chevron.right", label: L("Next Image"), enabled: nav.canGoNext) {
+                        step(by: 1)
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+
+            VStack {
+                HStack(spacing: 8) {
+                    Text(slide.title)
+                        .anymorphText(.callout, weight: .emphasis, color: AnymorphColor.mediaInkSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 12)
+                    if usesSideNavButtons, let counter = nav.counterText {
+                        Text(counter)
+                            .anymorphText(.footnote, weight: .emphasis, color: AnymorphColor.mediaInkSecondary, tabular: true)
+                            .padding(.horizontal, 10)
+                            .frame(height: 36)
+                            .morphFloatingGlass(.mediaControl, in: Capsule(), interactive: false)
+                    }
+                    lightboxButton(
+                        copied ? "checkmark" : "square.on.square",
+                        label: copied ? L("Copied") : L("Copy Image"),
+                        enabled: activeData != nil
+                    ) {
+                        copy()
+                    }
+                    lightboxButton("square.and.arrow.up", label: L("Share"), enabled: activeData != nil) {
+                        openQuickLook()
+                    }
+                    lightboxButton("xmark", label: L("Close")) {
+                        close()
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
+                Spacer()
+
+                if nav.hasMultiple && !usesSideNavButtons, let counter = nav.counterText {
+                    HStack(spacing: 12) {
+                        navButton("chevron.left", label: L("Previous Image"), enabled: nav.canGoPrevious) {
+                            step(by: -1)
+                        }
+                        Text(counter)
+                            .anymorphText(.footnote, weight: .emphasis, color: AnymorphColor.mediaInkSecondary, tabular: true)
+                            .padding(.horizontal, 12)
+                            .frame(height: 36)
+                            .morphFloatingGlass(.mediaControl, in: Capsule(), interactive: false)
+                        navButton("chevron.right", label: L("Next Image"), enabled: nav.canGoNext) {
+                            step(by: 1)
+                        }
+                    }
+                    .padding(.bottom, 16)
+                }
+            }
+        }
+        .quickLookPreview($quickLookURL)
+        .focusable()
+        .focused($keyboardFocused)
+        .focusEffectDisabled()
+        .onKeyPress(.leftArrow) {
+            guard galleryState.hasMultiple else { return .ignored }
+            step(by: -1)
+            return .handled
+        }
+        .onKeyPress(.rightArrow) {
+            guard galleryState.hasMultiple else { return .ignored }
+            step(by: 1)
+            return .handled
+        }
+        .onKeyPress(.escape) {
+            close()
+            return .handled
+        }
+        .onAppear {
+            keyboardFocused = true
+        }
+        .task(id: "\(item.id.uuidString):\(slide.id)") {
+            await loadCurrentSlide(slide)
+        }
+        .onDisappear {
+            copyFeedbackTask?.cancel()
+            prefetchTask?.cancel()
+        }
+    }
+
+    @ViewBuilder
+    private func slideBody(_ slide: MorphLightboxImageSlide) -> some View {
+        let data = cachedDataById[slide.id] ?? slide.data
+        Group {
+            if let data, let uiImage = UIImage(data: data) {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: AnymorphRadius.md, style: .continuous))
+                    .shadow(color: AnymorphColor.mediaShadow, radius: 24, x: 0, y: 8)
+                    .onTapGesture {}
+                    .accessibilityLabel(slide.title)
+            } else if failedIds.contains(slide.id) {
+                VStack(spacing: 8) {
+                    Image(systemName: "photo.badge.exclamationmark")
+                        .font(.system(size: 24, weight: .medium))
+                        .foregroundStyle(AnymorphColor.mediaInkSecondary)
+                    Text(L("Couldn't load image."))
+                        .anymorphText(.callout, weight: .base, color: AnymorphColor.mediaInkSecondary)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+                .morphFloatingGlass(.mediaControl, in: RoundedRectangle(cornerRadius: AnymorphRadius.xl, style: .continuous), interactive: false)
+                .onTapGesture {}
+            } else {
+                ProgressView()
+                    .controlSize(.regular)
+                    .tint(AnymorphColor.mediaInk)
+                    .onTapGesture {}
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func step(by delta: Int) {
+        let next = galleryState.stepped(by: delta)
+        guard next.currentIndex != currentIndex else { return }
+        withAnimation(AnymorphMotion.fast) {
+            currentIndex = next.currentIndex
+        }
+    }
+
+    private func loadCurrentSlide(_ slide: MorphLightboxImageSlide) async {
+        copyFeedbackTask?.cancel()
+        copied = false
+
+        var resolvedData = cachedDataById[slide.id] ?? slide.data
+        if resolvedData == nil || resolvedData?.isEmpty == true {
+            failedIds.remove(slide.id)
+            var fetched: Data?
+            if let loadData = slide.loadData {
+                fetched = await loadData()
+            }
+            if fetched == nil, let loadOriginal = slide.loadOriginal {
+                fetched = await loadOriginal()
+                if fetched != nil {
+                    originalLoadedIds.insert(slide.id)
+                }
+            }
+            guard !Task.isCancelled else { return }
+            if let fetched, !fetched.isEmpty, UIImage(data: fetched) != nil {
+                resolvedData = fetched
+                cachedDataById[slide.id] = fetched
+                trimCacheIfNeeded(keeping: slide.id)
+            } else {
+                failedIds.insert(slide.id)
+            }
+        }
+
+        scheduleAdjacentPrefetch()
+
+        if !originalLoadedIds.contains(slide.id),
+           let loadOriginal = slide.loadOriginal,
+           let fullData = await loadOriginal(),
+           !Task.isCancelled {
+            originalLoadedIds.insert(slide.id)
+            if !fullData.isEmpty, fullData != resolvedData, UIImage(data: fullData) != nil {
+                cachedDataById[slide.id] = fullData
+                trimCacheIfNeeded(keeping: slide.id)
+            }
+        }
+    }
+
+    private func scheduleAdjacentPrefetch() {
+        prefetchTask?.cancel()
+        let neighbors = galleryState.prefetchIndices(radius: 1).map { item.slides[$0] }
+        let pending = neighbors.filter { cachedDataById[$0.id] == nil && $0.data == nil && !failedIds.contains($0.id) }
+        guard !pending.isEmpty else { return }
+        prefetchTask = Task {
+            for slide in pending {
+                guard !Task.isCancelled else { return }
+                var fetched: Data?
+                if let loadData = slide.loadData {
+                    fetched = await loadData()
+                }
+                if fetched == nil, let loadOriginal = slide.loadOriginal {
+                    fetched = await loadOriginal()
+                }
+                guard !Task.isCancelled else { return }
+                if let fetched, !fetched.isEmpty {
+                    cachedDataById[slide.id] = fetched
+                    trimCacheIfNeeded(keeping: currentSlide.id)
+                }
+            }
+        }
+    }
+
+    private func trimCacheIfNeeded(keeping currentId: String) {
+        guard cachedDataById.count > Self.maxCachedSlides else { return }
+        let idxById = Dictionary(uniqueKeysWithValues: item.slides.enumerated().map { ($0.element.id, $0.offset) })
+        let center = galleryState.currentIndex
+        let sorted = cachedDataById.keys.sorted { lhs, rhs in
+            let dl = abs((idxById[lhs] ?? center) - center)
+            let dr = abs((idxById[rhs] ?? center) - center)
+            return dl > dr
+        }
+        for key in sorted where cachedDataById.count > Self.maxCachedSlides {
+            if key == currentId { continue }
+            cachedDataById.removeValue(forKey: key)
+        }
+    }
+
+    private func navButton(_ symbol: String, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            guard enabled else { return }
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(AnymorphColor.mediaInk.opacity(enabled ? 1 : 0.32))
+                .frame(width: 40, height: 40)
+                .morphFloatingGlass(.mediaControl, in: Circle(), interactive: enabled)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.morphPlain)
+        .opacity(enabled ? 1 : 0.55)
+        .accessibilityLabel(label)
+    }
+
+    private func lightboxButton(_ symbol: String, label: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        Button {
+            guard enabled else { return }
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(AnymorphColor.mediaInk.opacity(enabled ? 1 : 0.4))
+                .frame(width: 36, height: 36)
+                .morphFloatingGlass(.mediaControl, in: Circle(), interactive: enabled)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.morphPlain)
+        .accessibilityLabel(label)
+    }
+
+    private func copy() {
+        guard let data = activeData, let uiImage = UIImage(data: data) else { return }
+        UIPasteboard.general.image = uiImage
+        copied = true
+        copyFeedbackTask?.cancel()
+        copyFeedbackTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            copied = false
+        }
+    }
+
+    private func openQuickLook() {
+        guard let data = activeData else { return }
+        let slide = currentSlide
+        quickLookURL = MorphPreviewFile.write(data, name: slide.title, type: MorphPreviewFile.imageType(data))
     }
 }
 #endif
@@ -211,6 +559,7 @@ private struct MorphImagePreview: ViewModifier {
 private struct MorphFilePreview: ViewModifier {
     @Binding var item: MorphFileItem?
     let load: (String) async -> Data?
+    let openInPanel: ((MorphFileItem, @escaping (String) async -> Data?) -> Void)?
     let onError: (String) -> Void
     @State private var reading: MorphFileItem?
 
@@ -222,7 +571,11 @@ private struct MorphFilePreview: ViewModifier {
             .onChange(of: item) { _, opened in
                 guard let opened else { return }
                 item = nil
-                reading = opened
+                if let openInPanel {
+                    openInPanel(opened, load)
+                } else {
+                    reading = opened
+                }
             }
     }
 }
@@ -239,12 +592,32 @@ private struct MorphPDFZoomCommand: Equatable {
         case zoomIn
         case zoomOut
         case fit
+        case previousPage
+        case nextPage
+        /// Selects and scrolls to the next match after the current selection, wrapping to the start.
+        case find(String)
     }
     let id = UUID()
     let action: Action
 }
 
 #if os(macOS)
+private final class MorphOcclusionAwarePDFView: PDFView {
+    override func addCursorRect(_ rect: NSRect, cursor object: NSCursor) {
+        // Legacy cursor rects ignore same-window SwiftUI overlays; cursorUpdate + mouseMoved enforce hit-testing.
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        guard morphIsTopmostHitTarget(atWindowPoint: event.locationInWindow) else { return }
+        super.cursorUpdate(with: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard morphIsTopmostHitTarget(atWindowPoint: event.locationInWindow) else { return }
+        super.mouseMoved(with: event)
+    }
+}
+
 private struct MorphPDFRepresentableView: NSViewRepresentable {
     let data: Data
     let zoomCommand: MorphPDFZoomCommand?
@@ -300,12 +673,14 @@ private struct MorphPDFRepresentableView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> PDFView {
-        let view = PDFView()
+        let view = MorphOcclusionAwarePDFView()
         view.autoScales = true
         view.displayMode = .singlePageContinuous
         view.displaysPageBreaks = true
         view.displaysAsBook = false
         view.backgroundColor = .clear
+        // Room around each page, so a page reads as a sheet on the canvas the way Preview and T3 Code show it.
+        view.pageBreakMargins = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
         context.coordinator.onPageChange = { info in
             if pageInfo != info {
                 pageInfo = info
@@ -340,8 +715,27 @@ private struct MorphPDFRepresentableView: NSViewRepresentable {
                 nsView.zoomOut(nil)
             case .fit:
                 nsView.autoScales = true
+            case .previousPage:
+                nsView.goToPreviousPage(nil)
+            case .nextPage:
+                nsView.goToNextPage(nil)
+            case .find(let query):
+                Self.find(query, in: nsView)
             }
         }
+    }
+
+    private static func find(_ query: String, in view: PDFView) {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let document = view.document, !query.isEmpty else { return }
+        let match = document.findString(query, fromSelection: view.currentSelection, withOptions: [.caseInsensitive])
+            ?? document.findString(query, fromSelection: nil, withOptions: [.caseInsensitive])
+        guard let match else {
+            NSSound.beep()
+            return
+        }
+        view.setCurrentSelection(match, animate: true)
+        view.go(to: match)
     }
 }
 
@@ -501,6 +895,44 @@ private struct MorphQuickLookRepresentableView: UIViewControllerRepresentable {
 
 // MARK: - Universal Reader
 
+/// Where the reader shows: its own sheet, or the Mac inspector's File section beside the thread.
+enum MorphFileReaderPresentation {
+    case sheet
+    case panel
+}
+
+/// The canvas a reader's content sits on: a framed card in the sheet, edge to edge in the side panel so the panel
+/// does not draw a box inside a box.
+private struct MorphReaderCanvas: ViewModifier {
+    enum Style {
+        case framed
+        case rounded
+        case flush
+    }
+
+    let style: Style
+    let fill: Color
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous)
+        switch style {
+        case .framed:
+            content
+                .background(fill)
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(AnymorphColor.strokeBase, lineWidth: 1))
+        case .rounded:
+            content
+                .background(shape.fill(fill))
+                .clipShape(shape)
+        case .flush:
+            content
+                .background(fill)
+                .clipped()
+        }
+    }
+}
+
 /// Universal viewer for files opened from conversations, agent steps, artifacts, the files tree, or the composer.
 /// Renders PDFs, images, Quick Look documents, HTML/SVG, Markdown, and syntax-highlighted code, with graceful
 /// metadata fallback and Finder / external-app / Share actions for any binary format.
@@ -518,10 +950,47 @@ struct MorphFileReader: View {
         }
     }
 
+    /// Precomputed code lines built off `@MainActor` (syntax-highlighted `[AttributedString]` up to 3,000 lines,
+    /// plain `[String]` above the cap) so scrolling never tokenizes or builds `AttributedString`s per row.
+    private enum PreparedCodeLines: Sendable {
+        case pending
+        case attributed([AttributedString])
+        case plain([String])
+
+        var count: Int {
+            switch self {
+            case .pending: return 0
+            case .attributed(let lines): return lines.count
+            case .plain(let lines): return lines.count
+            }
+        }
+
+        var isReady: Bool {
+            switch self {
+            case .pending: return false
+            case .attributed, .plain: return true
+            }
+        }
+    }
+
+    private struct DecodedImageTransfer: @unchecked Sendable {
+        #if os(macOS)
+        let image: NSImage?
+        #else
+        let image: UIImage?
+        #endif
+        let pixelSize: (width: Int, height: Int)?
+    }
+
+    private static let maxSyntaxHighlightLineCount = 3_000
+    private static let codeFontSize: CGFloat = 12
+
     let file: MorphFileItem
     let load: (String) async -> Data?
     /// The 1-based line to open at, as a `path:line` link names it.
     let initialLine: Int?
+    let lineRevision: Int
+    let presentation: MorphFileReaderPresentation
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
@@ -535,49 +1004,99 @@ struct MorphFileReader: View {
     @State private var loadFailed = false
     @State private var retryCount = 0
     @State private var previewImage: MorphLightboxImageItem?
-    /// The text's lines, colored off the main thread once the text is here.
-    @State private var highlightedLines: [[SyntaxToken]]?
+    @State private var preparedCodeLines: PreparedCodeLines = .pending
     @State private var wraps = false
     @State private var copied = false
     @State private var webViewMode: WebViewMode = .preview
     @State private var pdfPageInfo: MorphPDFPageInfo?
     @State private var pdfZoomCommand: MorphPDFZoomCommand?
+    @State private var pdfFindQuery = ""
     @State private var imageScale: CGFloat = 1.0
     @State private var imagePixelSize: (width: Int, height: Int)?
+    #if os(macOS)
+    @State private var decodedImage: NSImage?
+    #else
+    @State private var decodedImage: UIImage?
+    #endif
+    @State private var didAttemptImageDecode = false
+    @State private var textRevision = 0
 
-    init(file: MorphFileItem, load: @escaping (String) async -> Data?, initialLine: Int? = nil) {
+    init(
+        file: MorphFileItem,
+        load: @escaping (String) async -> Data?,
+        initialLine: Int? = nil,
+        lineRevision: Int = 0,
+        presentation: MorphFileReaderPresentation = .sheet
+    ) {
         self.file = file
         self.load = load
         self.initialLine = initialLine
+        self.lineRevision = lineRevision
+        self.presentation = presentation
         _resolvedKind = State(initialValue: file.initialKind)
         _loadedData = State(initialValue: file.data)
         _text = State(initialValue: file.text)
         _webViewMode = State(initialValue: initialLine != nil ? .source : .preview)
     }
 
+    private var isPanel: Bool { presentation == .panel }
+
     var body: some View {
-        chrome
+        hostedChrome
             .background(AnymorphColor.bgBase)
-            .morphImagePreview($previewImage)
-            // The reader is a sheet on its own window on a Mac: its images open over the sheet.
-            .morphDialogHost()
             .task(id: "\(file.id)#\(retryCount)") {
                 await loadFile()
             }
-            .task(id: "\(text?.hashValue ?? 0)|\(webViewMode.rawValue)|\(resolvedKind.rawValue)") {
+            .onChange(of: lineRevision) { _, _ in
+                if initialLine != nil && webViewMode != .source {
+                    webViewMode = .source
+                }
+            }
+            .task(id: "\(textRevision)|\(webViewMode.rawValue)|\(resolvedKind.rawValue)|\(colorScheme == .dark)|\(Int(Self.codeFontSize * 10))") {
                 guard let text, showsCode else {
-                    if resolvedKind == .markdown { highlightedLines = nil }
+                    if resolvedKind == .markdown { preparedCodeLines = .pending }
                     return
                 }
                 let language = MorphSyntaxHighlighter.detectLanguage(hint: nil, filePath: file.path ?? file.name)
-                highlightedLines = await Task.detached(priority: .userInitiated) {
-                    MorphSyntaxHighlighter.tokenize(text, language: language)
+                let fontSize = Self.codeFontSize
+                let maxLines = Self.maxSyntaxHighlightLineCount
+                let prepared = await Task.detached(priority: .userInitiated) { () -> PreparedCodeLines in
+                    let rawLines = text.split(separator: "\n", omittingEmptySubsequences: false)
+                    if rawLines.count > maxLines {
+                        return .plain(rawLines.map(String.init))
+                    }
+                    let tokenized = MorphSyntaxHighlighter.tokenize(text, language: language)
+                    var attributed: [AttributedString] = []
+                    attributed.reserveCapacity(tokenized.count)
+                    for tokens in tokenized {
+                        if tokens.isEmpty {
+                            attributed.append(AttributedString(" "))
+                        } else {
+                            attributed.append(MorphSyntaxPalette.attributedLine(tokens, fontSize: fontSize))
+                        }
+                    }
+                    return .attributed(attributed)
                 }.value
+                guard !Task.isCancelled else { return }
+                preparedCodeLines = prepared
             }
             .onDisappear {
                 MorphPreviewFile.cleanupTemporary(tempFileURL)
                 tempFileURL = nil
             }
+    }
+
+    /// The sheet is its own window on a Mac, so its images open over it; in the side panel they open over the window.
+    @ViewBuilder
+    private var hostedChrome: some View {
+        if isPanel {
+            chrome
+                .morphImagePreview($previewImage)
+        } else {
+            chrome
+                .morphImagePreview($previewImage)
+                .morphDialogHost()
+        }
     }
 
     @MainActor
@@ -589,10 +1108,19 @@ struct MorphFileReader: View {
             resolvedKind = file.initialKind
             loadedData = file.data
             text = file.text
-            highlightedLines = nil
+            textRevision &+= 1
+            preparedCodeLines = .pending
             pdfPageInfo = nil
             imagePixelSize = nil
+            decodedImage = nil
+            didAttemptImageDecode = false
             loadFailed = false
+        }
+        // A folder is a place to open in Finder, not bytes to load as a file.
+        if localDirectoryURL != nil {
+            isLoading = false
+            loadFailed = false
+            return
         }
         isLoading = true
         loadFailed = false
@@ -628,7 +1156,32 @@ struct MorphFileReader: View {
             prepareTempFileIfNeeded(data: data, kind: refined)
             #endif
         case .image:
-            imagePixelSize = MorphPreviewFile.imagePixelSize(data)
+            let decoded = await Task.detached(priority: .userInitiated) { () -> DecodedImageTransfer in
+                let pixelSize = MorphPreviewFile.imagePixelSize(data)
+                #if os(macOS)
+                let img: NSImage?
+                if let source = CGImageSourceCreateWithData(data as CFData, nil),
+                   CGImageSourceGetCount(source) == 1,
+                   let cgImage = CGImageSourceCreateImageAtIndex(
+                       source,
+                       0,
+                       [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+                   ) {
+                    img = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+                } else {
+                    img = NSImage(data: data)
+                }
+                return DecodedImageTransfer(image: img, pixelSize: pixelSize)
+                #else
+                let base = UIImage(data: data)
+                let prepared = base?.preparingForDisplay() ?? base
+                return DecodedImageTransfer(image: prepared, pixelSize: pixelSize)
+                #endif
+            }.value
+            guard !Task.isCancelled else { return }
+            imagePixelSize = decoded.pixelSize
+            decodedImage = decoded.image
+            didAttemptImageDecode = true
             #if os(iOS)
             prepareTempFileIfNeeded(data: data, kind: refined)
             #endif
@@ -638,7 +1191,11 @@ struct MorphFileReader: View {
             }
         case .markdown, .html, .svg, .codeOrText:
             if let decoded = String(data: data, encoding: .utf8) {
+                if text != decoded {
+                    preparedCodeLines = .pending
+                }
                 text = decoded
+                textRevision &+= 1
             } else {
                 resolvedKind = .binary
                 #if os(iOS)
@@ -654,7 +1211,23 @@ struct MorphFileReader: View {
 
     private var existingLocalURL: URL? {
         #if os(macOS)
-        guard let url = file.localURL, FileManager.default.fileExists(atPath: url.path) else {
+        guard let url = file.localURL else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+            return nil
+        }
+        return url
+        #else
+        return nil
+        #endif
+    }
+
+    /// The local folder this reader points at, when the link named a folder rather than a file.
+    private var localDirectoryURL: URL? {
+        #if os(macOS)
+        guard let url = file.localURL else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             return nil
         }
         return url
@@ -686,14 +1259,6 @@ struct MorphFileReader: View {
     /// URL available for Quick Look, external app launch, or iOS ShareLink.
     private var previewableFileURL: URL? {
         existingLocalURL ?? tempFileURL
-    }
-
-    /// Code and plain text: the colored lines, or the plain lines until the colors are ready.
-    private var codeLines: [[SyntaxToken]] {
-        if let highlightedLines {
-            return highlightedLines
-        }
-        return (text ?? "").components(separatedBy: "\n").map { [SyntaxToken(text: $0, kind: .plain)] }
     }
 
     private var isWebRenderable: Bool {
@@ -758,12 +1323,7 @@ struct MorphFileReader: View {
             }
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AnymorphColor.bgBase)
-        .clipShape(RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous)
-                .strokeBorder(AnymorphColor.strokeBase, lineWidth: 1)
-        )
+        .modifier(MorphReaderCanvas(style: isPanel ? .flush : .framed, fill: AnymorphColor.bgBase))
     }
 
     @ViewBuilder
@@ -772,12 +1332,7 @@ struct MorphFileReader: View {
             #if os(macOS)
             MorphPDFRepresentableView(data: data, zoomCommand: pdfZoomCommand, pageInfo: $pdfPageInfo)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(AnymorphColor.bgSubtle)
-                .clipShape(RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous)
-                        .strokeBorder(AnymorphColor.strokeBase, lineWidth: 1)
-                )
+                .modifier(MorphReaderCanvas(style: isPanel ? .flush : .framed, fill: AnymorphColor.bgSubtle))
             #else
             MorphPDFRepresentableView(data: data, pageInfo: $pdfPageInfo)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -788,9 +1343,9 @@ struct MorphFileReader: View {
 
     @ViewBuilder
     private var imageArea: some View {
-        if let data = loadedData {
+        if loadedData != nil {
             #if os(macOS)
-            if let nsImage = NSImage(data: data) {
+            if let nsImage = decodedImage {
                 GeometryReader { proxy in
                     ScrollView([.horizontal, .vertical]) {
                         let baseWidth = max(120, proxy.size.width - 32)
@@ -810,20 +1365,20 @@ struct MorphFileReader: View {
                             .frame(minWidth: proxy.size.width, minHeight: proxy.size.height)
                     }
                 }
-                .background(
-                    RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous)
-                        .fill(AnymorphColor.bgSubtle)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous)
-                        .strokeBorder(AnymorphColor.strokeBase, lineWidth: 1)
-                )
+                .modifier(MorphReaderCanvas(style: isPanel ? .flush : .framed, fill: AnymorphColor.bgSubtle))
+            } else if !didAttemptImageDecode {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(L("Loading…"))
+                        .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .modifier(MorphReaderCanvas(style: isPanel ? .flush : .framed, fill: AnymorphColor.bgSubtle))
             } else {
                 binaryFallbackArea
             }
             #else
-            if let uiImage = UIImage(data: data) {
+            if let uiImage = decodedImage {
                 GeometryReader { proxy in
                     ScrollView([.horizontal, .vertical]) {
                         Image(uiImage: uiImage)
@@ -841,6 +1396,14 @@ struct MorphFileReader: View {
                     }
                 }
                 .background(AnymorphColor.bgSubtle)
+            } else if !didAttemptImageDecode {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(L("Loading…"))
+                        .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(AnymorphColor.bgSubtle)
             } else {
                 binaryFallbackArea
             }
@@ -854,12 +1417,7 @@ struct MorphFileReader: View {
             #if os(macOS)
             MorphQuickLookRepresentableView(url: url)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(AnymorphColor.bgSubtle)
-                .clipShape(RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous)
-                        .strokeBorder(AnymorphColor.strokeBase, lineWidth: 1)
-                )
+                .modifier(MorphReaderCanvas(style: isPanel ? .flush : .framed, fill: AnymorphColor.bgSubtle))
             #else
             MorphQuickLookRepresentableView(url: url)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -910,10 +1468,43 @@ struct MorphFileReader: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(24)
-        .background(
-            RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous)
-                .fill(AnymorphColor.bgSubtle)
-        )
+        .modifier(MorphReaderCanvas(style: isPanel ? .flush : .rounded, fill: AnymorphColor.bgSubtle))
+    }
+
+    /// A folder opened from a link: a place to hand over to Finder instead of an empty file preview.
+    @ViewBuilder
+    private func folderArea(_ url: URL) -> some View {
+        #if os(macOS)
+        VStack(spacing: 14) {
+            Spacer()
+            MorphTileIcon("folder", size: 42)
+            VStack(spacing: 4) {
+                Text(file.name)
+                    .anymorphText(.subhead, weight: .strong, color: AnymorphColor.fgPrimary)
+                    .multilineTextAlignment(.center)
+                if let path = file.path, path != file.name {
+                    Text(path)
+                        .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
+                        .multilineTextAlignment(.center)
+                }
+                Text(L("This is a folder. Open it in Finder to see its files."))
+                    .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 4)
+            }
+            Button(L("Open in Finder")) {
+                NSWorkspace.shared.open(url)
+            }
+            .anymorphButton(size: .md, appearance: .solid)
+            .padding(.top, 4)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+        .modifier(MorphReaderCanvas(style: isPanel ? .flush : .rounded, fill: AnymorphColor.bgSubtle))
+        #else
+        EmptyView()
+        #endif
     }
 
     #if os(macOS)
@@ -938,7 +1529,261 @@ struct MorphFileReader: View {
         existingLocalURL != nil || loadedData != nil || text != nil
     }
 
+    @ViewBuilder
     private var chrome: some View {
+        if isPanel {
+            panelChrome
+        } else {
+            sheetChrome
+        }
+    }
+
+    /// The side panel's header, laid out the way T3 Code and Codex show a file beside the thread: the path as a
+    /// breadcrumb with the file's own actions, then a toolbar for what this kind of file needs (pages, zoom, find for
+    /// a PDF; wrap and copy for code). The tab strip above already names the file.
+    private var panelChrome: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                panelBreadcrumb
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                panelFileActions
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, 10)
+            .frame(height: 34)
+            HStack(spacing: 8) {
+                if let status = panelStatus {
+                    Text(status)
+                        .anymorphText(.caption, weight: .base, color: AnymorphColor.fgSecondary, tabular: true)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                }
+                Spacer(minLength: 4)
+                panelToolbar
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, 10)
+            .frame(height: 32)
+            AnymorphDivider()
+            contentArea
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// The path's folders, then the file name in full weight. Leading folders drop away when the panel is narrow.
+    private var panelBreadcrumb: some View {
+        let components = (file.path ?? file.name)
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map(String.init)
+        let segments = components.isEmpty ? [file.name] : components
+        return ViewThatFits(in: .horizontal) {
+            ForEach(Array(stride(from: min(segments.count, 5), through: 1, by: -1)), id: \.self) { count in
+                breadcrumbRow(Array(segments.suffix(count)), elided: count < segments.count)
+            }
+        }
+        .help(file.path ?? file.name)
+    }
+
+    private func breadcrumbRow(_ segments: [String], elided: Bool) -> some View {
+        HStack(spacing: 5) {
+            if elided {
+                Text("…")
+                    .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
+                breadcrumbChevron
+            }
+            ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+                let isLast = index == segments.count - 1
+                if isLast {
+                    Text(initialLine.map { "\(segment):\($0)" } ?? segment)
+                        .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else {
+                    Text(segment)
+                        .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
+                        .lineLimit(1)
+                        .fixedSize()
+                    breadcrumbChevron
+                }
+            }
+        }
+    }
+
+    private var breadcrumbChevron: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 8, weight: .semibold))
+            .foregroundStyle(AnymorphColor.fgTertiary)
+    }
+
+    private var panelFileActions: some View {
+        HStack(spacing: 0) {
+            if let directoryURL = localDirectoryURL {
+                Button {
+                    NSWorkspace.shared.open(directoryURL)
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
+                .help(L("Open in Finder"))
+                .accessibilityLabel(L("Open in Finder"))
+            } else if existingLocalURL != nil {
+                Button {
+                    revealInFinder()
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
+                .help(L("Reveal in Finder__v2"))
+                .accessibilityLabel(L("Reveal in Finder__v2"))
+            }
+            if canOpenExternally {
+                Button {
+                    openInExternalApp()
+                } label: {
+                    Image(systemName: "arrow.up.forward.square")
+                }
+                .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
+                .help(L("Open in Default App"))
+                .accessibilityLabel(L("Open in Default App"))
+            }
+        }
+        .fixedSize()
+    }
+
+    /// Where the reader is in the file: the page for a PDF, the pixel size for an image, otherwise the file size.
+    private var panelStatus: String? {
+        if localDirectoryURL != nil { return L("Folder") }
+        if resolvedKind == .pdf, let pdfPageInfo {
+            return L("%1$@ / %2$@ pages", pdfPageInfo.current, pdfPageInfo.total)
+        }
+        var parts: [String] = []
+        if let dims = imagePixelSize, resolvedKind == .image {
+            parts.append("\(dims.width) × \(dims.height)")
+        }
+        if let data = loadedData {
+            parts.append(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var panelToolbar: some View {
+        if showsPDF {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    pdfPageControls
+                    pdfPanelZoomControls
+                    pdfFindField
+                }
+                HStack(spacing: 6) {
+                    pdfPageControls
+                    pdfPanelZoomControls
+                }
+                pdfPanelZoomControls
+            }
+        } else if showsImage {
+            imageZoomControls
+                .controlSize(.small)
+        } else {
+            HStack(spacing: 2) {
+                if isWebRenderable && text != nil {
+                    AnymorphSegmentControl(
+                        items: WebViewMode.allCases,
+                        selection: $webViewMode,
+                        label: { $0.title }
+                    )
+                    .fixedSize()
+                }
+                if showsCode {
+                    wrapButton
+                        .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
+                }
+                if text != nil {
+                    copyButton
+                        .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
+                }
+            }
+            .fixedSize()
+        }
+    }
+
+    private var pdfPageControls: some View {
+        HStack(spacing: 0) {
+            Button {
+                pdfZoomCommand = MorphPDFZoomCommand(action: .previousPage)
+            } label: {
+                Image(systemName: "chevron.up")
+            }
+            .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
+            .disabled((pdfPageInfo?.current ?? 1) <= 1)
+            .help(L("Previous Page"))
+            .accessibilityLabel(L("Previous Page"))
+            Button {
+                pdfZoomCommand = MorphPDFZoomCommand(action: .nextPage)
+            } label: {
+                Image(systemName: "chevron.down")
+            }
+            .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
+            .disabled(pdfPageInfo.map { $0.current >= $0.total } ?? true)
+            .help(L("Next Page"))
+            .accessibilityLabel(L("Next Page"))
+        }
+        .fixedSize()
+    }
+
+    private var pdfPanelZoomControls: some View {
+        HStack(spacing: 0) {
+            Button {
+                pdfZoomCommand = MorphPDFZoomCommand(action: .zoomOut)
+            } label: {
+                Image(systemName: "minus")
+            }
+            .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
+            .help(L("Zoom Out"))
+            .accessibilityLabel(L("Zoom Out"))
+            Button(L("Fit Width")) {
+                pdfZoomCommand = MorphPDFZoomCommand(action: .fit)
+            }
+            .anymorphButton(size: .inline, appearance: .ghost)
+            .help(L("Fit to Window"))
+            Button {
+                pdfZoomCommand = MorphPDFZoomCommand(action: .zoomIn)
+            } label: {
+                Image(systemName: "plus")
+            }
+            .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
+            .help(L("Zoom In"))
+            .accessibilityLabel(L("Zoom In"))
+        }
+        .fixedSize()
+    }
+
+    private var pdfFindField: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(AnymorphColor.fgTertiary)
+            TextField(L("Find in PDF"), text: $pdfFindQuery)
+                .textFieldStyle(.plain)
+                .anymorphText(.caption, weight: .base, color: AnymorphColor.fgPrimary)
+                .onSubmit {
+                    pdfZoomCommand = MorphPDFZoomCommand(action: .find(pdfFindQuery))
+                }
+        }
+        .padding(.horizontal, 8)
+        .frame(width: 150, height: 24)
+        .background(
+            RoundedRectangle(cornerRadius: AnymorphRadius.sm, style: .continuous)
+                .fill(AnymorphColor.bgSubtle)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: AnymorphRadius.sm, style: .continuous)
+                .strokeBorder(AnymorphColor.strokeBase, lineWidth: 1)
+        )
+    }
+
+    private var sheetChrome: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -1130,9 +1975,11 @@ struct MorphFileReader: View {
                         copyButton
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(L("Done")) { dismiss() }
-                        .font(AnymorphFonts.font(.body, weight: .emphasis))
+                if !isPanel {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(L("Done")) { dismiss() }
+                            .font(AnymorphFonts.font(.body, weight: .emphasis))
+                    }
                 }
             }
         }
@@ -1153,7 +2000,9 @@ struct MorphFileReader: View {
 
     @ViewBuilder
     private var contentArea: some View {
-        if showsPDF {
+        if let directoryURL = localDirectoryURL {
+            folderArea(directoryURL)
+        } else if showsPDF {
             pdfArea
         } else if showsImage {
             imageArea
@@ -1182,6 +2031,7 @@ struct MorphFileReader: View {
             #if os(macOS)
             ScrollView {
                 reading
+                    .padding(isPanel ? 16 : 0)
             }
             #else
             ScrollView {
@@ -1203,10 +2053,16 @@ struct MorphFileReader: View {
         Button {
             wraps.toggle()
         } label: {
-            Label(L("Wrap"), systemImage: "text.word.spacing")
-                .labelStyle(.titleAndIcon)
-                .foregroundStyle(wraps ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary)
+            if isPanel {
+                Image(systemName: "text.word.spacing")
+                    .foregroundStyle(wraps ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary)
+            } else {
+                Label(L("Wrap"), systemImage: "text.word.spacing")
+                    .labelStyle(.titleAndIcon)
+                    .foregroundStyle(wraps ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary)
+            }
         }
+        .accessibilityLabel(L("Wrap"))
         .accessibilityAddTraits(wraps ? .isSelected : [])
         .help(wraps ? L("Disable Line Wrap") : L("Wrap Long Lines"))
     }
@@ -1221,57 +2077,134 @@ struct MorphFileReader: View {
                 copied = false
             }
         } label: {
-            Label(copied ? L("Copied") : L("Copy"), systemImage: copied ? "checkmark" : "doc.on.doc")
-                .labelStyle(.titleAndIcon)
+            if isPanel {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+            } else {
+                Label(copied ? L("Copied") : L("Copy"), systemImage: copied ? "checkmark" : "doc.on.doc")
+                    .labelStyle(.titleAndIcon)
+            }
         }
+        .accessibilityLabel(copied ? L("Copied") : L("Copy"))
         .help(L("Copy File Contents"))
     }
 
-    /// Numbered, colored lines that scroll to `initialLine` once the whole file is in.
+    /// Numbered, pre-highlighted lines that scroll to `initialLine` once background preparation completes.
     private var codeReader: some View {
-        let lines = codeLines
+        let prepared = preparedCodeLines
+        let lineCount = prepared.count
         return GeometryReader { geometry in
-            ScrollViewReader { proxy in
-                ScrollView(wraps ? .vertical : [.vertical, .horizontal]) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        MorphCodeLines(
-                            lines: lines,
-                            showsLineNumbers: true,
-                            wraps: wraps,
-                            highlightedLine: initialLine,
-                            lazy: true,
-                            minRowWidth: wraps ? nil : geometry.size.width
-                        )
-                        if loadFailed {
-                            Text(L("Showing preview only. Failed to load the full file."))
-                                .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
-                                .padding(.horizontal, 12)
-                        }
-                    }
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: wraps ? .infinity : nil, alignment: .leading)
-                    .textSelection(.enabled)
+            if !prepared.isReady {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(L("Loading…"))
+                        .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 }
-                .background(
-                    RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous)
-                        .fill(AnymorphColor.bgSubtle)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous))
-                .task(id: ScrollTarget(line: initialLine, lineCount: lines.count, colored: highlightedLines != nil)) {
-                    guard let initialLine, initialLine <= lines.count else { return }
-                    // Rows lay out on the next pass; scroll once they exist.
-                    try? await Task.sleep(for: .milliseconds(60))
-                    withAnimation(AnymorphMotion.base) {
-                        proxy.scrollTo(initialLine, anchor: .center)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .modifier(MorphReaderCanvas(style: isPanel ? .flush : .rounded, fill: AnymorphColor.bgSubtle))
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(wraps ? .vertical : [.vertical, .horizontal]) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            MorphPrecomputedCodeLines(
+                                prepared: prepared,
+                                wraps: wraps,
+                                highlightedLine: initialLine,
+                                minRowWidth: wraps ? nil : geometry.size.width,
+                                fontSize: Self.codeFontSize
+                            )
+                            if loadFailed {
+                                Text(L("Showing preview only. Failed to load the full file."))
+                                    .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
+                                    .padding(.horizontal, 12)
+                            }
+                        }
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: wraps ? .infinity : nil, alignment: .leading)
+                        .textSelection(.enabled)
+                    }
+                    .modifier(MorphReaderCanvas(style: isPanel ? .flush : .rounded, fill: AnymorphColor.bgSubtle))
+                    .task(id: ScrollTarget(line: initialLine, revision: lineRevision, lineCount: lineCount, colored: prepared.isReady)) {
+                        guard let initialLine, initialLine <= lineCount else { return }
+                        // Rows lay out on the next pass; scroll once they exist.
+                        try? await Task.sleep(for: .milliseconds(60))
+                        withAnimation(AnymorphMotion.base) {
+                            proxy.scrollTo(initialLine, anchor: .center)
+                        }
                     }
                 }
             }
         }
     }
 
-    /// What the reader scrolls again for: the target line, and the file arriving or getting its colors.
+    private struct MorphPrecomputedCodeLines: View {
+        let prepared: PreparedCodeLines
+        let wraps: Bool
+        let highlightedLine: Int?
+        let minRowWidth: CGFloat?
+        let fontSize: CGFloat
+
+        private var gutterWidth: CGFloat {
+            CGFloat(String(max(1, prepared.count)).count) * fontSize * 0.62 + 2
+        }
+
+        var body: some View {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                switch prepared {
+                case .pending:
+                    EmptyView()
+                case .attributed(let lines):
+                    ForEach(lines.indices, id: \.self) { index in
+                        let lineNumber = index + 1
+                        row(lineNumber: lineNumber) {
+                            Text(lines[index])
+                                .fixedSize(horizontal: !wraps, vertical: true)
+                                .frame(maxWidth: wraps ? .infinity : nil, alignment: .leading)
+                        }
+                    }
+                case .plain(let lines):
+                    ForEach(lines.indices, id: \.self) { index in
+                        let lineNumber = index + 1
+                        let lineText = lines[index]
+                        row(lineNumber: lineNumber) {
+                            Text(lineText.isEmpty ? " " : lineText)
+                                .font(.system(size: fontSize, design: .monospaced))
+                                .foregroundStyle(AnymorphColor.fgPrimary)
+                                .fixedSize(horizontal: !wraps, vertical: true)
+                                .frame(maxWidth: wraps ? .infinity : nil, alignment: .leading)
+                        }
+                    }
+                }
+            }
+        }
+
+        private func row<Content: View>(lineNumber: Int, @ViewBuilder content: () -> Content) -> some View {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(String(lineNumber))
+                    .font(.system(size: fontSize - 1, design: .monospaced))
+                    .foregroundStyle(AnymorphColor.fgQuaternary)
+                    .frame(width: gutterWidth, alignment: .trailing)
+                    .accessibilityHidden(true)
+                content()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 1)
+            .frame(minWidth: minRowWidth, alignment: .leading)
+            .background {
+                if lineNumber == highlightedLine {
+                    AnymorphColor.bgSelected
+                        .overlay(alignment: .leading) {
+                            Rectangle().fill(AnymorphColor.fgTertiary).frame(width: 2)
+                        }
+                }
+            }
+            .id(lineNumber)
+        }
+    }
+
+    /// What the reader scrolls again for: the target line, jump revision, and the file arriving or getting its colors.
     private struct ScrollTarget: Equatable {
         let line: Int?
+        let revision: Int
         let lineCount: Int
         let colored: Bool
     }
@@ -1286,8 +2219,10 @@ struct MorphFileReader: View {
                     imageLoader: load,
                     onTapImage: { title, data in
                         previewImage = MorphLightboxImageItem(title: title, data: data)
-                    }
+                    },
+                    selectableText: true
                 )
+                .equatable()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if loadFailed {
                     Text(L("Showing preview only. Failed to load the full file."))
@@ -1297,10 +2232,20 @@ struct MorphFileReader: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(L("Failed to load file."))
                         .anymorphText(.callout, weight: .base, color: AnymorphColor.fgTertiary)
-                    Button(L("Retry")) {
-                        retryCount += 1
+                    HStack(spacing: 8) {
+                        Button(L("Retry")) {
+                            retryCount += 1
+                        }
+                        .morphPill(.secondary, height: 28)
+                        #if os(macOS)
+                        if existingLocalURL != nil {
+                            Button(L("Reveal in Finder__v2")) {
+                                revealInFinder()
+                            }
+                            .morphPill(.secondary, height: 28)
+                        }
+                        #endif
                     }
-                    .morphPill(.secondary, height: 28)
                 }
             } else if isLoading || file.source != nil {
                 HStack(spacing: 8) {

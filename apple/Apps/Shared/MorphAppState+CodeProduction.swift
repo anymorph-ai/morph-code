@@ -3,8 +3,6 @@ import UniformTypeIdentifiers
 import MorphCore
 #if os(macOS)
 import AppKit
-#else
-import UIKit
 #endif
 
 // MARK: - Production Coding Agent Extensions for MorphAppState
@@ -24,31 +22,114 @@ extension MorphAppState {
             var draft = codeDraftsByKey[targetKey] ?? CodeComposerDraft()
             draft.attachments.append(attachment)
             codeDraftsByKey[targetKey] = draft
+            if targetKey.hasPrefix("thread:") {
+                syncCodeOverviewContentForSideChat(threadId: String(targetKey.dropFirst("thread:".count)))
+            }
         }
     }
 
     func saveCurrentCodeDraft() {
         let key = currentCodeDraftKey
-        let draft = CodeComposerDraft(text: codeComposerText, attachments: codeComposerAttachments)
+        var pendingModel: String?
+        var pendingEffort: CodeReasoningEffort?
+        if let thread = selectedCodeThread,
+           codeLiveRuns[thread.id] != nil,
+           CodeModelSwitch.differs(
+               activeModel: thread.model,
+               activeEffort: thread.reasoningEffort,
+               selectedModel: selectedCodeModel,
+               selectedEffort: selectedCodeEffort,
+               options: availableCodeModels(forThreadId: thread.id)
+           ) {
+            pendingModel = selectedCodeModel
+            pendingEffort = selectedCodeEffort
+        }
+        let prompt = unobservedCodeComposerPrompt
+        let draft = CodeComposerDraft(
+            text: prompt,
+            attachments: codeComposerAttachments,
+            quotes: codeComposerQuotes,
+            voiceDictated: codeComposerVoiceDictated && prompt.hasNonWhitespaceContent,
+            pendingModel: pendingModel,
+            pendingEffort: pendingEffort
+        )
+        storeCodeDraft(draft, forKey: key)
+    }
+
+    /// Compares drafts without byte-comparing multi-MB `dataBase64` image payloads on every keystroke.
+    private static func codeDraftsFastEqual(_ lhs: CodeComposerDraft?, _ rhs: CodeComposerDraft) -> Bool {
+        guard let lhs else { return false }
+        guard lhs.voiceDictated == rhs.voiceDictated,
+              lhs.pendingModel == rhs.pendingModel,
+              lhs.pendingEffort == rhs.pendingEffort,
+              lhs.text.isByteEqual(to: rhs.text),
+              lhs.quotes == rhs.quotes,
+              lhs.attachments.count == rhs.attachments.count else {
+            return false
+        }
+        for (a, b) in zip(lhs.attachments, rhs.attachments) {
+            if a.id != b.id
+                || a.name != b.name
+                || a.mimeType != b.mimeType
+                || a.path != b.path
+                || a.url != b.url
+                || a.sizeBytes != b.sizeBytes
+                || a.dataBase64?.utf8.count != b.dataBase64?.utf8.count {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Keeps a screen's draft in memory and on disk, text and quotes; attachments stay in memory only.
+    func storeCodeDraft(_ draft: CodeComposerDraft, forKey key: String) {
+        let existing = codeDraftsByKey[key]
         if draft.isEmpty {
+            guard existing != nil else { return }
             codeDraftsByKey.removeValue(forKey: key)
-        } else {
+            store.saveCodeDraftAsync(key: key, text: "")
+            if !(existing?.quotes.isEmpty ?? true) {
+                store.saveCodeDraftQuotesAsync(key: key, quotes: [])
+            }
+            if key.hasPrefix("thread:") {
+                syncCodeOverviewContentForSideChat(threadId: String(key.dropFirst("thread:".count)))
+            }
+            return
+        }
+        if !Self.codeDraftsFastEqual(existing, draft) {
             codeDraftsByKey[key] = draft
         }
-        store.saveCodeDraftAsync(key: key, text: codeComposerText)
+        if !(existing?.text.isByteEqual(to: draft.text) ?? false) {
+            store.saveCodeDraftAsync(key: key, text: draft.text)
+        }
+        if (existing?.quotes ?? []) != draft.quotes {
+            store.saveCodeDraftQuotesAsync(key: key, quotes: draft.quotes)
+        }
+        if key.hasPrefix("thread:") {
+            syncCodeOverviewContentForSideChat(threadId: String(key.dropFirst("thread:".count)))
+        }
     }
 
     func restoreCurrentCodeDraft() {
         let key = currentCodeDraftKey
         let draft = codeDraftsByKey[key] ?? CodeComposerDraft()
-        codeComposerText = draft.text
-        codeComposerAttachments = draft.attachments
+        setCodeComposerInputProgrammatically(CodeComposerInput(prompt: draft.text, skills: codeSkills))
+        assignIfChanged(\.codeComposerAttachments, draft.attachments)
+        assignIfChanged(\.codeComposerQuotes, draft.quotes)
+        assignIfChanged(\.codeComposerVoiceDictated, draft.voiceDictated)
     }
 
     public func clearCurrentCodeDraft() {
         let key = currentCodeDraftKey
+        let hadQuotes = !(codeDraftsByKey[key]?.quotes.isEmpty ?? true)
         codeDraftsByKey.removeValue(forKey: key)
         store.saveCodeDraftAsync(key: key, text: "")
+        if hadQuotes {
+            store.saveCodeDraftQuotesAsync(key: key, quotes: [])
+        }
+        if key.hasPrefix("thread:") {
+            syncCodeOverviewContentForSideChat(threadId: String(key.dropFirst("thread:".count)))
+        }
     }
 
     /// Empties the composer for a request that is on its way, along with the draft kept for this screen. Sending
@@ -57,6 +138,8 @@ extension MorphAppState {
     func clearSentCodeComposer() {
         codeComposerText = ""
         codeComposerAttachments = []
+        codeComposerQuotes = []
+        codeComposerVoiceDictated = false
         clearCurrentCodeDraft()
     }
 
@@ -144,40 +227,84 @@ extension MorphAppState {
     // MARK: - Pagination, Pinning, Compaction, Fork, Export
 
     public func loadOlderCodeMessages(threadId: String) async {
-        guard !isLoadingOlderCodeMessages else { return }
+        guard !loadingOlderCodeThreadIds.contains(threadId) else { return }
         guard codeThreadHasMoreByThread[threadId] == true else { return }
-        guard let oldestId = codeMessagesByThread[threadId]?.first?.id else { return }
-        isLoadingOlderCodeMessages = true
-        defer { isLoadingOlderCodeMessages = false }
+        guard let oldestId = unobservedCodeMessages(for: threadId).first?.id else { return }
+        let isLocal = isLocalCodeThread(threadId)
+        let mutGen = codeMessageMutationSeq[threadId] ?? 0
+        setCodeThreadLoadingOlder(true, for: threadId)
+        var shouldReloadLatest = false
+        defer { setCodeThreadLoadingOlder(false, for: threadId) }
         do {
-            let res = try await codeTransport(local: isLocalCodeThread(threadId))
+            let res = try await codeTransport(local: isLocal)
                 .fetchCodeMessagesPage(threadId: threadId, before: oldestId, limit: 80)
-            var current = codeMessagesByThread[threadId] ?? []
-            let existingIds = Set(current.map(\.id))
-            let prepended = res.messages.filter { !existingIds.contains($0.id) }
-            current.insert(contentsOf: prepended, at: 0)
-            codeMessagesByThread[threadId] = current
-            codeThreadHasMoreByThread[threadId] = res.hasMore ?? false
-            codeThreadTotalCountByThread[threadId] = res.totalCount ?? current.count
-            store.cacheCodeMessagesAsync(current, threadId: threadId)
-            store.indexCodeMessagesAsync(threadId: threadId, projectId: res.thread.projectId, threadTitle: res.thread.title, messages: current)
+            guard !Task.isCancelled,
+                  !pendingDeletedCodeThreadIds.contains(threadId),
+                  codeThread(id: threadId) != nil else {
+                return
+            }
+            if res.cursorInvalidated == true {
+                shouldReloadLatest = true
+            } else {
+                guard unobservedCodeMessages(for: threadId).first?.id == oldestId,
+                      (codeMessageMutationSeq[threadId] ?? 0) == mutGen else {
+                    return
+                }
+                var current = unobservedCodeMessages(for: threadId)
+                let existingIds = Set(current.map(\.id))
+                let prepended = res.messages.filter { !existingIds.contains($0.id) }
+                current.insert(contentsOf: prepended, at: 0)
+                setCodeMessages(current, for: threadId)
+                codeThreadHasMoreByThread[threadId] = res.hasMore ?? false
+                let resolvedTotal = res.totalCount ?? current.count
+                codeThreadTotalCountByThread[threadId] = resolvedTotal
+                codeThreadOmittedOlderCountByThread[threadId] = max(0, resolvedTotal - current.count)
+                store.cacheCodeMessagesAsync(current, threadId: threadId)
+                if !prepended.isEmpty {
+                    store.indexCodeMessagesAsync(threadId: threadId, projectId: res.thread.projectId, threadTitle: res.thread.title, messages: prepended)
+                }
+            }
+        } catch is CancellationError {
+            return
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            return
         } catch {
-            showError(L("Couldn't load earlier messages. %@", error.localizedDescription))
+            if !pendingDeletedCodeThreadIds.contains(threadId) {
+                showError(L("Couldn't load earlier messages. %@", error.localizedDescription))
+            }
+            return
+        }
+        if shouldReloadLatest {
+            setCodeThreadLoadingOlder(false, for: threadId)
+            await loadCodeMessages(threadId: threadId, force: true)
         }
     }
 
     public func toggleCodeThreadPinned(id: String) async {
-        guard var thread = codeThreads.first(where: { $0.id == id }) else { return }
+        guard var thread = codeThread(id: id) else { return }
         let isLocal = isLocalCodeThread(id)
-        let previous = thread
+        let previousPinned = thread.pinned
         let nextPinned = !thread.isPinned
+        let overlayRev = beginThreadFieldOverlay(id: id, isLocal: isLocal) { overlay, rev in
+            overlay.pinned = .set(nextPinned, rev: rev)
+        }
         thread.pinned = nextPinned
         applyThreadUpdateInMemory(thread, isLocal: isLocal)
         do {
             let updated = try await codeTransport(local: isLocal).updateCodeThreadPinned(threadId: id, pinned: nextPinned)
-            applyThreadUpdateInMemory(updated, isLocal: isLocal)
+            completeThreadFieldOverlay(id: id, rev: overlayRev, isLocal: isLocal, succeeded: true)
+            guard !pendingDeletedCodeThreadIds.contains(id) else {
+                return
+            }
+            applyThreadUpdateInMemory(updated, isLocal: isLocal, insertIfMissing: false)
         } catch {
-            applyThreadUpdateInMemory(previous, isLocal: isLocal)
+            completeThreadFieldOverlay(id: id, rev: overlayRev, isLocal: isLocal, succeeded: false)
+            rollbackCodeThread(id: id, isLocal: isLocal) { current in
+                var copy = current
+                copy.pinned = previousPinned
+                return copy
+            }
+            rebuildCodeCaches()
             showError(L("Couldn't update thread pin. %@", error.localizedDescription))
         }
     }
@@ -191,12 +318,12 @@ extension MorphAppState {
             let res = try await codeTransport(local: isLocal).compactCodeThread(threadId: threadId)
             if let thread = res.thread {
                 applyThreadUpdateInMemory(thread, isLocal: isLocal)
-            } else if let usage = res.usage, var thread = codeThreads.first(where: { $0.id == threadId }) {
+            } else if let usage = res.usage, var thread = codeThread(id: threadId) {
                 thread.usage = usage
                 applyThreadUpdateInMemory(thread, isLocal: isLocal)
             }
             await loadCodeMessages(threadId: threadId)
-            showInfo(L("Compacted conversation to free up context."))
+            showInfo(L("Compacted thread to free up context."))
         } catch {
             showError(L("Couldn't compact context. %@", error.localizedDescription))
         }
@@ -217,18 +344,20 @@ extension MorphAppState {
                 branch: branch,
                 baseBranch: baseBranch
             )
-            codeMessagesByThread[res.thread.id] = res.messages
+            setCodeMessages(res.messages, for: res.thread.id)
             await refreshCodeState()
             await selectCodeThread(res.thread)
             if createWorktree, let br = res.thread.branch {
-                showInfo(L("Forked conversation into new worktree (%@).", br))
+                showInfo(L("Forked thread into new worktree (%@).", br))
+            } else if res.excludedRunningTurn == true {
+                showInfo(L("Forked completed turns into a new thread. The running task stays in the original thread."))
             } else if res.nativeFork == true {
-                showInfo(L("Forked conversation with session context preserved."))
+                showInfo(L("Forked thread with context preserved."))
             } else {
-                showInfo(L("Forked conversation into a new thread."))
+                showInfo(L("Forked into a new thread."))
             }
         } catch {
-            showError(L("Couldn't fork conversation. %@", error.localizedDescription))
+            showError(L("Couldn't fork thread. %@", error.localizedDescription))
         }
     }
 
@@ -251,44 +380,49 @@ extension MorphAppState {
         scope: String? = nil,
         threadId: String? = nil
     ) async {
+        let localApproval = true
         // Optimistic removal from pending approvals & live run with targeted rollback on failure.
         let removedApproval = localCodeState?.approvals.first(where: { $0.id == id })
         let liveTid = threadId ?? removedApproval?.threadId
-        let removedLiveApproval: CodeApproval? = liveTid.flatMap { tid in
-            guard codeLiveRuns[tid]?.approval?.id == id else { return nil }
-            let existing = codeLiveRuns[tid]?.approval
-            codeLiveRuns[tid]?.approval = nil
-            return existing
-        }
+        guard !pendingDecidedApprovalIds.contains(id) else { return }
+        if let liveTid { codeLiveRuns[liveTid]?.setApprovalDismissed(true, id: id) }
+        beginPendingApprovalDecision(id: id)
         localCodeState = localCodeState?.removingApproval(id)
         do {
-            _ = try await codeTransport(local: true).decideCodeApproval(
+            let res = try await codeTransport(local: localApproval).decideCodeApprovalWithThread(
                 id: id,
                 decision: decision,
                 reason: reason?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
                 prefix: prefix?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-                scope: scope
+                scope: scope,
+                targetAccessMode: nil,
+                clearContext: nil
             )
+            completePendingApprovalDecision(id: id, isLocal: localApproval, succeeded: true)
+            applyApprovalDecisionResponse(res, isLocal: localApproval)
             Task { [weak self] in
                 await self?.refreshCodeStateQuietly()
                 await self?.refreshCodeApprovalRules()
             }
             switch decision {
             case "denied":
-                showInfo(reason?.isEmpty == false ? L("Denied with feedback.") : L("Execution denied."))
+                showInfo(reason?.isEmpty == false ? L("Denied execution with feedback.") : L("Denied execution request."))
             case "allow_prefix":
-                showInfo(L("Added prefix rule and approved execution."))
+                showInfo(L("Added command pattern to allow rules and approved execution."))
             default:
                 showInfo(L("Execution approved."))
             }
         } catch {
-            if let removedApproval {
+            completePendingApprovalDecision(id: id, isLocal: localApproval, succeeded: false)
+            let threadDeleted = liveTid.map { pendingDeletedCodeThreadIds.contains($0) } ?? false
+            if let removedApproval, !threadDeleted {
                 localCodeState = localCodeState?.restoringApproval(removedApproval)
             }
-            if let liveTid, let removedLiveApproval, codeLiveRuns[liveTid]?.approval == nil {
-                codeLiveRuns[liveTid]?.approval = removedLiveApproval
+            if let liveTid, !threadDeleted {
+                codeLiveRuns[liveTid]?.setApprovalDismissed(false, id: id)
             }
-            showError(L("Could not process approval: %@", error.localizedDescription))
+            rebuildCodeCaches()
+            showError(L("Couldn't process approval. %@", error.localizedDescription))
         }
     }
 
@@ -302,7 +436,7 @@ extension MorphAppState {
         let clean = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return false }
         do {
-            let rule = try await codeTransport(local: local).createCodeApprovalRule(
+            let rule = try await codeTransport(local: true).createCodeApprovalRule(
                 projectId: projectId,
                 actionKind: actionKind,
                 prefix: clean
@@ -317,9 +451,7 @@ extension MorphAppState {
     }
 
     public func deleteCodeApprovalRule(id: String) async {
-        for isLocal in [true, false] {
-            _ = try? await codeTransport(local: isLocal).deleteCodeApprovalRule(id: id)
-        }
+        _ = try? await codeTransport(local: true).deleteCodeApprovalRule(id: id)
         codeApprovalRules.removeAll { $0.id == id }
         showInfo(L("Deleted allow rule."))
     }
@@ -398,12 +530,22 @@ extension MorphAppState {
     }
 
     public func refreshCodeGitBranchDiff(projectId: String, threadId: String?, base: String? = nil) async {
+        let isLocal = isLocalCodeProject(projectId)
+        let scope = CodeGitHistoryScope(projectId: projectId, threadId: threadId, base: base)
+        let request = UUID()
+        codeGitBranchDiffRequests[projectId] = request
+        codeGitBranchDiffs = codeGitBranchDiffs.filter { $0.key.projectId != projectId }
         do {
-            let diff = try await codeTransport(local: isLocalCodeProject(projectId))
+            let diff = try await codeTransport(local: isLocal)
                 .fetchCodeGitBranchDiff(projectId: projectId, threadId: threadId, base: base)
-            codeGitBranchDiffByProject[projectId] = diff
+            guard !Task.isCancelled,
+                  codeGitBranchDiffRequests[projectId] == request else {
+                return
+            }
+            codeGitBranchDiffs[scope] = diff
         } catch {
-            // Non-git or single-commit repo
+            guard !Task.isCancelled, codeGitBranchDiffRequests[projectId] == request else { return }
+            showError(error.localizedDescription)
         }
     }
 
@@ -419,12 +561,13 @@ extension MorphAppState {
 
     public func commitCodeGitWithOptions(projectId: String, threadId: String?, message: String, amend: Bool) async -> Bool {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty, selectedCodeRepoId(for: projectId) == nil else { return false }
+        let isLocal = isLocalCodeProject(projectId)
         do {
-            let res = try await codeTransport(local: isLocalCodeProject(projectId))
-                .commitCodeGit(projectId: projectId, threadId: threadId, message: trimmed, amend: amend)
-            storeCodeGitStatus(res.git, projectId: projectId, threadId: threadId)
-            codeGitFileDiffs = codeGitFileDiffs.filter { !$0.key.hasPrefix("\(projectId)|") }
+            let transport = try await codeTransport(local: isLocal)
+            guard selectedCodeRepoId(for: projectId) == nil else { return false }
+            let res = try await transport.commitCodeGit(projectId: projectId, threadId: threadId, message: trimmed, amend: amend)
+            await refreshCodeGitStatus(projectId: projectId, threadId: threadId)
             let shortSHA = res.commit.map { " (\($0))" } ?? ""
             showInfo(amend ? L("Amended last commit%@.", shortSHA) : L("Committed%@.", shortSHA))
             return true
@@ -435,13 +578,32 @@ extension MorphAppState {
     }
 
     public func refreshCodeGitPR(projectId: String, threadId: String?) async {
-        do {
-            let status = try await codeTransport(local: isLocalCodeProject(projectId))
-                .fetchCodeGitPR(projectId: projectId, threadId: threadId)
-            storeCodeGitPR(status, projectId: projectId, threadId: threadId)
-        } catch {
-            // gh unavailable or offline
+        let isLocal = isLocalCodeProject(projectId)
+        let key = "\(projectId)|\(threadId ?? "")"
+        codeGitPRTasks[key]?.cancel()
+        codeGitPRSeq[key, default: 0] &+= 1
+        let seq = codeGitPRSeq[key]!
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.codeGitPRSeq[key] == seq {
+                    self.codeGitPRTasks.removeValue(forKey: key)
+                }
+            }
+            do {
+                let status = try await self.codeTransport(local: isLocal)
+                    .fetchCodeGitPR(projectId: projectId, threadId: threadId)
+                guard !Task.isCancelled,
+                      self.codeGitPRSeq[key] == seq else {
+                    return
+                }
+                self.storeCodeGitPR(status, projectId: projectId, threadId: threadId)
+            } catch {
+                // gh unavailable or offline
+            }
         }
+        codeGitPRTasks[key] = task
+        await task.value
     }
 
     public func createCodeGitPR(projectId: String, threadId: String?, title: String, body: String, base: String? = nil, draft: Bool = false) async -> Bool {
@@ -523,17 +685,30 @@ extension MorphAppState {
 
     public func loadCodeWorkspaceTree(projectId: String, threadId: String?, path: String = "") async {
         let key = workspaceTreeKey(projectId: projectId, threadId: threadId, path: path)
+        let isLocal = isLocalCodeProject(projectId)
+        codeTreeLoadSeq[key, default: 0] &+= 1
+        let seq = codeTreeLoadSeq[key]!
+        codeTreeLoadingCounts[key, default: 0] += 1
         codeWorkspaceTreeLoadingKeys.insert(key)
         codeWorkspaceTreeErrorByKey.removeValue(forKey: key)
         isLoadingCodeTree = !codeWorkspaceTreeLoadingKeys.isEmpty
         defer {
-            codeWorkspaceTreeLoadingKeys.remove(key)
+            let remaining = (codeTreeLoadingCounts[key] ?? 1) - 1
+            if remaining <= 0 {
+                codeTreeLoadingCounts.removeValue(forKey: key)
+                codeWorkspaceTreeLoadingKeys.remove(key)
+            } else {
+                codeTreeLoadingCounts[key] = remaining
+            }
             isLoadingCodeTree = !codeWorkspaceTreeLoadingKeys.isEmpty
         }
         do {
-            let res = try await codeTransport(local: true)
+            let res = try await codeTransport(local: isLocal)
                 .fetchCodeWorkspaceTree(projectId: projectId, threadId: threadId, path: path.isEmpty ? nil : path)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled,
+                  codeTreeLoadSeq[key] == seq else {
+                return
+            }
             codeWorkspaceTreeByKey[key] = res.entries
             codeWorkspaceTreeErrorByKey.removeValue(forKey: key)
         } catch is CancellationError {
@@ -541,20 +716,23 @@ extension MorphAppState {
         } catch let urlError as URLError where urlError.code == .cancelled {
             // Superseded by project/thread switch.
         } catch {
-            if codeWorkspaceTreeByKey[key] == nil {
+            if codeTreeLoadSeq[key] == seq {
+                codeWorkspaceTreeByKey.removeValue(forKey: key)
                 codeWorkspaceTreeErrorByKey[key] = error.localizedDescription
             }
         }
     }
 
-    public func openCodeFileInReader(projectId: String, threadId: String?, path: String, line: Int? = nil) {
-        codePendingFileViewer = CodeFileOpenRequest(
+    /// Open in the thread's resizable inspector. File-tree previews replace the previous preview tab.
+    public func openCodeFileInReader(projectId: String, threadId: String?, path: String, line: Int? = nil, preview: Bool = false) {
+        let request = CodeFileOpenRequest(
             projectId: projectId,
             threadId: threadId,
             path: path,
             line: line,
             isLocal: isLocalCodeProject(projectId)
         )
+        openCodeInspectorFile(request, preview: preview)
     }
 
     public func insertReviewCommentIntoComposer(path: String, lineRange: String?, diffSnippet: String?, instruction: String) {
@@ -565,68 +743,19 @@ extension MorphAppState {
             parts.append("```diff\n\(trimmed)\n```")
         }
         let block = parts.joined(separator: "\n")
-        if codeComposerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let existingPrompt = unobservedCodeComposerPrompt
+        if !existingPrompt.hasNonWhitespaceContent {
             codeComposerText = block
         } else {
-            codeComposerText += "\n\n" + block
+            codeComposerText = existingPrompt + "\n\n" + block
         }
+        saveCurrentCodeDraft()
         showInfo(L("Added review comment to composer."))
     }
 
-    // MARK: - Interactive Multi-Tab ANSI Terminal
-
-    public func terminalTabs(projectId: String, threadId: String?) -> [CodeTerminalTab] {
-        let scope = codeTerminalKey(projectId: projectId, threadId: threadId)
-        if let tabs = codeTerminalTabsByScope[scope], !tabs.isEmpty {
-            return tabs
-        }
-        return [CodeTerminalTab(id: "default", title: L("Terminal 1"), sessionKey: scope)]
-    }
-
-    public func activeTerminalSessionKey(projectId: String, threadId: String?) -> String {
-        let scope = codeTerminalKey(projectId: projectId, threadId: threadId)
-        let tabs = terminalTabs(projectId: projectId, threadId: threadId)
-        if let activeId = activeCodeTerminalTabByScope[scope],
-           let found = tabs.first(where: { $0.id == activeId }) {
-            return found.sessionKey
-        }
-        return tabs[0].sessionKey
-    }
-
-    public func selectTerminalTab(_ tabId: String, projectId: String, threadId: String?) {
-        let scope = codeTerminalKey(projectId: projectId, threadId: threadId)
-        activeCodeTerminalTabByScope[scope] = tabId
-    }
-
-    public func createAdditionalTerminalTab(projectId: String, threadId: String?) async {
-        let scope = codeTerminalKey(projectId: projectId, threadId: threadId)
-        var tabs = terminalTabs(projectId: projectId, threadId: threadId)
-        let nextIndex = tabs.count + 1
-        let tabId = UUID().uuidString
-        let sessionKey = "\(scope)#\(tabId)"
-        let tab = CodeTerminalTab(id: tabId, title: L("Terminal %@", nextIndex), sessionKey: sessionKey)
-        tabs.append(tab)
-        codeTerminalTabsByScope[scope] = tabs
-        activeCodeTerminalTabByScope[scope] = tabId
-        await ensureCodeTerminalSession(sessionKey: sessionKey, projectId: projectId, threadId: threadId, cols: 100, rows: 28)
-    }
-
-    public func closeTerminalTab(_ tabId: String, projectId: String, threadId: String?) async {
-        let scope = codeTerminalKey(projectId: projectId, threadId: threadId)
-        var tabs = terminalTabs(projectId: projectId, threadId: threadId)
-        guard let idx = tabs.firstIndex(where: { $0.id == tabId }) else { return }
-        let removed = tabs.remove(at: idx)
-        await closeCodeTerminalSession(sessionKey: removed.sessionKey, projectId: projectId)
-        if tabs.isEmpty {
-            codeTerminalTabsByScope.removeValue(forKey: scope)
-            activeCodeTerminalTabByScope.removeValue(forKey: scope)
-        } else {
-            codeTerminalTabsByScope[scope] = tabs
-            if activeCodeTerminalTabByScope[scope] == tabId {
-                activeCodeTerminalTabByScope[scope] = tabs[max(0, idx - 1)].id
-            }
-        }
-    }
+    // MARK: - Interactive ANSI Terminal
+    //
+    // Each terminal tab in the right panel runs its own shell, keyed by `codeTerminalSessionKey(forTabId:...)`.
 
     public func ensureCodeTerminalSession(sessionKey: String, projectId: String, threadId: String?, cols: Int = 100, rows: Int = 28) async {
         if let existing = codeTerminalSessions[sessionKey], existing.running {
@@ -650,7 +779,7 @@ extension MorphAppState {
                     guard let self, !Task.isCancelled else { break }
                     if let raw = ev.data, !raw.isEmpty {
                         self.codeTerminalScreens[sessionKey]?.write(raw)
-                        self.publishTerminalSnapshot(forKey: sessionKey)
+                        self.scheduleTerminalSnapshotPublish(forKey: sessionKey)
                     }
                     if ev.type == "exit" {
                         if var s = self.codeTerminalSessions[sessionKey], s.id == sid {
@@ -658,6 +787,7 @@ extension MorphAppState {
                             s.exitCode = ev.exitCode
                             self.codeTerminalSessions[sessionKey] = s
                         }
+                        self.publishTerminalSnapshot(forKey: sessionKey)
                     }
                 }
                 guard let self, !Task.isCancelled, var s = self.codeTerminalSessions[sessionKey], s.id == sid, s.running else {
@@ -671,7 +801,7 @@ extension MorphAppState {
             codeTerminalStreamTasks[sessionKey] = task
         } catch {
             let message = L("Couldn't open terminal session. %@", error.localizedDescription)
-            codeTerminalOutputs[sessionKey] = message
+            codeTerminalBox(for: sessionKey).output = message
             showError(message)
         }
     }
@@ -708,25 +838,60 @@ extension MorphAppState {
     }
 
     public func closeCodeTerminalSession(sessionKey: String, projectId: String) async {
+        codeTerminalPublishTasks.removeValue(forKey: sessionKey)?.cancel()
+        codeTerminalLastPublishAt.removeValue(forKey: sessionKey)
+        codeTerminalLastPreviewDetectAt.removeValue(forKey: sessionKey)
+        codeTerminalLinksCache.removeValue(forKey: sessionKey)
+        codeTerminalSearchCache.removeValue(forKey: sessionKey)
         codeTerminalStreamTasks.removeValue(forKey: sessionKey)?.cancel()
         codeTerminalScreens.removeValue(forKey: sessionKey)
-        codeTerminalStyledLines.removeValue(forKey: sessionKey)
-        codeTerminalCursorByKey.removeValue(forKey: sessionKey)
+        codeTerminalBoxes.removeValue(forKey: sessionKey)
         guard let session = codeTerminalSessions.removeValue(forKey: sessionKey) else { return }
         try? await codeTransport(local: isLocalCodeProject(projectId)).closeCodeTerminalSession(sessionId: session.id)
     }
 
-    func publishTerminalSnapshot(forKey key: String) {
-        guard let screen = codeTerminalScreens[key] else {
-            codeTerminalOutputs[key] = ""
-            codeTerminalStyledLines[key] = []
+    /// Coalesces rapid PTY output bursts at ~30Hz (33 ms) so high-throughput builds do not serialize the
+    /// entire scrollback buffer and re-render SwiftUI on every raw chunk.
+    func scheduleTerminalSnapshotPublish(forKey key: String) {
+        let now = Date()
+        let minInterval: TimeInterval = 0.033
+        if let last = codeTerminalLastPublishAt[key], now.timeIntervalSince(last) < minInterval {
+            guard codeTerminalPublishTasks[key] == nil else { return }
+            let remaining = max(0.001, minInterval - now.timeIntervalSince(last))
+            let waitNs = UInt64((remaining * 1_000_000_000).rounded())
+            codeTerminalPublishTasks[key] = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: waitNs)
+                guard !Task.isCancelled, let self else { return }
+                self.codeTerminalPublishTasks.removeValue(forKey: key)
+                self.publishTerminalSnapshot(forKey: key)
+            }
             return
         }
-        codeTerminalOutputs[key] = screen.text
-        codeTerminalStyledLines[key] = screen.styledLines()
-        codeTerminalMouseModeByKey[key] = screen.mouseTrackingMode
-        codeTerminalSGRMouseByKey[key] = screen.sgrMouseMode
-        codeTerminalCursorByKey[key] = CodeTerminalCursorState(
+        publishTerminalSnapshot(forKey: key)
+    }
+
+    func publishTerminalSnapshot(forKey key: String) {
+        codeTerminalPublishTasks.removeValue(forKey: key)?.cancel()
+        let now = Date()
+        codeTerminalLastPublishAt[key] = now
+        let box = codeTerminalBox(for: key)
+        guard let screen = codeTerminalScreens[key] else {
+            if !box.output.isEmpty { box.output = "" }
+            if !box.styledLines.isEmpty { box.styledLines = [] }
+            box.revision &+= 1
+            return
+        }
+        let fullText = screen.text
+        box.output = fullText
+        box.styledLines = screen.styledLines()
+        box.revision &+= 1
+        if box.mouseMode != screen.mouseTrackingMode {
+            box.mouseMode = screen.mouseTrackingMode
+        }
+        if box.sgrMouse != screen.sgrMouseMode {
+            box.sgrMouse = screen.sgrMouseMode
+        }
+        let nextCursor = CodeTerminalCursorState(
             row: screen.cursorRow,
             column: screen.cursorColumn,
             visible: screen.cursorVisible,
@@ -734,11 +899,17 @@ extension MorphAppState {
             rows: screen.rows,
             isAlternateScreen: screen.isAlternateScreen
         )
-        detectPreviewURLFromTerminal(key: key, text: screen.text)
+        if box.cursor != nextCursor {
+            box.cursor = nextCursor
+        }
+        if let lastDetect = codeTerminalLastPreviewDetectAt[key], now.timeIntervalSince(lastDetect) < 0.5 {
+            return
+        }
+        detectPreviewURLFromTerminal(key: key, text: fullText)
     }
 
     public func sendTerminalOutputToAgent(sessionKey: String) {
-        let raw = (codeTerminalOutputs[sessionKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = (codeTerminalBoxes[sessionKey]?.output ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else {
             showInfo(L("No terminal output to send."))
             return
@@ -746,44 +917,126 @@ extension MorphAppState {
         let lines = raw.split(separator: "\n", omittingEmptySubsequences: false)
         let tail = lines.suffix(60).joined(separator: "\n")
         let snippet = L("Please check this terminal output:\n```\n%@\n```", tail)
-        if codeComposerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let existingPrompt = unobservedCodeComposerPrompt
+        if !existingPrompt.hasNonWhitespaceContent {
             codeComposerText = snippet
         } else {
-            codeComposerText += "\n\n" + snippet
+            codeComposerText = existingPrompt + "\n\n" + snippet
         }
+        saveCurrentCodeDraft()
         showInfo(L("Added terminal output to composer."))
     }
 
     // MARK: - Skills, Harness Config (MCP / AGENTS.md), Project Scripts & Bridge Health
 
-    public func refreshCodeSkills(projectId: String? = nil) async {
-        let isLocal = projectId.map { isLocalCodeProject($0) } ?? (localBridgeOnline || selectedCodeTarget == .local)
+    public func refreshCodeSkills(projectId: String? = nil, force: Bool = false) async {
+        let cacheKey = "\(projectId ?? "__global__"):local"
+        if !force,
+           let fetchedAt = codeSkillsFetchedAtByProject[cacheKey],
+           Date().timeIntervalSince(fetchedAt) < 60 {
+            return
+        }
         do {
-            codeSkills = try await codeTransport(local: isLocal).fetchCodeSkills(projectId: projectId)
+            codeSkills = try await codeTransport(local: true).fetchCodeSkills(projectId: projectId)
+            codeSkillsFetchedAtByProject = [cacheKey: Date()]
         } catch {
             // Keep previously loaded skills
         }
     }
 
-    public func saveCodeSkill(name: String, description: String, content: String, projectId: String? = nil) async -> Bool {
-        let isLocal = projectId.map { isLocalCodeProject($0) } ?? (localBridgeOnline || selectedCodeTarget == .local)
+    public func refreshAccountSkills(projectId: String? = nil) async {
+        isLoadingAccountSkills = true
+        defer { isLoadingAccountSkills = false }
+        if let localAccount = try? await codeTransport(local: true).fetchCodeSkills(
+            projectId: nil,
+            scope: "account",
+            includeBody: true
+        ) {
+            accountSkills = localAccount.sorted { $0.effectiveSlug < $1.effectiveSlug }
+        }
+        let effectiveProjectId = projectId ?? selectedCodeThread?.projectId
+        codeSkillsFetchedAtByProject.removeAll()
+        await refreshCodeSkills(projectId: effectiveProjectId, force: true)
+    }
+
+    public func loadCodeSkillDetail(slug: String, allowReadOnly: Bool = false, projectId: String? = nil) async throws -> CodeSkillDetail {
+        try await codeTransport(local: true).fetchCodeSkill(
+            slug: slug,
+            allowReadOnly: allowReadOnly,
+            projectId: projectId
+        )
+    }
+
+    @discardableResult
+    public func saveAccountSkill(
+        slug: String,
+        description: String,
+        body: String,
+        autoInvoke: Bool? = nil,
+        silentToast: Bool = false
+    ) async -> CodeSkillDetail? {
+        let normalizedSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            _ = try await codeTransport(local: isLocal).saveCodeSkill(name: name, description: description, content: content, projectId: projectId)
-            await refreshCodeSkills(projectId: projectId)
-            showInfo(L("Saved skill /%@.", name))
-            return true
+            let saved = try await codeTransport(local: true).saveCodeSkill(
+                slug: normalizedSlug,
+                description: description.trimmingCharacters(in: .whitespacesAndNewlines),
+                body: body,
+                content: nil,
+                shared: false,
+                autoInvoke: autoInvoke
+            )
+            let item = saved.asItem
+            if let idx = accountSkills.firstIndex(where: { $0.effectiveSlug == saved.slug }) {
+                accountSkills[idx] = item
+            } else {
+                accountSkills.append(item)
+                accountSkills.sort { $0.effectiveSlug < $1.effectiveSlug }
+            }
+            codeSkillsFetchedAtByProject.removeAll()
+            await refreshCodeSkills(projectId: selectedCodeThread?.projectId, force: true)
+            if !silentToast {
+                showInfo(L("Saved skill /%@.", saved.slug))
+            }
+            return saved
         } catch {
             showError(L("Couldn't save skill. %@", error.localizedDescription))
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func setAccountSkillAutoInvoke(slug: String, autoInvoke: Bool) async -> Bool {
+        let normalizedSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedSlug.isEmpty, !togglingSkillAutoInvokeSlugs.contains(normalizedSlug) else { return false }
+        togglingSkillAutoInvokeSlugs.insert(normalizedSlug)
+        defer { togglingSkillAutoInvokeSlugs.remove(normalizedSlug) }
+        do {
+            let updated = try await codeTransport(local: true).setCodeSkillAutoInvoke(slug: normalizedSlug, autoInvoke: autoInvoke)
+            let item = updated.asItem
+            if let idx = accountSkills.firstIndex(where: { $0.effectiveSlug == updated.slug }) {
+                accountSkills[idx] = item
+            }
+            if updated.isAutoInvokeEnabled {
+                showInfo(L("Enabled auto-invoke for /%@.", updated.slug))
+            } else {
+                showInfo(L("Set /%@ to manual invocation only.", updated.slug))
+            }
+            return true
+        } catch {
+            showError(L("Couldn't update auto-invoke. %@", error.localizedDescription))
             return false
         }
     }
 
-    public func deleteCodeSkill(name: String, projectId: String? = nil) async -> Bool {
-        let isLocal = projectId.map { isLocalCodeProject($0) } ?? (localBridgeOnline || selectedCodeTarget == .local)
+    @discardableResult
+    public func deleteAccountSkill(slug: String) async -> Bool {
+        let normalizedSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            try await codeTransport(local: isLocal).deleteCodeSkill(name: name, projectId: projectId)
-            await refreshCodeSkills(projectId: projectId)
-            showInfo(L("Deleted skill /%@.", name))
+            try await codeTransport(local: true).deleteCodeSkill(slug: normalizedSlug)
+            accountSkills.removeAll { $0.effectiveSlug == normalizedSlug }
+            codeSkillsFetchedAtByProject.removeAll()
+            await refreshCodeSkills(projectId: selectedCodeThread?.projectId, force: true)
+            showInfo(L("Deleted skill /%@.", normalizedSlug))
             return true
         } catch {
             showError(L("Couldn't delete skill. %@", error.localizedDescription))
@@ -794,17 +1047,14 @@ extension MorphAppState {
     public func refreshCodeHarnessConfig(projectId: String? = nil, local: Bool = true) async {
         isLoadingCodeHarnessConfig = true
         defer { isLoadingCodeHarnessConfig = false }
-        do {
-            codeHarnessConfig = try await codeTransport(local: true).fetchCodeHarnessConfig(projectId: projectId)
-        } catch {
-            // Keep cached harness config if local daemon is unavailable.
+        if let cfg = try? await codeTransport(local: true).fetchCodeHarnessConfig(projectId: projectId) {
+            codeHarnessConfig = cfg
         }
     }
 
     public func saveCodeHarnessConfig(
         projectId: String? = nil,
         agentsMd: String? = nil,
-        projectAgentsMd: String? = nil,
         mcpServers: [CodeMCPServerConfig]? = nil,
         hooks: [CodeHarnessHook]? = nil,
         permissionRules: [CodeHarnessPermissionRule]? = nil,
@@ -817,7 +1067,6 @@ extension MorphAppState {
             codeHarnessConfig = try await codeTransport(local: true).saveCodeHarnessConfig(
                 projectId: projectId,
                 agentsMd: agentsMd,
-                projectAgentsMd: projectAgentsMd,
                 mcpServers: mcpServers,
                 hooks: hooks,
                 permissionRules: permissionRules,
@@ -825,20 +1074,37 @@ extension MorphAppState {
                 autoCompactTokens: autoCompactTokens,
                 networkSandbox: networkSandbox
             )
-            showInfo(L("Saved harness configuration (AGENTS.md & MCP servers)."))
+            showInfo(L("Saved Harness settings (AGENTS.md · Shared MCP) and synced to agy · Claude · Codex."))
             return true
         } catch {
-            showError(L("Failed to save harness configuration: %@", error.localizedDescription))
+            showError(L("Couldn't save Harness settings. %@", error.localizedDescription))
+            return false
+        }
+    }
+
+    /// Loads the project's effective config (project settings merged with the repository's `morph.json`) and keeps
+    /// the script list in step with it. Returns false when the server has no config endpoint or the fetch fails.
+    @discardableResult
+    public func refreshCodeProjectConfig(projectId: String) async -> Bool {
+        do {
+            let config = try await codeTransport(local: isLocalCodeProject(projectId))
+                .fetchCodeProjectConfig(projectId: projectId)
+            codeProjectConfigByProject[projectId] = config
+            codeProjectScriptsByProject[projectId] = config.scripts
+            return true
+        } catch {
             return false
         }
     }
 
     public func refreshCodeProjectScripts(projectId: String) async {
+        // Servers without `/config` fall back to the plain script list.
+        if await refreshCodeProjectConfig(projectId: projectId) { return }
         do {
             codeProjectScriptsByProject[projectId] = try await codeTransport(local: isLocalCodeProject(projectId))
                 .fetchCodeProjectScripts(projectId: projectId)
         } catch {
-            if let fromProject = codeProjects.first(where: { $0.id == projectId })?.scripts {
+            if let fromProject = codeCatalogIndex.project(id: projectId)?.scripts {
                 codeProjectScriptsByProject[projectId] = fromProject
             }
         }
@@ -876,14 +1142,63 @@ extension MorphAppState {
                 appendCodeMessages([msg], threadId: tid)
             }
             showInfo(res.exitCode == 0 ? L("Script finished.") : L("Script exited with code %@.", res.exitCode))
+            openCodeScriptPreviewIfNeeded(projectId: projectId, scriptId: scriptId)
         } catch {
             showError(L("Couldn't run script. %@", error.localizedDescription))
+        }
+    }
+
+    /// Opens the script's `previewUrl` in a browser tab when its `morph.json` entry asks for it.
+    func openCodeScriptPreviewIfNeeded(projectId: String, scriptId: String) {
+        guard let script = codeProjectScriptsByProject[projectId]?.first(where: { $0.id == scriptId }),
+              script.autoOpenPreview == true,
+              let url = script.previewUrl, !url.isEmpty else { return }
+        let normalized = MorphWebPreviewView.normalizedURL(url)?.absoluteString ?? url
+        codePreviewURLByProject[projectId] = normalized
+        openCodeBrowserTab(url: normalized)
+    }
+
+    public func updateCodeProjectAutoCleanupWorktree(projectId: String, enabled: Bool) async {
+        do {
+            let res = try await codeTransport(local: isLocalCodeProject(projectId))
+                .updateCodeProjectConfig(projectId: projectId, patch: CodeProjectConfigPatch(autoCleanupWorktreeOnSettle: enabled))
+            codeProjectConfigByProject[projectId] = res.config
+            codeProjectScriptsByProject[projectId] = res.config.scripts
+        } catch {
+            showError(L("Couldn't update project settings. %@", error.localizedDescription))
+        }
+    }
+
+    /// Removes the worktrees of the project's settled threads. Worktrees with uncommitted changes stay.
+    public func cleanupCodeProjectWorktrees(projectId: String) async {
+        guard !isCleaningCodeWorktrees else { return }
+        isCleaningCodeWorktrees = true
+        defer { isCleaningCodeWorktrees = false }
+        do {
+            let res = try await codeTransport(local: isLocalCodeProject(projectId))
+                .cleanupCodeProjectWorktrees(projectId: projectId)
+            if let git = res.git { storeCodeGitStatus(git, projectId: projectId, threadId: nil) }
+            await refreshCodeStateQuietly()
+            if !res.cleaned.isEmpty && !res.skipped.isEmpty {
+                showInfo("\(L("Cleaned %@ worktree(s)", res.cleaned.count)) · \(L("Kept %@ worktree(s) with changes", res.skipped.count))")
+            } else if !res.cleaned.isEmpty {
+                showInfo(L("Cleaned %@ worktree(s)", res.cleaned.count))
+            } else if !res.skipped.isEmpty {
+                showInfo(L("Kept %@ worktree(s) with changes", res.skipped.count))
+            } else {
+                showInfo(L("No settled worktrees to clean"))
+            }
+        } catch {
+            showError(L("Couldn't remove worktree. %@", error.localizedDescription))
         }
     }
 
     public func refreshCodeDaemonHealth() async {
         if let localHealth = try? await codeTransport(local: true).fetchCodeDaemonHealth() {
             localBridgeHealth = localHealth
+            if localHealth.executableStale == true, let baseURL = URL(string: "http://\(MacBridgeAgent.activeListenAddress)") {
+                await runBundledBridgeSync(baseURL: baseURL)
+            }
         }
     }
 
@@ -896,24 +1211,33 @@ extension MorphAppState {
     // MARK: - FTS5 Search & Background Notifications
 
     func syncCodeSearchAndApprovalRulesFromState() {
-        store.indexCodeThreadsAsync(codeThreads.filter { !$0.isSideChat })
-        var mergedRules: [CodeApprovalRule] = []
-        var seen = Set<String>()
-        for r in (localCodeState?.approvalRules ?? []) {
-            if seen.insert(r.id).inserted { mergedRules.append(r) }
-        }
-        if !mergedRules.isEmpty {
-            codeApprovalRules = mergedRules
+        let rules = localCodeState?.approvalRules ?? []
+        if !rules.isEmpty {
+            codeApprovalRules = rules
         }
     }
 
     public func runCodeFullTextSearch(query: String) {
+        codeFullTextSearchTask?.cancel()
+        codeFullTextSearchSeq &+= 1
+        let seq = codeFullTextSearchSeq
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             codeSearchHits = []
             return
         }
-        codeSearchHits = (try? store.searchCode(query: trimmed, limit: 30)) ?? []
+        let store = self.store
+        codeFullTextSearchTask = Task { [weak self] in
+            let hits = await Task.detached(priority: .userInitiated) {
+                (try? store.searchCode(query: trimmed, limit: 30)) ?? []
+            }.value
+            guard !Task.isCancelled,
+                  let self,
+                  self.codeFullTextSearchSeq == seq else {
+                return
+            }
+            self.codeSearchHits = hits
+        }
     }
 
     func emitCodeNotificationIfBackground(
@@ -925,18 +1249,11 @@ extension MorphAppState {
     ) {
         guard isCodeNotificationEnabled(for: kind) else { return }
         let viewingThisThread: Bool = {
-            #if os(macOS)
-            // A side chat is in view while its panel shows it beside its thread.
-            if let side = codeThreads.first(where: { $0.id == threadId }), side.isSideChat {
-                return NSApp.isActive && appMode == .code && isCodeSideChatShown
-                    && selectedCodeThread?.id == side.parentThreadId
+            if let side = codeThread(id: threadId), side.isSideChat {
+                return NSApp.isActive && isCodeSideChatShown && selectedCodeThread?.id == side.parentThreadId
             }
-            return NSApp.isActive && appMode == .code && selectedCodeThread?.id == threadId
-            #else
-            return UIApplication.shared.applicationState == .active && appMode == .code && isCodeThreadOnScreen && selectedCodeThread?.id == threadId
-            #endif
+            return NSApp.isActive && selectedCodeThread?.id == threadId
         }()
-        // Always notify on approval/question/handoff when app is inactive or another thread is focused.
         guard !viewingThisThread else { return }
         codeOnNotificationEvent?(CodeNotificationEvent(kind: kind, threadId: threadId, title: title, subtitle: subtitle, body: body))
     }

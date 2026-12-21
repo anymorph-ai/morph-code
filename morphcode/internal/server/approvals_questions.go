@@ -43,8 +43,7 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 		// implementation runs in, and whether it starts in a new session with only the plan.
 		TargetAccessMode model.AccessMode `json:"targetAccessMode"`
 		ClearContext     bool             `json:"clearContext"`
-		// VaultPasscode unlocks the member's password-sealed Remote Approval 1Password Vault for one
-		// approved `vault_secret_use` operation. Never logged or persisted.
+		// VaultPasscode is an optional ephemeral secret unlock token for a single approval. Never logged or persisted.
 		VaultPasscode string `json:"vaultPasscode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {

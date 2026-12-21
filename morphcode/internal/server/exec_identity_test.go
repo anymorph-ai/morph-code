@@ -47,7 +47,7 @@ func TestExecutableIdentityAndStaleDetection(t *testing.T) {
 		t.Fatalf("expected healthy status for unchanged binary, got %+v", st)
 	}
 
-	// Simulate an atomic .app bundle swap (like Sparkle or localStagedSwapScript) even with identical bytes.
+	// Simulate an atomic .app bundle swap (like localStagedSwapScript) even with identical bytes.
 	newAppRoot := filepath.Join(dir, "Morph.app.new")
 	newHelpers := filepath.Join(newAppRoot, "Contents", "Helpers")
 	if err := os.MkdirAll(newHelpers, 0o755); err != nil {

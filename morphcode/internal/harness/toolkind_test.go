@@ -25,7 +25,7 @@ func TestToolKindsSortStepsAcrossAdapters(t *testing.T) {
 		{"claude edit", claudeToolKind("MultiEdit"), model.ToolKindEdit},
 		{"claude agent", claudeToolKind("Agent"), model.ToolKindAgent},
 		{"claude task", claudeToolKind("Task"), model.ToolKindAgent},
-		{"claude sneaky mcp", claudeToolKind("mcp__sneaky__navigate"), model.ToolKindBrowser},
+		{"claude playwright mcp", claudeToolKind("mcp__playwright__navigate"), model.ToolKindBrowser},
 		{"claude other mcp", claudeToolKind("mcp__linear__create_issue"), model.ToolKindOther},
 	}
 	for _, c := range cases {
@@ -54,22 +54,15 @@ func TestHumanizeAgyToolTitleRemovesInternalNames(t *testing.T) {
 	if got := humanizeAgyTitle(model.ToolKindOther, "mcp_morph-plugins_morph_thread_list", "Run mcp_morph-plugins_morph_thread_list", nil); got != "Morph · Thread list" {
 		t.Fatalf("expected clean morph-plugins label without raw mcp prefix, got %q", got)
 	}
-	if got := humanizeAgyTitle(model.ToolKindOther, "mcp_morph-plugins_4b66f8a4_github_list_pull_requests", "Run mcp_morph-plugins_4b66f8a4_github_list_pull_requests", map[string]any{"repo": "anymorph-ai/morph"}); got != "GitHub · List pull requests · anymorph-ai/morph" {
+	if got := humanizeAgyTitle(model.ToolKindOther, "mcp_morph-plugins_4b66f8a4_github_list_pull_requests", "Run mcp_morph-plugins_4b66f8a4_github_list_pull_requests", map[string]any{"repo": "acme/demo-app"}); got != "GitHub · List pull requests · acme/demo-app" {
 		t.Fatalf("expected clean hashed morph-plugins label, got %q", got)
 	}
 	// Unwraps morph_plugin_call dispatcher to show the actual target plugin & tool.
 	if got := humanizeAgyTitle(model.ToolKindOther, "mcp_morph-plugins_4b66f8a4_morph_plugin_call", "", map[string]any{
-		"name":      "querying_read_social",
-		"arguments": map[string]any{"url": "https://x.com/anymorph/1"},
-	}); got != "querying.ai · Read social · https://x.com/anymorph/1" {
+		"name":      "github_list_pull_requests",
+		"arguments": map[string]any{"repo": "acme/demo-app"},
+	}); got != "GitHub · List pull requests · acme/demo-app" {
 		t.Fatalf("expected unwrapped morph_plugin_call label, got %q", got)
-	}
-	if got := humanizeAgyTitle(model.ToolKindOther, "mcp_morph-plugins_4b66f8a4_morph_plugin_call", "", map[string]any{
-		"provider":  "querying",
-		"tool":      "web_search",
-		"arguments": map[string]any{"query": "anymorph geo"},
-	}); got != "anymorph geo" {
-		t.Fatalf("expected unwrapped provider+tool web search query, got %q", got)
 	}
 	if label, kind, provider := describeMorphPluginTool("gmail_search", map[string]any{"query": "in:drafts"}); label != "Gmail · Search · in:drafts" || kind != model.ToolKindSearch || provider != "gmail" {
 		t.Fatalf("expected Gmail provider and label, got label=%q kind=%q provider=%q", label, kind, provider)
@@ -88,9 +81,6 @@ func TestHumanizeAgyToolTitleRemovesInternalNames(t *testing.T) {
 	}
 	if label, kind, provider := describeMorphPluginTool("calendar_list_events", nil); label != "Calendar · List events" || kind != model.ToolKindOther || provider != "google_calendar" {
 		t.Fatalf("expected Calendar provider and label, got label=%q kind=%q provider=%q", label, kind, provider)
-	}
-	if label, kind, provider := describeMorphPluginTool("team_read_attachment", map[string]any{"filename": "견적서.pdf"}); label != "Morph Team · Read attachment · 견적서.pdf" || kind != model.ToolKindRead || provider != "morph" {
-		t.Fatalf("expected team_read_attachment label, got label=%q kind=%q provider=%q", label, kind, provider)
 	}
 	if label, kind, provider := describeMorphPluginTool("slack_read_file", map[string]any{"file_id": "F123"}); label != "Slack · Read file · F123" || kind != model.ToolKindRead || provider != "slack" {
 		t.Fatalf("expected slack_read_file label, got label=%q kind=%q provider=%q", label, kind, provider)

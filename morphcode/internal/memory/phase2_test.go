@@ -139,7 +139,7 @@ func TestPhase2PinnedProtectionSupersedeBudgetRetryFallbackAndRollback(t *testin
 		raw, _ := json.Marshal(p)
 		return CompletionResult{
 			Content: string(raw), ModelUsed: "agy/gemini-4-neon-medium", ProviderUsed: "agy",
-			RoutedAccount: "acct@anymorph.ai", InputTokens: 1000, OutputTokens: 300,
+			RoutedAccount: "acct@example.com", InputTokens: 1000, OutputTokens: 300,
 		}, nil
 	})
 

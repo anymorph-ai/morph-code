@@ -40,7 +40,7 @@ func newMorphConfigRepo(t *testing.T) string {
 		t.Fatal(err)
 	}
 	gitIn(t, repo, "init", "-q", "-b", "main")
-	for _, kv := range [][2]string{{"user.email", "test@anymorph.ai"}, {"user.name", "Morph Test"}, {"commit.gpgsign", "false"}} {
+	for _, kv := range [][2]string{{"user.email", "test@example.com"}, {"user.name", "Morph Test"}, {"commit.gpgsign", "false"}} {
 		gitIn(t, repo, "config", kv[0], kv[1])
 	}
 	writeFileIn(t, filepath.Join(repo, "README.md"), "# demo\n")

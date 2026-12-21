@@ -9,9 +9,8 @@ import (
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
-// browserToolHints mark tools that drive a web browser: Sneaky, Playwright, Chrome DevTools or agy's
-// browser subagent.
-var browserToolHints = []string{"browser", "sneaky", "playwright", "chrome", "puppeteer", "preview_"}
+// browserToolHints mark tools that drive a web browser: Playwright, Chrome DevTools, or browser subagents.
+var browserToolHints = []string{"browser", "playwright", "chrome", "puppeteer", "preview_"}
 
 // agentToolHints mark subagent / delegation / workflow tools so they appear cleanly as agents instead of
 // leaking raw internal tool names under generic "도구".
@@ -88,26 +87,10 @@ func morphWorkerToolName(raw string) (string, bool) {
 	return morphServerToolName(WorkerMCPServerName, raw)
 }
 
-// webToolProvider names querying.ai for a step that called Morph's own web/code tools or querying.ai plugin tools:
-// Claude names them mcp__morph-web__<tool> / mcp__morph-code__<tool> / mcp__morph-plugins__querying_<tool>, and agy
-// mcp_morph-web_<tool> / mcp_morph-code_<tool> / mcp_morph-plugins[_<hash>]_querying_<tool>, sometimes behind "Run ".
-// Other web tools name nothing.
+// webToolProvider returns an optional provider identifier for web tools.
 func webToolProvider(names ...string) string {
-	for _, name := range names {
-		name = strings.TrimPrefix(strings.TrimSpace(name), "Run ")
-		if isMorphQueryingTool(name) {
-			return model.ToolProviderQueryingAI
-		}
-		if tool, ok := morphPluginsToolName(name); ok && strings.HasPrefix(tool, "querying_") {
-			return model.ToolProviderQueryingAI
-		}
-	}
 	return ""
 }
-
-// isMorphQueryingTool reports whether name calls the daemon's morph-web or morph-code MCP server, as Claude
-// (mcp__<server>__<tool>) or agy (mcp_<server>_<tool>) names it.
-func isMorphQueryingTool(name string) bool { return false }
 
 func morphWebToolKind(name string) string {
 	lower := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "Run ")))
@@ -227,9 +210,6 @@ func piToolKind(name string) string {
 	case "bash", "powershell":
 		return model.ToolKindExecute
 	}
-	if isMorphQueryingTool(name) {
-		return morphWebToolKind(name)
-	}
 	if tool, ok := morphWorkerToolName(name); ok {
 		return morphWorkerToolKind(tool)
 	}
@@ -271,26 +251,11 @@ func claudeToolKind(name string) string {
 	case "Agent", "Task":
 		return model.ToolKindAgent
 	}
-	if isMorphQueryingTool(name) {
-		return morphWebToolKind(name)
-	}
 	if tool, ok := morphWorkerToolName(name); ok {
 		return morphWorkerToolKind(tool)
 	}
 	if tool, ok := morphPluginsToolName(name); ok {
 		switch tool {
-		case "querying_web_search", "querying_web_scrape":
-			return model.ToolKindWeb
-		case "querying_code_repos", "querying_code_search", "querying_code_releases":
-			return model.ToolKindSearch
-		case "querying_code_docs", "querying_code_context":
-			return model.ToolKindRead
-		case "team_list_rooms", "team_read_messages", "team_read_thread", "team_read_attachment", "team_list_members":
-			return model.ToolKindRead
-		case "team_search":
-			return model.ToolKindSearch
-		case "team_post_message", "team_edit_message", "team_delete_message", "team_react", "team_manage_channel":
-			return model.ToolKindEdit
 		case "slack_list_conversations", "slack_read_conversation", "slack_read_file", "slack_list_users":
 			return model.ToolKindRead
 		case "slack_search_messages":
@@ -425,16 +390,12 @@ func sentenceCaseWords(raw string) string {
 func morphPluginServicePrefix(pluginTool string) (service string, action string, provider string) {
 	lower := strings.ToLower(strings.TrimSpace(pluginTool))
 	switch {
-	case strings.HasPrefix(lower, "querying_"):
-		return "querying.ai", pluginTool[len("querying_"):], model.ToolProviderQueryingAI
 	case strings.HasPrefix(lower, "github_"):
 		return "GitHub", pluginTool[len("github_"):], "github"
 	case strings.HasPrefix(lower, "linear_"):
 		return "Linear", pluginTool[len("linear_"):], "linear"
 	case strings.HasPrefix(lower, "slack_"):
 		return "Slack", pluginTool[len("slack_"):], "slack"
-	case strings.HasPrefix(lower, "team_"):
-		return "Morph Team", pluginTool[len("team_"):], "morph"
 	case strings.HasPrefix(lower, "space_"):
 		return "Space", pluginTool[len("space_"):], "morph"
 	case strings.HasPrefix(lower, "gmail_"):
@@ -472,71 +433,6 @@ func describeMorphPluginTool(pluginTool string, inputMap map[string]any) (label 
 		return "Call plugin tool", model.ToolKindOther, ""
 	case "morph_wait_approval":
 		return "Wait for approval", model.ToolKindOther, ""
-	case "querying_web_search":
-		if q := firstStringField(inputMap, "query", "Query"); q != "" {
-			return truncateStr(strings.TrimSpace(q), 80), model.ToolKindWeb, model.ToolProviderQueryingAI
-		}
-		return "Web search", model.ToolKindWeb, model.ToolProviderQueryingAI
-	case "querying_web_scrape":
-		if u := firstStringField(inputMap, "url", "Url", "URL"); u != "" {
-			return truncateStr(strings.TrimSpace(u), 80), model.ToolKindWeb, model.ToolProviderQueryingAI
-		}
-		return "Read web page", model.ToolKindWeb, model.ToolProviderQueryingAI
-	case "querying_code_repos":
-		if q := firstStringField(inputMap, "query", "topic", "language"); q != "" {
-			return truncateStr(strings.TrimSpace(q), 80), model.ToolKindSearch, model.ToolProviderQueryingAI
-		}
-		return "Find OSS repos", model.ToolKindSearch, model.ToolProviderQueryingAI
-	case "querying_code_docs":
-		if q := firstStringField(inputMap, "repo", "query"); q != "" {
-			return truncateStr(strings.TrimSpace(q), 80), model.ToolKindRead, model.ToolProviderQueryingAI
-		}
-		return "Read OSS docs", model.ToolKindRead, model.ToolProviderQueryingAI
-	case "querying_code_search":
-		if q := firstStringField(inputMap, "query"); q != "" {
-			return truncateStr(strings.TrimSpace(q), 80), model.ToolKindSearch, model.ToolProviderQueryingAI
-		}
-		return "Search OSS code", model.ToolKindSearch, model.ToolProviderQueryingAI
-	case "querying_code_context":
-		if q := firstStringField(inputMap, "path", "repo", "contextToken"); q != "" {
-			return truncateStr(strings.TrimSpace(q), 80), model.ToolKindRead, model.ToolProviderQueryingAI
-		}
-		return "Read OSS source", model.ToolKindRead, model.ToolProviderQueryingAI
-	case "querying_code_releases":
-		if q := firstStringField(inputMap, "repos"); q != "" {
-			return truncateStr(strings.TrimSpace(q), 80), model.ToolKindSearch, model.ToolProviderQueryingAI
-		}
-		return "Read OSS releases", model.ToolKindSearch, model.ToolProviderQueryingAI
-	case "team_list_rooms":
-		if s := firstStringField(inputMap, "source", "query"); s != "" && s != "all" {
-			return "Morph Team · List rooms · " + truncateStr(strings.TrimSpace(s), 60), model.ToolKindRead, "morph"
-		}
-		return "Morph Team · List rooms", model.ToolKindRead, "morph"
-	case "team_read_messages":
-		if r := firstStringField(inputMap, "room_id"); r != "" {
-			return "Morph Team · Read messages · " + truncateStr(strings.TrimSpace(r), 60), model.ToolKindRead, "morph"
-		}
-		return "Morph Team · Read messages", model.ToolKindRead, "morph"
-	case "team_read_thread":
-		if r := firstStringField(inputMap, "room_id", "thread_id"); r != "" {
-			return "Morph Team · Read thread · " + truncateStr(strings.TrimSpace(r), 60), model.ToolKindRead, "morph"
-		}
-		return "Morph Team · Read thread", model.ToolKindRead, "morph"
-	case "team_read_attachment":
-		if d := firstStringField(inputMap, "filename", "file_id", "room_id"); d != "" {
-			return "Morph Team · Read attachment · " + truncateStr(strings.TrimSpace(d), 60), model.ToolKindRead, "morph"
-		}
-		return "Morph Team · Read attachment", model.ToolKindRead, "morph"
-	case "team_search":
-		if q := firstStringField(inputMap, "query"); q != "" {
-			return "Morph Team · Search · " + truncateStr(strings.TrimSpace(q), 60), model.ToolKindSearch, "morph"
-		}
-		return "Morph Team · Search", model.ToolKindSearch, "morph"
-	case "team_post_message":
-		if r := firstStringField(inputMap, "room_id"); r != "" {
-			return "Morph Team · Send message · " + truncateStr(strings.TrimSpace(r), 60), model.ToolKindEdit, "morph"
-		}
-		return "Morph Team · Send message", model.ToolKindEdit, "morph"
 	case "slack_list_conversations":
 		if q := firstStringField(inputMap, "query", "workspace"); q != "" {
 			return "Slack · List channels · " + truncateStr(strings.TrimSpace(q), 60), model.ToolKindRead, "slack"

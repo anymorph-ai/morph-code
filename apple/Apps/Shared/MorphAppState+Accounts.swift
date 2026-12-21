@@ -250,31 +250,130 @@ extension MorphAppState {
         }
     }
 
-    public func setProviderHarness(provider: String, mode: CodeProviderHarnessMode) async {
+    public func setProviderHarness(provider: String, mode: CodeProviderHarnessMode, syncWorker: Bool = false) async {
         let key = provider.lowercased()
+        if key == "agy" && mode != .native {
+            providerHarnesses["agy"] = CodeProviderHarnessMode.native.rawValue
+            showError(L("morphcode OAuth is disabled for Antigravity (Agy). Only the official agy CLI is supported."))
+            return
+        }
         let prev = providerHarnesses
+        let prevWorkers = workerHarnesses
         providerHarnesses[key] = mode.rawValue
+        if syncWorker {
+            workerHarnesses[key] = mode.rawValue
+        }
         isSavingProviderHarnesses = true
         defer { isSavingProviderHarnesses = false }
 
         guard let transport = await localBridgeTransport(startIfNeeded: true) else {
             providerHarnesses = prev
+            workerHarnesses = prevWorkers
             showError("Unable to connect to the local morphcode daemon.")
             return
         }
         do {
             let cfg = try await transport.saveCodeProviderHarnesses([key: mode.rawValue])
-            if let map = cfg.providerHarnesses, !map.isEmpty {
+            if var map = cfg.providerHarnesses, !map.isEmpty {
+                map["agy"] = CodeProviderHarnessMode.native.rawValue
                 providerHarnesses = map
             }
             if let avail = cfg.nativeCliAvailable {
                 nativeCliAvailable = avail
             }
+            if syncWorker {
+                let workerCfg = try await transport.saveCodeOrchestratorConfig(
+                    orchestratorModel: nil,
+                    workerDefaultModel: nil,
+                    workerEffort: nil,
+                    workerHarnesses: [key: mode.rawValue]
+                )
+                if var workers = workerCfg.workerHarnesses, !workers.isEmpty {
+                    workers["agy"] = CodeProviderHarnessMode.native.rawValue
+                    workerHarnesses = workers
+                }
+            }
             showInfo(L("%1$@ harness switched to %2$@.", provider.capitalized, mode.label))
+            if mode == .native, nativeCliAvailable[key] != true, let tool = NativeCLITool(rawValue: key) {
+                installNativeCLI(tool)
+            }
         } catch {
             providerHarnesses = prev
+            workerHarnesses = prevWorkers
             showError(L("Failed to save execution harness: %@", error.localizedDescription))
         }
+    }
+
+    public func syncWorkerHarnessesToProviders() async {
+        let desired: [String: String] = [
+            "claude": (providerHarnesses["claude"] ?? "morphcode").lowercased(),
+            "codex": (providerHarnesses["codex"] ?? "morphcode").lowercased(),
+        ]
+        let prev = workerHarnesses
+        for (key, value) in desired {
+            workerHarnesses[key] = value
+        }
+        workerHarnesses["agy"] = CodeProviderHarnessMode.native.rawValue
+        isSavingProviderHarnesses = true
+        defer { isSavingProviderHarnesses = false }
+
+        guard let transport = await localBridgeTransport(startIfNeeded: true) else {
+            workerHarnesses = prev
+            showError("Unable to connect to the local morphcode daemon.")
+            return
+        }
+        do {
+            let cfg = try await transport.saveCodeOrchestratorConfig(
+                orchestratorModel: nil,
+                workerDefaultModel: nil,
+                workerEffort: nil,
+                workerHarnesses: desired
+            )
+            if var workers = cfg.workerHarnesses, !workers.isEmpty {
+                workers["agy"] = CodeProviderHarnessMode.native.rawValue
+                workerHarnesses = workers
+            }
+            showInfo(L("Synced worker execution mode to match the default."))
+        } catch {
+            workerHarnesses = prev
+            showError(L("Failed to sync worker execution mode: %@", error.localizedDescription))
+        }
+    }
+
+    public func ensureNativeCLIsInstalled() {
+        guard !hasStartedNativeCLIAutoInstall else { return }
+        if ProcessInfo.processInfo.environment["MORPH_DISABLE_CLI_AUTOINSTALL"] == "1" {
+            return
+        }
+        hasStartedNativeCLIAutoInstall = true
+        for tool in NativeCLITool.allCases {
+            if let existing = NativeCLIInstaller.findInstalledBinary(for: tool) {
+                nativeCliInstallStatus[tool.id] = .installed(path: existing)
+            } else {
+                installNativeCLI(tool)
+            }
+        }
+    }
+
+    public func installNativeCLI(_ tool: NativeCLITool, force: Bool = false) {
+        if let existingTask = nativeCLIInstallTasks[tool], !existingTask.isCancelled {
+            return
+        }
+        if !force, let existing = NativeCLIInstaller.findInstalledBinary(for: tool) {
+            nativeCliInstallStatus[tool.id] = .installed(path: existing)
+            return
+        }
+        nativeCliInstallStatus[tool.id] = .installing
+        let task = Task { [weak self] in
+            let result = await NativeCLIInstaller.install(tool, force: force)
+            guard let self else { return }
+            self.nativeCLIInstallTasks[tool] = nil
+            self.nativeCliInstallStatus[tool.id] = result
+            if case .installed = result {
+                self.nativeCliAvailable[tool.id] = true
+            }
+        }
+        nativeCLIInstallTasks[tool] = task
     }
 
     // MARK: - Local Built-In Provider API Keys & CLI Detection

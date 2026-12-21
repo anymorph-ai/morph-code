@@ -18,51 +18,51 @@ func TestParseGitHubRepoFileURL(t *testing.T) {
 		firstRel string
 	}{
 		{
-			url:      "https://github.com/anymorph-ai/sneaky/blob/96878c9/apps/macos/Preview/ProfileHome/before.webp?raw=true",
+			url:      "https://github.com/example-org/sample-app/blob/96878c9/apps/macos/Preview/ProfileHome/before.webp?raw=true",
 			wantOK:   true,
-			owner:    "anymorph-ai",
-			repo:     "sneaky",
+			owner:    "example-org",
+			repo:     "sample-app",
 			firstRef: "96878c9",
 			firstRel: "apps/macos/Preview/ProfileHome/before.webp",
 		},
 		{
-			url:      "https://github.com/Anymorph-AI/Sneaky/raw/main/docs/img%201.png",
+			url:      "https://github.com/Example-Org/Sample-App/raw/main/docs/img%201.png",
 			wantOK:   true,
-			owner:    "anymorph-ai",
-			repo:     "sneaky",
+			owner:    "example-org",
+			repo:     "sample-app",
 			firstRef: "main",
 			firstRel: "docs/img 1.png",
 		},
 		{
-			url:      "https://raw.githubusercontent.com/anymorph-ai/morph/refs/heads/main/assets/logo.png",
+			url:      "https://raw.githubusercontent.com/example-org/morph-code/refs/heads/main/assets/logo.png",
 			wantOK:   true,
-			owner:    "anymorph-ai",
-			repo:     "morph",
+			owner:    "example-org",
+			repo:     "morph-code",
 			firstRef: "main",
 			firstRel: "assets/logo.png",
 		},
 		{
-			url:      "https://raw.githubusercontent.com/anymorph-ai/morph/abcdef1234/assets/logo.png",
+			url:      "https://raw.githubusercontent.com/example-org/morph-code/abcdef1234/assets/logo.png",
 			wantOK:   true,
-			owner:    "anymorph-ai",
-			repo:     "morph",
+			owner:    "example-org",
+			repo:     "morph-code",
 			firstRef: "abcdef1234",
 			firstRel: "assets/logo.png",
 		},
 		{
-			url:    "https://github.com/anymorph-ai/sneaky/pull/101",
+			url:    "https://github.com/example-org/sample-app/pull/101",
 			wantOK: false,
 		},
 		{
-			url:    "https://github.com/anymorph-ai/sneaky/blob/main/../../etc/passwd",
+			url:    "https://github.com/example-org/sample-app/blob/main/../../etc/passwd",
 			wantOK: false,
 		},
 		{
-			url:    "https://github.com/anymorph-ai/sneaky/blob/--exec=evil/img.png",
+			url:    "https://github.com/example-org/sample-app/blob/--exec=evil/img.png",
 			wantOK: false,
 		},
 		{
-			url:    "https://example.com/anymorph-ai/sneaky/blob/main/img.png",
+			url:    "https://example.com/example-org/sample-app/blob/main/img.png",
 			wantOK: false,
 		},
 	}
@@ -101,9 +101,9 @@ func TestResolveGitHubFileInDirs_GitShowAndRepoIsolation(t *testing.T) {
 	}
 
 	runGit(repoDir, "init")
-	runGit(repoDir, "config", "user.email", "test@anymorph.ai")
+	runGit(repoDir, "config", "user.email", "test@example.com")
 	runGit(repoDir, "config", "user.name", "Test")
-	runGit(repoDir, "remote", "add", "origin", "git@github.com:anymorph-ai/sneaky.git")
+	runGit(repoDir, "remote", "add", "origin", "git@github.com:example-org/sample-app.git")
 
 	imgRel := filepath.Join("apps", "macos", "Preview", "before.png")
 	imgAbs := filepath.Join(repoDir, imgRel)
@@ -119,7 +119,7 @@ func TestResolveGitHubFileInDirs_GitShowAndRepoIsolation(t *testing.T) {
 	sha1 := runGit(repoDir, "rev-parse", "--short=7", "HEAD")
 
 	// Also create a slash branch commit so we verify multi-segment branch resolution and commit-specific lookup.
-	runGit(repoDir, "checkout", "-b", "aaron/profile-home")
+	runGit(repoDir, "checkout", "-b", "dev/profile-home")
 	v2Bytes := tinyPNGBytes(t, 24, 16)
 	if err := os.WriteFile(imgAbs, v2Bytes, 0o644); err != nil {
 		t.Fatal(err)
@@ -128,7 +128,7 @@ func TestResolveGitHubFileInDirs_GitShowAndRepoIsolation(t *testing.T) {
 	runGit(repoDir, "commit", "-m", "update preview")
 
 	// 1. Resolving sha1 returns exact v1Bytes even though HEAD now has v2Bytes, and marks ImmutableRef=true.
-	shaURL := "https://github.com/anymorph-ai/sneaky/blob/" + sha1 + "/apps/macos/Preview/before.png?raw=true"
+	shaURL := "https://github.com/example-org/sample-app/blob/" + sha1 + "/apps/macos/Preview/before.png?raw=true"
 	res, ok := resolveGitHubFileInDirs(shaURL, []string{repoDir}, maxReadRawFileBytes)
 	if !ok {
 		t.Fatalf("expected sha1 GitHub URL to resolve")
@@ -140,8 +140,8 @@ func TestResolveGitHubFileInDirs_GitShowAndRepoIsolation(t *testing.T) {
 		t.Fatalf("expected ImmutableRef=true for commit SHA %s", sha1)
 	}
 
-	// 2. Resolving a slash branch name (`aaron/profile-home`) resolves v2Bytes with ImmutableRef=false.
-	branchURL := "https://github.com/anymorph-ai/sneaky/blob/aaron/profile-home/apps/macos/Preview/before.png?raw=true"
+	// 2. Resolving a slash branch name (`dev/profile-home`) resolves v2Bytes with ImmutableRef=false.
+	branchURL := "https://github.com/example-org/sample-app/blob/dev/profile-home/apps/macos/Preview/before.png?raw=true"
 	resBranch, ok := resolveGitHubFileInDirs(branchURL, []string{repoDir}, maxReadRawFileBytes)
 	if !ok {
 		t.Fatalf("expected slash branch GitHub URL to resolve")
@@ -156,6 +156,6 @@ func TestResolveGitHubFileInDirs_GitShowAndRepoIsolation(t *testing.T) {
 	// 3. Different owner/repo must NOT resolve against repoDir.
 	otherURL := "https://github.com/other-org/other-repo/blob/" + sha1 + "/apps/macos/Preview/before.png?raw=true"
 	if _, ok := resolveGitHubFileInDirs(otherURL, []string{repoDir}, maxReadRawFileBytes); ok {
-		t.Fatalf("other repo URL must not resolve against sneaky repo")
+		t.Fatalf("other repo URL must not resolve against sample-app repo")
 	}
 }

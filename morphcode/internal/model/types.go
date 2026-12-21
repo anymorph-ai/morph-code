@@ -116,13 +116,8 @@ const (
 // SensitiveActionKinds never permit allow_thread or allow_prefix (must be confirmed per action).
 var SensitiveActionKinds = map[string]bool{
 	"auth_or_payment":       true,
-	"vault_secret_use":      true,
 	"local_bank_transfer":   true,
 	"send_customer_message": true,
-	"send_team_message":     true,
-	"space_write":           true,
-	"local_kakao_send":      true,
-	"local_hometax_issue":   true,
 	"plan_approval":         true,
 }
 
@@ -573,8 +568,6 @@ type Thread struct {
 	ProviderSessions         map[string]string `json:"providerSessions,omitempty"`
 	ProviderSessionAccountID string            `json:"providerSessionAccountId,omitempty"`
 	Usage                    *TokenUsage       `json:"usage,omitempty"`
-	SneakyProfile            string            `json:"sneakyProfile,omitempty"`
-	SneakyLiveViewURL        string            `json:"sneakyLiveViewUrl,omitempty"`
 	ScheduleID               string            `json:"scheduleId,omitempty"` // the scheduled task that started this thread for a run
 	UnreadCount              int               `json:"unreadCount"`
 	// TitleStyle is how the thread is named from its first request, and TitleFormat the member's format for the
@@ -934,9 +927,6 @@ const (
 	ToolKindOther   = "other"
 )
 
-// ToolProviderQueryingAI marks a step served by Morph's querying.ai web tools, so clients show its logo.
-const ToolProviderQueryingAI = "queryingai"
-
 type ImageInput struct {
 	ID         string `json:"id,omitempty"`
 	Path       string `json:"path,omitempty"`
@@ -970,7 +960,7 @@ type TurnBlock struct {
 	SubagentThreadID      string              `json:"subagentThreadId,omitempty"`
 	SubagentModel         string              `json:"subagentModel,omitempty"`
 	SubagentEffort        ReasoningEffort     `json:"subagentEffort,omitempty"`
-	ToolProvider          string              `json:"toolProvider,omitempty"` // the service a step reached, such as ToolProviderQueryingAI
+	ToolProvider          string              `json:"toolProvider,omitempty"` // the external service a step reached, such as "github" or "linear"
 	ToolPreview           []ToolPreviewItem   `json:"toolPreview,omitempty"`
 	Command               string              `json:"command,omitempty"`
 	Stdout                string              `json:"stdout,omitempty"`
@@ -1357,7 +1347,7 @@ const (
 const MaxScheduleRuns = 20
 
 type PluginConnection struct {
-	Provider     string   `json:"provider"` // google, slack, github, linear, sneaky
+	Provider     string   `json:"provider"` // google, slack, github, linear
 	Label        string   `json:"label"`
 	Connected    bool     `json:"connected"`
 	AccountLabel string   `json:"accountLabel,omitempty"`

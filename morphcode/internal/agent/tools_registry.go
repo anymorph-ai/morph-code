@@ -133,9 +133,7 @@ func NewDefaultRegistry(includeSubagent bool) *ToolRegistry {
 	return r
 }
 
-// NewStaffRegistry constructs the clean, non-coding built-in tool suite for Morph Staff on HostHatch morphcode.
-// Excludes local filesystem/shell/toolchain coding tools; Staff uses morph-plugins MCP (inbox, reply drafts,
-// tasks, memories, Space, 1Password, Google, Slack, GitHub, Linear, etc.) and Sneaky cloud browser instead.
+// NewStaffRegistry constructs a non-coding built-in tool suite excluding local filesystem/shell tools.
 func NewStaffRegistry(includeSubagent bool) *ToolRegistry {
 	r := &ToolRegistry{
 		defs:     make(map[string]ToolDef),
@@ -372,23 +370,6 @@ func ToolDisplayTitleForLang(lang i18n.Lang, name string, rawArgs json.RawMessag
 
 func friendlyMCPToolTitle(lang i18n.Lang, serverName, toolName string, str func(string) string) string {
 	switch toolName {
-	case "team_list_rooms":
-		if src := str("source"); src != "" && src != "all" {
-			return i18n.Pick(lang, "Morph Team 방 목록 · ", "Morph Team rooms · ") + src
-		}
-		return i18n.Pick(lang, "Morph Team 방 목록", "List Morph Team rooms")
-	case "team_read_messages":
-		if r := str("room_id"); r != "" {
-			return i18n.Pick(lang, "Morph Team 메시지 읽기 · ", "Read Morph Team · ") + truncateText(r, 28)
-		}
-		return i18n.Pick(lang, "Morph Team 메시지 읽기", "Read Morph Team messages")
-	case "team_read_thread":
-		return i18n.Pick(lang, "Morph Team 스레드 읽기", "Read Morph Team thread")
-	case "team_read_attachment":
-		if f := str("filename"); f != "" {
-			return i18n.Pick(lang, "Morph Team 첨부파일 읽기 · ", "Read Morph Team attachment · ") + truncateText(f, 28)
-		}
-		return i18n.Pick(lang, "Morph Team 첨부파일 읽기", "Read Morph Team attachment")
 	case "slack_read_file":
 		if f := str("file_id"); f != "" {
 			return i18n.Pick(lang, "Slack 파일 읽기 · ", "Read Slack file · ") + truncateText(f, 28)
@@ -399,26 +380,6 @@ func friendlyMCPToolTitle(lang i18n.Lang, serverName, toolName string, str func(
 			return i18n.Pick(lang, "Slack 파일 업로드 · ", "Upload Slack file · ") + truncateText(f, 28)
 		}
 		return i18n.Pick(lang, "Slack 파일 업로드", "Upload Slack file")
-	case "team_search":
-		if q := str("query"); q != "" {
-			return i18n.Pick(lang, "Morph Team 검색 · ", "Search Morph Team · ") + truncateText(q, 32)
-		}
-		return i18n.Pick(lang, "Morph Team 검색", "Search Morph Team")
-	case "team_post_message":
-		if r := str("room_id"); r != "" {
-			return i18n.Pick(lang, "Morph Team 메시지 전송 · ", "Post to Morph Team · ") + truncateText(r, 28)
-		}
-		return i18n.Pick(lang, "Morph Team 메시지 전송", "Post Morph Team message")
-	case "team_edit_message":
-		return i18n.Pick(lang, "Morph Team 메시지 수정", "Edit Morph Team message")
-	case "team_delete_message":
-		return i18n.Pick(lang, "Morph Team 메시지 삭제", "Delete Morph Team message")
-	case "team_react":
-		return i18n.Pick(lang, "Morph Team 리액션", "React in Morph Team")
-	case "team_manage_channel":
-		return i18n.Pick(lang, "Morph Team 채널 관리", "Manage Morph Team channel")
-	case "team_list_members":
-		return i18n.Pick(lang, "Morph Team 멤버 조회", "List Morph Team members")
 	case "staff_list_inbox":
 		if ch := str("channel"); ch != "" {
 			return i18n.Pick(lang, "받은 대화 확인 · ", "Check inbox · ") + ch
@@ -467,27 +428,6 @@ func friendlyMCPToolTitle(lang i18n.Lang, serverName, toolName string, str func(
 			return i18n.Pick(lang, "로그인 요청 · ", "Request login · ") + svc
 		}
 		return i18n.Pick(lang, "로그인 요청", "Request login")
-	case "onepassword_list_vaults":
-		return i18n.Pick(lang, "1Password 볼트 조회", "List 1Password vaults")
-	case "onepassword_search_items":
-		if q := str("query"); q != "" {
-			return i18n.Pick(lang, "1Password 검색 · ", "Search 1Password · ") + truncateText(q, 32)
-		}
-		return i18n.Pick(lang, "1Password 항목 검색", "Search 1Password items")
-	case "onepassword_get_item_fields":
-		return i18n.Pick(lang, "1Password 필드 확인", "Read 1Password fields")
-	case "onepassword_sync_browser_login":
-		if u := str("url"); u != "" {
-			return i18n.Pick(lang, "브라우저 자동 로그인 · ", "Browser auto-login · ") + truncateText(u, 36)
-		}
-		return i18n.Pick(lang, "브라우저 자동 로그인", "Browser auto-login")
-	case "onepassword_fill_card":
-		if q := str("query"); q != "" {
-			return i18n.Pick(lang, "결제 카드 자동 입력 · ", "Autofill payment card · ") + truncateText(q, 24)
-		}
-		return i18n.Pick(lang, "결제 카드 자동 입력", "Autofill payment card")
-	case "onepassword_run_with_secrets":
-		return i18n.Pick(lang, "1Password 비밀값 실행", "Run with 1Password secrets")
 	}
 	if serverName == "morph-browser" {
 		switch toolName {

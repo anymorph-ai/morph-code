@@ -1,20 +1,12 @@
 import SwiftUI
 import MorphCore
-#if os(macOS)
 import AppKit
-#else
-import UIKit
-#endif
 
-/// Puts text on the system clipboard on either platform.
+/// Puts text on the system clipboard.
 enum MorphClipboard {
     static func copy(_ text: String) {
-        #if os(macOS)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-        #else
-        UIPasteboard.general.string = text
-        #endif
     }
 }
 
@@ -54,6 +46,44 @@ public struct MorphComposerAlternateSend {
     }
 }
 
+/// Live bridge to the underlying macOS `NSTextView` / iOS `UITextView` so voice dictation can read the caret,
+/// apply surgical UTF-16 patches without clobbering manual edits or undo history, and follow caret moves.
+@MainActor
+public final class MorphComposerTextBridge {
+    public struct SelectionWindow: Sendable, Equatable {
+        public let windowText: String
+        public let windowStartUTF16: Int
+        public let caretOffsetInWindowUTF16: Int
+
+        public init(windowText: String, windowStartUTF16: Int, caretOffsetInWindowUTF16: Int) {
+            self.windowText = windowText
+            self.windowStartUTF16 = windowStartUTF16
+            self.caretOffsetInWindowUTF16 = caretOffsetInWindowUTF16
+        }
+    }
+
+    public var currentSelection: (() -> VoiceTextRange?)?
+    /// Returns a small UTF-16 slice around the live caret directly from `NSTextStorage` in O(1),
+    /// avoiding full-document UTF-16 scans on 200KB+ drafts during keystroke mention/link checks.
+    public var selectionWindow: ((_ maxBefore: Int, _ maxAfter: Int) -> SelectionWindow?)?
+    public var isComposingMarkedText: (() -> Bool)?
+    public var commitMarkedText: (() -> Void)?
+    public var applyDictationPatch: ((VoiceDictationTextPatch) -> Bool)?
+    /// Fired synchronously on every committed user text edit (skipping mid-composition IME jamo) so the
+    /// dictation editor reconciles edits before any WebSocket delta can race ahead of SwiftUI's render pass.
+    public var onUserTextChange: ((String) -> Void)?
+    /// Fired only when no IME marked text is active (deferred until composition commits) for heavier side effects
+    /// like link lifting or full-draft parsing without disrupting Korean/CJK composition.
+    public var onMarkedTextSafeChange: ((String) -> Void)?
+    /// Fired synchronously on every user edit with whether IME marked text is currently composing.
+    public var onLiveUserEdit: ((_ text: String, _ isComposing: Bool) -> Void)?
+    public var onSelectionChange: ((VoiceTextRange) -> Void)?
+    /// Fired once a Korean/CJK IME marked-text composition commits so deferred dictation events can replay cleanly.
+    public var onMarkedTextCommitted: ((String) -> Void)?
+
+    public init() {}
+}
+
 /// Live voice dictation state passed to `MorphCodexComposer` for the Codex-style recording bar.
 public struct MorphComposerDictation {
     public enum Phase: Equatable, Sendable {
@@ -66,8 +96,17 @@ public struct MorphComposerDictation {
     public let phase: Phase
     public let audioLevels: [Double]
     public let elapsedSeconds: Int
+    public let isSendingAfterFinalize: Bool
+    public let isSilentWarning: Bool
+    /// Whether the direct-send button (`↑` / Return) should be active during dictation.
+    public let canSend: Bool
     public let onStart: () -> Void
-    public let onConfirm: () -> Void
+    /// Stops the microphone while keeping transcribed text in the composer for further typing or editing.
+    public let onStopKeepingText: () -> Void
+    /// Finalizes any trailing speech and immediately submits the message.
+    public let onSend: () -> Void
+    /// Alternate submit while dictating (e.g. `⌘Return` for queue vs steer).
+    public let onAlternateSend: (() -> Void)?
     public let onCancel: () -> Void
 
     public var isActive: Bool { phase != .idle }
@@ -76,24 +115,97 @@ public struct MorphComposerDictation {
         phase: Phase,
         audioLevels: [Double] = [],
         elapsedSeconds: Int = 0,
+        isSendingAfterFinalize: Bool = false,
+        isSilentWarning: Bool = false,
+        canSend: Bool = true,
         onStart: @escaping () -> Void,
-        onConfirm: @escaping () -> Void,
+        onStopKeepingText: @escaping () -> Void,
+        onSend: @escaping () -> Void,
+        onAlternateSend: (() -> Void)? = nil,
         onCancel: @escaping () -> Void
     ) {
         self.phase = phase
         self.audioLevels = audioLevels
         self.elapsedSeconds = elapsedSeconds
+        self.isSendingAfterFinalize = isSendingAfterFinalize
+        self.isSilentWarning = isSilentWarning
+        self.canSend = canSend
         self.onStart = onStart
-        self.onConfirm = onConfirm
+        self.onStopKeepingText = onStopKeepingText
+        self.onSend = onSend
+        self.onAlternateSend = onAlternateSend
         self.onCancel = onCancel
+    }
+}
+
+/// Reference-type closure-backed text binding used inside composer views instead of `SwiftUI.Binding<String>`.
+///
+/// Why a `final class` instead of `SwiftUI.Binding<String>` or a closure-holding `struct`:
+/// 1. `SwiftUI.Binding<String>` embeds `_value: String` and runs Unicode NFD/NFC `_stringCompareSlow` inside its setter.
+/// 2. `AttributeGraph`'s `AG::LayoutDescriptor::compare_heap_objects` reflects into closure capture boxes of value-type
+///    structs; if a `Binding<String>` is captured, SwiftUI compares 200KB Korean strings 4× per keystroke (~75 ms!).
+/// 3. A `final class` is compared by 8-byte pointer identity only, and passing `get`/`set` closures directly on
+///    `@Observable` state avoids constructing `Binding<String>` altogether.
+@MainActor
+public final class MorphFastTextBinding {
+    public let get: () -> String
+    public let set: (String) -> Void
+    /// Optional coarse `@Observable` revision bumped ONLY on programmatic/external text changes (clear, send, quote,
+    /// thread switch, history recall), never on live user typing. When provided, native text inputs observe only this
+    /// revision instead of reading `get().isEmpty` on every keystroke.
+    public let externalSyncRevision: (() -> Int)?
+    /// Optional coarse `@Observable` empty-state reader (toggles only on empty <-> non-empty transitions).
+    public let isEmptyReader: (() -> Bool)?
+    /// Optional coarse `@Observable` non-whitespace reader (toggles only on whitespace/content boundary transitions).
+    public let hasNonWhitespaceReader: (() -> Bool)?
+
+    public init(_ binding: Binding<String>) {
+        self.get = { binding.wrappedValue }
+        self.set = { binding.wrappedValue = $0 }
+        self.externalSyncRevision = nil
+        self.isEmptyReader = nil
+        self.hasNonWhitespaceReader = nil
+    }
+
+    public init(
+        get: @escaping () -> String,
+        set: @escaping (String) -> Void,
+        externalSyncRevision: (() -> Int)? = nil,
+        isEmpty: (() -> Bool)? = nil,
+        hasNonWhitespace: (() -> Bool)? = nil
+    ) {
+        self.get = get
+        self.set = set
+        self.externalSyncRevision = externalSyncRevision
+        self.isEmptyReader = isEmpty
+        self.hasNonWhitespaceReader = hasNonWhitespace
+    }
+
+    public var wrappedValue: String {
+        get { get() }
+        set { set(newValue) }
+    }
+
+    public var currentIsEmpty: Bool {
+        isEmptyReader?() ?? get().isEmpty
+    }
+
+    public var currentHasNonWhitespace: Bool {
+        hasNonWhitespaceReader?() ?? get().hasNonWhitespaceContent
     }
 }
 
 public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: View {
     public let placeholder: String
-    @Binding public var text: String
+    private let textBinding: MorphFastTextBinding
+    public var text: String {
+        get { textBinding.get() }
+        nonmutating set { textBinding.set(newValue) }
+    }
     public let isBusy: Bool
     public let hasAttachments: Bool
+    /// A selected command chip that can be sent with its default instructions and no body text.
+    public let hasCommand: Bool
     /// Holds the send button back, as while attached images are still being read.
     private let isSendBlocked: Bool
     /// Whether the field has the keyboard. Setting it to true puts the caret in the field.
@@ -113,6 +225,10 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
     private let onAcceptSelection: (() -> Bool)?
     /// Closes an open popover on Escape before stopping a running turn. Return true if consumed.
     private let onDismissPopover: (() -> Bool)?
+    /// Handles Return when the composer has nothing to send (for example approving a pending tool request).
+    private let onEmptyReturn: (() -> Bool)?
+    /// Handles Escape before stopping a running turn (for example declining a pending tool request).
+    private let onEscapeBeforeStop: (() -> Bool)?
     /// The images waiting to go with the request, drawn inside the card above the text.
     private let attachmentTray: AnyView?
     /// Takes images pasted or dropped on the field. Without it a paste or drop inserts text only.
@@ -126,10 +242,23 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
     /// Requests waiting for the running work, drawn on the shelf plate in place of the shelf.
     private let queueTray: AnyView?
     /// Steps through sent requests: ↑ (-1) for an older one, ↓ (+1) back toward the draft. The field calls it only
-    /// with the caret on its first line (↑) or last line (↓). Return true if consumed.
-    private let onHistory: ((Int) -> Bool)?
+    /// once the caret has reached the start of its first line (↑) or the end of its last line (↓). Nil if unused.
+    private let onHistory: ((Int) -> MorphComposerHistoryStep?)?
     /// Live voice dictation controls. Without it the composer shows no mic button.
     private let dictation: MorphComposerDictation?
+    /// Live text-view bridge for cursor-aware, non-clobbering dictation updates.
+    private let textBridge: MorphComposerTextBridge?
+    /// The request the member is likely to send next. The empty composer shows it greyed out, and Tab fills it in.
+    private let nextPrompt: String?
+    /// Picks a stopped or failed turn back up. While set, the empty idle composer shows Resume in place of Send, and
+    /// Return on the empty field resumes.
+    private let onResume: (() -> Void)?
+    /// Optional programmatic sync revision observed by the native text view instead of reading text on every keystroke.
+    private let externalSyncRevision: Int?
+    /// Optional coarse empty-state override for isolated placeholder/next-prompt rendering.
+    private let isEmptyOverride: Bool?
+    /// Optional coarse non-whitespace content override for isolated send-button & dictation-send rendering.
+    private let hasContentOverride: Bool?
     private let shelf: Shelf
     private let leading: Leading
     private let trailing: Trailing
@@ -144,6 +273,7 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
         text: Binding<String>,
         isBusy: Bool,
         hasAttachments: Bool = false,
+        hasCommand: Bool = false,
         isSendBlocked: Bool = false,
         focused: Binding<Bool>,
         suggestion: MorphComposerSuggestion? = nil,
@@ -154,23 +284,108 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
         onMoveSelection: ((Int) -> Bool)? = nil,
         onAcceptSelection: (() -> Bool)? = nil,
         onDismissPopover: (() -> Bool)? = nil,
+        onEmptyReturn: (() -> Bool)? = nil,
+        onEscapeBeforeStop: (() -> Bool)? = nil,
         attachmentTray: AnyView? = nil,
         imageIntake: MorphComposerImageIntake? = nil,
         isDropTargeted: Bool = false,
         dropLabel: String = L("Drop images to attach"),
         showsShelf: Bool = true,
         queueTray: AnyView? = nil,
-        onHistory: ((Int) -> Bool)? = nil,
+        onHistory: ((Int) -> MorphComposerHistoryStep?)? = nil,
         dictation: MorphComposerDictation? = nil,
+        textBridge: MorphComposerTextBridge? = nil,
+        nextPrompt: String? = nil,
+        onResume: (() -> Void)? = nil,
+        externalSyncRevision: Int? = nil,
+        isEmptyOverride: Bool? = nil,
+        hasContentOverride: Bool? = nil,
+        onSubmit: @escaping () -> Void,
+        @ViewBuilder shelf: () -> Shelf,
+        @ViewBuilder leading: () -> Leading,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.init(
+            placeholder: placeholder,
+            textBinding: MorphFastTextBinding(text),
+            isBusy: isBusy,
+            hasAttachments: hasAttachments,
+            hasCommand: hasCommand,
+            isSendBlocked: isSendBlocked,
+            focused: focused,
+            suggestion: suggestion,
+            sendsWhileBusy: sendsWhileBusy,
+            onStop: onStop,
+            alternateSend: alternateSend,
+            onCycleMode: onCycleMode,
+            onMoveSelection: onMoveSelection,
+            onAcceptSelection: onAcceptSelection,
+            onDismissPopover: onDismissPopover,
+            onEmptyReturn: onEmptyReturn,
+            onEscapeBeforeStop: onEscapeBeforeStop,
+            attachmentTray: attachmentTray,
+            imageIntake: imageIntake,
+            isDropTargeted: isDropTargeted,
+            dropLabel: dropLabel,
+            showsShelf: showsShelf,
+            queueTray: queueTray,
+            onHistory: onHistory,
+            dictation: dictation,
+            textBridge: textBridge,
+            nextPrompt: nextPrompt,
+            onResume: onResume,
+            externalSyncRevision: externalSyncRevision,
+            isEmptyOverride: isEmptyOverride,
+            hasContentOverride: hasContentOverride,
+            onSubmit: onSubmit,
+            shelf: shelf,
+            leading: leading,
+            trailing: trailing
+        )
+    }
+
+    init(
+        placeholder: String,
+        textBinding: MorphFastTextBinding,
+        isBusy: Bool,
+        hasAttachments: Bool = false,
+        hasCommand: Bool = false,
+        isSendBlocked: Bool = false,
+        focused: Binding<Bool>,
+        suggestion: MorphComposerSuggestion? = nil,
+        sendsWhileBusy: Bool = false,
+        onStop: (() -> Void)? = nil,
+        alternateSend: MorphComposerAlternateSend? = nil,
+        onCycleMode: (() -> Void)? = nil,
+        onMoveSelection: ((Int) -> Bool)? = nil,
+        onAcceptSelection: (() -> Bool)? = nil,
+        onDismissPopover: (() -> Bool)? = nil,
+        onEmptyReturn: (() -> Bool)? = nil,
+        onEscapeBeforeStop: (() -> Bool)? = nil,
+        attachmentTray: AnyView? = nil,
+        imageIntake: MorphComposerImageIntake? = nil,
+        isDropTargeted: Bool = false,
+        dropLabel: String = L("Drop images to attach"),
+        showsShelf: Bool = true,
+        queueTray: AnyView? = nil,
+        onHistory: ((Int) -> MorphComposerHistoryStep?)? = nil,
+        dictation: MorphComposerDictation? = nil,
+        textBridge: MorphComposerTextBridge? = nil,
+        nextPrompt: String? = nil,
+        onResume: (() -> Void)? = nil,
+        externalSyncRevision: Int? = nil,
+        isEmptyOverride: Bool? = nil,
+        hasContentOverride: Bool? = nil,
         onSubmit: @escaping () -> Void,
         @ViewBuilder shelf: () -> Shelf,
         @ViewBuilder leading: () -> Leading,
         @ViewBuilder trailing: () -> Trailing
     ) {
         self.placeholder = placeholder
-        self._text = text
+        self.textBinding = textBinding
         self.isBusy = isBusy
         self.hasAttachments = hasAttachments
+        self.hasCommand = hasCommand
         self.isSendBlocked = isSendBlocked
         self._isFocused = focused
         self.suggestion = suggestion
@@ -181,6 +396,8 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
         self.onMoveSelection = onMoveSelection
         self.onAcceptSelection = onAcceptSelection
         self.onDismissPopover = onDismissPopover
+        self.onEmptyReturn = onEmptyReturn
+        self.onEscapeBeforeStop = onEscapeBeforeStop
         self.attachmentTray = attachmentTray
         self.imageIntake = imageIntake
         self.isDropTargeted = isDropTargeted
@@ -189,6 +406,12 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
         self.queueTray = queueTray
         self.onHistory = onHistory
         self.dictation = dictation
+        self.textBridge = textBridge
+        self.nextPrompt = nextPrompt
+        self.onResume = onResume
+        self.externalSyncRevision = externalSyncRevision
+        self.isEmptyOverride = isEmptyOverride
+        self.hasContentOverride = hasContentOverride
         self.onSubmit = onSubmit
         self.shelf = shelf()
         self.leading = leading()
@@ -199,26 +422,36 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
         dictation?.isActive == true
     }
 
-    private var activePlaceholder: String {
-        switch dictation?.phase {
-        case .connecting: return L("Connecting to voice dictation...")
-        case .recording: return L("Listening...")
-        case .finalizing: return L("Finalizing transcript...")
-        case .idle, nil: return placeholder
+    /// The suggested next request while it shows in place of the placeholder.
+    /// Short-circuits before reading `text` when `nextPrompt` is absent or hidden so key handlers stay fast.
+    private var shownNextPrompt: String? {
+        guard !isBusy, !isDictating, !hasAttachments,
+              let trimmed = nextPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
         }
+        return CodeNextPrompt.shown(trimmed, composerText: text, hasAttachments: hasAttachments, isBusy: isBusy, isDictating: isDictating)
+    }
+
+    /// Puts the shown suggestion in the field, with the caret at its end, ready to send or edit.
+    private func acceptNextPrompt() -> Bool {
+        guard let prompt = shownNextPrompt else { return false }
+        text = prompt
+        return true
     }
 
     private var hasContent: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAttachments
+        if hasAttachments || hasCommand { return true }
+        if let hasContentOverride { return hasContentOverride }
+        return textBinding.currentHasNonWhitespace
     }
 
     private var canSend: Bool {
         (sendsWhileBusy || !isBusy) && hasContent && !isSendBlocked
     }
 
-    /// While busy with nothing to send, the send button stops the work, as in Codex.
-    private var showsStop: Bool {
-        isBusy && onStop != nil && !hasContent
+    /// With nothing to send after a stopped or failed turn, the send button resumes it.
+    private var showsResume: Bool {
+        onResume != nil && !isBusy && !hasContent && !isDictating
     }
 
     public var body: some View {
@@ -298,7 +531,7 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
         return content()
             .padding(.bottom, Self.shelfTuck + 2)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(AnymorphColor.composerShelf))
+            .morphSurfaceBackground(in: shape, overlapsContent: true)
             .overlay(shape.strokeBorder(AnymorphColor.strokeLight, lineWidth: 1))
             .padding(.horizontal, 14)
     }
@@ -307,6 +540,7 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
 
     private var card: some View {
         let shape = RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous)
+        let barHorizontalPadding = CGFloat(MorphChromeStyle.light.composer.actionBarHorizontalPadding)
         return VStack(alignment: .leading, spacing: 0) {
             if let attachmentTray {
                 attachmentTray
@@ -315,16 +549,40 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
-            field
+            MorphComposerFieldSlot(
+                placeholder: placeholder,
+                nextPrompt: nextPrompt,
+                textBinding: textBinding,
+                isFocused: $isFocused,
+                isBusy: isBusy,
+                hasAttachments: hasAttachments,
+                dictationPhase: dictation?.phase,
+                isSendingAfterFinalize: dictation?.isSendingAfterFinalize ?? false,
+                keys: keyHandlers,
+                images: imageIntake,
+                textBridge: textBridge,
+                externalSyncRevision: externalSyncRevision,
+                isEmptyOverride: isEmptyOverride,
+                hasContentOverride: hasContentOverride
+            )
                 .frame(minHeight: 26, alignment: .topLeading)
                 .padding(.horizontal, 16)
                 .padding(.top, attachmentTray == nil ? 14 : 10)
                 .padding(.bottom, 10)
 
             if let dictation, dictation.isActive {
-                MorphDictationControlBar(dictation: dictation)
+                MorphComposerDictationBarSlot(
+                    dictation: dictation,
+                    textBinding: textBinding,
+                    isBusy: isBusy,
+                    sendsWhileBusy: sendsWhileBusy,
+                    isSendBlocked: isSendBlocked,
+                    hasAttachments: hasAttachments,
+                    hasCommand: hasCommand,
+                    hasContentOverride: hasContentOverride
+                )
                     .frame(height: 30)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, barHorizontalPadding)
                     .padding(.bottom, 10)
                     .transition(.opacity)
             } else {
@@ -339,10 +597,23 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
                         dictationButton
                             .padding(.leading, 10)
                     }
-                    sendButton
+                    MorphComposerSendButtonSlot(
+                        textBinding: textBinding,
+                        isBusy: isBusy,
+                        sendsWhileBusy: sendsWhileBusy,
+                        hasAttachments: hasAttachments,
+                        hasCommand: hasCommand,
+                        isSendBlocked: isSendBlocked,
+                        isDictating: isDictating,
+                        onStop: onStop,
+                        onResume: onResume,
+                        alternateSend: alternateSend,
+                        hasContentOverride: hasContentOverride,
+                        onSubmit: onSubmit
+                    )
                         .padding(.leading, dictation == nil ? 10 : 4)
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, barHorizontalPadding)
                 .padding(.bottom, 10)
                 .transition(.opacity)
             }
@@ -356,23 +627,47 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
             }
         }
         .shadow(color: AnymorphColor.composerShadow, radius: 14, x: 0, y: 4)
+        .morphMacFocusPreserveRegion()
         .animation(AnymorphMotion.fast, value: isFocused)
         .animation(AnymorphMotion.fast, value: isDictating)
         .animation(AnymorphMotion.fast, value: isDropTargeted)
         .animation(AnymorphMotion.base, value: attachmentTray == nil)
     }
 
-    /// The keys the field hands to the composer: Return sends (or finishes live dictation), and the popover, mode and stop keys.
+    private var canSendDirectlyWhileDictating: Bool {
+        guard let dictation, dictation.isActive else { return false }
+        let busyOK = sendsWhileBusy || !isBusy
+        return busyOK && !isSendBlocked && (hasContent || dictation.canSend)
+    }
+
+    /// The keys the field hands to the composer: Return sends (including straight out of live dictation), and the popover, mode and stop keys.
     private var keyHandlers: MorphComposerKeyHandlers {
         MorphComposerKeyHandlers(
             submit: {
                 if let dictation, dictation.isActive {
-                    dictation.onConfirm()
+                    if canSendDirectlyWhileDictating {
+                        dictation.onSend()
+                    } else {
+                        dictation.onStopKeepingText()
+                    }
                     return
                 }
-                if canSend { onSubmit() }
+                if canSend {
+                    onSubmit()
+                } else if onEmptyReturn?() != true, showsResume, let onResume {
+                    onResume()
+                }
             },
             alternateSubmit: {
+                if let dictation, dictation.isActive {
+                    guard canSendDirectlyWhileDictating else { return }
+                    if let alt = dictation.onAlternateSend {
+                        alt()
+                    } else {
+                        dictation.onSend()
+                    }
+                    return
+                }
                 guard canSend else { return }
                 if isBusy, let alternateSend {
                     alternateSend.action()
@@ -388,12 +683,14 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
                     return true
                 }
                 if onDismissPopover?() == true { return true }
+                if onEscapeBeforeStop?() == true { return true }
                 guard isBusy, let onStop else { return false }
                 onStop()
                 return true
             },
             tab: {
                 if onAcceptSelection?() == true { return true }
+                if acceptNextPrompt() { return true }
                 guard isBusy, canSend, let alternateSend else { return false }
                 alternateSend.action()
                 return true
@@ -407,50 +704,120 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
         )
     }
 
-    /// The mic beside the send button: a quiet monochrome glyph at rest.
+    /// The mic beside the send button: a quiet monochrome glyph at rest, brightening on hover.
     private var dictationButton: some View {
         Button {
             dictation?.onStart()
         } label: {
-            Image(systemName: "mic")
-                .font(.system(size: 15, weight: .regular))
-                .foregroundStyle(AnymorphColor.fgSecondary)
-                .frame(width: 28, height: 28)
-                .modifier(MorphComposerHoverPlate(cornerRadius: AnymorphRadius.xxl))
+            MorphComposerMicLabel()
         }
         .buttonStyle(.morphPlain)
         .accessibilityLabel(L("Voice Input"))
         .help(L("Live Voice Input"))
     }
+}
 
-    #if os(macOS)
-    private var field: some View {
+/// Isolated text-input + placeholder/next-prompt container so text-driven placeholder updates never invalidate
+/// `MorphCodexComposer.body` or `MorphComposerControlRow`'s 4× `ViewThatFits` menus during live typing.
+private struct MorphComposerFieldSlot: View {
+    let placeholder: String
+    let nextPrompt: String?
+    let textBinding: MorphFastTextBinding
+    @Binding var isFocused: Bool
+    let isBusy: Bool
+    let hasAttachments: Bool
+    let dictationPhase: MorphComposerDictation.Phase?
+    let isSendingAfterFinalize: Bool
+    let keys: MorphComposerKeyHandlers
+    let images: MorphComposerImageIntake?
+    let textBridge: MorphComposerTextBridge?
+    let externalSyncRevision: Int?
+    let isEmptyOverride: Bool?
+    let hasContentOverride: Bool?
+
+    private var isDictating: Bool {
+        dictationPhase != nil && dictationPhase != .idle
+    }
+
+    private var resolvedNextPrompt: String? {
+        guard !isBusy, !isDictating, !hasAttachments,
+              let trimmed = nextPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        let hasText: Bool
+        if let hasContentOverride {
+            hasText = hasContentOverride
+        } else if let isEmptyOverride {
+            hasText = !isEmptyOverride
+        } else {
+            hasText = textBinding.currentHasNonWhitespace
+        }
+        return hasText ? nil : trimmed
+    }
+
+    private func resolvedPlaceholder(nextPrompt: String?) -> String {
+        switch dictationPhase {
+        case .connecting: return L("Connecting to voice dictation...")
+        case .recording: return L("Listening · you can edit while speaking")
+        case .finalizing:
+            return isSendingAfterFinalize
+                ? L("Sending after finalizing…")
+                : L("Finalizing transcript...")
+        case .idle, nil: return nextPrompt ?? placeholder
+        }
+    }
+
+    var body: some View {
+        let shownNext = resolvedNextPrompt
+        let activePlaceholder = resolvedPlaceholder(nextPrompt: shownNext)
         MorphComposerTextInput(
-            text: $text,
+            textBinding: textBinding,
             placeholder: activePlaceholder,
+            placeholderKey: shownNext == nil ? nil : "Tab",
             isFocused: $isFocused,
-            keys: keyHandlers,
-            images: imageIntake
+            keys: keys,
+            images: images,
+            textBridge: textBridge,
+            allowsConversationEdgeScrollWhenEmpty: true,
+            externalSyncRevision: externalSyncRevision
         )
     }
-    #else
-    private var field: some View {
-        MorphComposerPhoneField(
-            placeholder: activePlaceholder,
-            text: $text,
-            isFocused: $isFocused,
-            keys: keyHandlers,
-            images: imageIntake
-        )
-    }
-    #endif
+}
 
-    @ViewBuilder
-    private var sendButton: some View {
+/// Isolated send / stop / resume button container so empty <-> non-empty text readiness transitions only re-evaluate
+/// this 30×30 button instead of `MorphCodexComposer.body` and its 4× `ViewThatFits` control row.
+private struct MorphComposerSendButtonSlot: View {
+    let textBinding: MorphFastTextBinding
+    let isBusy: Bool
+    let sendsWhileBusy: Bool
+    let hasAttachments: Bool
+    let hasCommand: Bool
+    let isSendBlocked: Bool
+    let isDictating: Bool
+    let onStop: (() -> Void)?
+    let onResume: (() -> Void)?
+    let alternateSend: MorphComposerAlternateSend?
+    let hasContentOverride: Bool?
+    let onSubmit: () -> Void
+
+    private var contentReady: Bool {
+        if hasAttachments || hasCommand { return true }
+        if let hasContentOverride { return hasContentOverride }
+        return textBinding.currentHasNonWhitespace
+    }
+
+    private var sendHelp: String {
+        guard isBusy, let alternateSend else { return L("Send") }
+        return L("Send · ⌘↩ %@", alternateSend.title)
+    }
+
+    var body: some View {
+        let ready = contentReady
+        let sendReady = (sendsWhileBusy || !isBusy) && ready && !isSendBlocked
         if isBusy, let onStop {
             HStack(spacing: 6) {
-                if hasContent {
-                    submitArrowButton
+                if ready {
+                    submitArrowButton(canSend: sendReady)
                 }
                 Button(action: onStop) {
                     RoundedRectangle(cornerRadius: AnymorphRadius.xxs, style: .continuous)
@@ -464,12 +831,30 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
                 .accessibilityLabel(L("Stop"))
                 .help(L("Stop · Esc"))
             }
+        } else if onResume != nil && !isBusy && !ready && !isDictating, let onResume {
+            resumeButton(onResume)
         } else {
-            submitArrowButton
+            submitArrowButton(canSend: sendReady)
         }
     }
 
-    private var submitArrowButton: some View {
+    private func resumeButton(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "play.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .offset(x: 1)
+                .foregroundStyle(AnymorphColor.fgInverse)
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(AnymorphColor.bgInverse))
+                .contentShape(Circle())
+        }
+        .buttonStyle(MorphComposerPrimaryCircleButtonStyle())
+        .accessibilityLabel(L("Resume Turn"))
+        .help(L("Resume Turn · sends continue · ↩"))
+        .transition(.opacity)
+    }
+
+    private func submitArrowButton(canSend: Bool) -> some View {
         Button(action: onSubmit) {
             Image(systemName: "arrow.up")
                 .font(.system(size: 13, weight: .semibold))
@@ -485,15 +870,38 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
         .contextMenu {
             if isBusy, canSend, let alternateSend {
                 Button(alternateSend.title, action: alternateSend.action)
+                    .keyboardShortcut(.return, modifiers: .command)
             }
         }
         .animation(AnymorphMotion.fast, value: canSend)
     }
+}
 
-    /// While busy, the send button's tooltip names the other way to send, which ⌘Return and Tab pick.
-    private var sendHelp: String {
-        guard isBusy, let alternateSend else { return L("Send") }
-        return L("Send · ⌘↩ %@", alternateSend.title)
+/// Isolated dictation bar wrapper so checking draft readiness during live dictation never observes text in the outer card.
+private struct MorphComposerDictationBarSlot: View {
+    let dictation: MorphComposerDictation
+    let textBinding: MorphFastTextBinding
+    let isBusy: Bool
+    let sendsWhileBusy: Bool
+    let isSendBlocked: Bool
+    let hasAttachments: Bool
+    let hasCommand: Bool
+    let hasContentOverride: Bool?
+
+    private var canSendDirectly: Bool {
+        guard dictation.isActive else { return false }
+        let busyOK = sendsWhileBusy || !isBusy
+        guard busyOK && !isSendBlocked else { return false }
+        if dictation.canSend || hasAttachments || hasCommand { return true }
+        if let hasContentOverride { return hasContentOverride }
+        return textBinding.currentHasNonWhitespace
+    }
+
+    var body: some View {
+        MorphDictationControlBar(
+            dictation: dictation,
+            canSendDirectly: canSendDirectly
+        )
     }
 }
 
@@ -503,6 +911,7 @@ public struct MorphCodexComposer<Shelf: View, Leading: View, Trailing: View>: Vi
 struct MorphComposerKeyHandlers {
     /// Return without a modifier.
     var submit: () -> Void
+    var returnInsertsNewline = false
     /// ⌘Return: while a turn runs, sends the other way than Return (the queue when Return steers).
     var alternateSubmit: (() -> Void)? = nil
     /// ↑ (-1) and ↓ (+1) while a popover is open.
@@ -515,9 +924,18 @@ struct MorphComposerKeyHandlers {
     var tab: (() -> Bool)?
     /// ⇧Tab.
     var backtab: (() -> Bool)?
-    /// ↑ (-1) with the caret on the first line and ↓ (+1) with it on the last, while no popover takes the arrows:
-    /// steps through the requests sent before.
-    var history: ((Int) -> Bool)? = nil
+    /// ↑ (-1) and ↓ (+1), while no popover takes the arrows: steps through the requests sent before. As in Codex, ↑
+    /// on the first line first takes the caret to the start of the field and asks only from there; ↓ on the last line
+    /// first takes it to the end.
+    var history: ((Int) -> MorphComposerHistoryStep?)? = nil
+}
+
+/// Where a step through the prompt history left the composer.
+enum MorphComposerHistoryStep: Equatable {
+    /// A request sent before is in the field.
+    case recalled
+    /// Back at the unsent draft.
+    case draft
 }
 
 /// How much a composer control shows. A control row tries its controls at each density in turn and keeps the first at
@@ -571,10 +989,11 @@ private struct MorphComposerControlRow<Content: View>: View {
 }
 
 /// Codex-style monochrome recording bar anchored to the composer foot while realtime dictation runs.
-/// Keeps the text field live above so transcribed words stream directly into view while the bottom bar shows
-/// status/elapsed time, a scrolling live waveform, and clean cancel (×) / confirm (✓) circle actions.
+/// Keeps the text field live and editable above while the bottom bar shows status/elapsed time, a scrolling live
+/// waveform, and clean cancel (`×`), stop-mic-keep-text (`mic.slash`), and direct send (`↑`) circle actions.
 private struct MorphDictationControlBar: View {
     let dictation: MorphComposerDictation
+    let canSendDirectly: Bool
 
     var body: some View {
         HStack(spacing: 10) {
@@ -594,32 +1013,52 @@ private struct MorphDictationControlBar: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(AnymorphColor.fgSecondary)
                         .frame(width: 30, height: 30)
-                        .background(Circle().fill(AnymorphColor.bgSelected))
+                        .background(Circle().fill(AnymorphColor.bgSurface))
                         .contentShape(Circle())
                 }
                 .buttonStyle(MorphComposerPrimaryCircleButtonStyle())
                 .accessibilityLabel(L("Cancel Dictation"))
                 .help(L("Cancel · Esc"))
 
-                Button(action: dictation.onConfirm) {
+                Button(action: dictation.onStopKeepingText) {
                     Group {
-                        if dictation.phase == .finalizing {
-                            MorphRunningDots(dotSize: 2.0, spacing: 1.8, color: AnymorphColor.fgInverse)
+                        if dictation.phase == .finalizing && !dictation.isSendingAfterFinalize {
+                            MorphAntigravityDots(dotSize: 2.0, spacing: 1.8, color: AnymorphColor.fgSecondary)
                         } else {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(AnymorphColor.fgInverse)
+                            Image(systemName: "mic.slash")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(AnymorphColor.fgSecondary)
                         }
                     }
                     .frame(width: 30, height: 30)
-                    .background(Circle().fill(AnymorphColor.bgInverse))
+                    .background(Circle().fill(AnymorphColor.bgSurface))
                     .contentShape(Circle())
                 }
                 .buttonStyle(MorphComposerPrimaryCircleButtonStyle())
                 .disabled(dictation.phase == .connecting)
                 .opacity(dictation.phase == .connecting ? 0.45 : 1.0)
-                .accessibilityLabel(L("Finish Dictation"))
-                .help(dictation.phase == .finalizing ? L("Finalizing transcript") : L("Done · Return"))
+                .accessibilityLabel(L("Stop Mic and Keep Text"))
+                .help(dictation.phase == .finalizing && !dictation.isSendingAfterFinalize ? L("Finalizing transcript") : L("Stop mic · ⌘⇧D"))
+
+                Button(action: dictation.onSend) {
+                    Group {
+                        if dictation.phase == .finalizing && dictation.isSendingAfterFinalize {
+                            MorphAntigravityDots(dotSize: 2.0, spacing: 1.8, color: AnymorphColor.fgInverse)
+                        } else {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(canSendDirectly ? AnymorphColor.fgInverse : AnymorphColor.fgQuaternary)
+                        }
+                    }
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(canSendDirectly ? AnymorphColor.bgInverse : AnymorphColor.bgDisabled))
+                    .contentShape(Circle())
+                }
+                .buttonStyle(MorphComposerPrimaryCircleButtonStyle())
+                .disabled(!canSendDirectly)
+                .accessibilityLabel(L("Send"))
+                .help(dictation.isSendingAfterFinalize ? L("Sending after finalizing…") : L("Send · Return"))
+                .animation(AnymorphMotion.fast, value: canSendDirectly)
             }
         }
     }
@@ -635,19 +1074,24 @@ private struct MorphDictationControlBar: View {
                     .monospacedDigit()
                     .foregroundStyle(AnymorphColor.fgSecondary)
                     .frame(minWidth: 32, alignment: .leading)
+                if dictation.isSilentWarning {
+                    Text(L("No mic input"))
+                        .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
+                        .lineLimit(1)
+                }
             }
             .padding(.leading, 4)
         case .connecting:
             HStack(spacing: 6) {
-                MorphRunningDots(dotSize: 2.0, spacing: 1.8)
+                MorphAntigravityDots(dotSize: 2.0, spacing: 1.8)
                 Text(L("Connecting"))
                     .anymorphText(.footnote, weight: .emphasis, color: AnymorphColor.fgTertiary)
             }
             .padding(.leading, 4)
         case .finalizing:
             HStack(spacing: 6) {
-                MorphRunningDots(dotSize: 2.0, spacing: 1.8)
-                Text(L("Finalizing"))
+                MorphAntigravityDots(dotSize: 2.0, spacing: 1.8)
+                Text(dictation.isSendingAfterFinalize ? L("Sending") : L("Finalizing"))
                     .anymorphText(.footnote, weight: .emphasis, color: AnymorphColor.fgTertiary)
             }
             .padding(.leading, 4)
@@ -664,21 +1108,36 @@ private struct MorphDictationControlBar: View {
     }
 }
 
-/// Quiet monochrome breathing dot signaling an open microphone. Holds still under Reduce Motion.
+/// Quiet monochrome breathing dot signaling an open microphone. Holds still under Reduce Motion or when hidden.
 private struct MorphDictationLiveDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.morphWindowVisibility) private var windowVisibility
+    @Environment(\.morphTabPaneVisibility) private var tabPaneVisibility
+    @Environment(\.morphMacCodeMediaVisibility) private var codeMediaVisibility
     @State private var dimmed = false
 
     var body: some View {
+        let shouldAnimate = MorphAnimationRenderPolicy.shouldAnimate(
+            reduceMotion: reduceMotion,
+            isAppBackground: scenePhase == .background,
+            isWindowVisible: windowVisibility?.isVisible ?? true,
+            isPaneVisible: tabPaneVisibility?.isVisible ?? true,
+            isMediaVisible: codeMediaVisibility?.isVisible ?? true
+        )
         Circle()
             .fill(AnymorphColor.fgPrimary)
             .frame(width: 6, height: 6)
-            .opacity(reduceMotion ? 0.9 : (dimmed ? 0.3 : 0.95))
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
-                    dimmed = true
-                }
+            .opacity(shouldAnimate ? (dimmed ? 0.3 : 0.95) : 0.9)
+            .animation(
+                shouldAnimate ? .easeInOut(duration: 0.85).repeatForever(autoreverses: true) : nil,
+                value: dimmed
+            )
+            .onChange(of: shouldAnimate, initial: true) { _, active in
+                dimmed = active
+            }
+            .onDisappear {
+                dimmed = false
             }
             .accessibilityHidden(true)
     }
@@ -737,232 +1196,12 @@ private struct MorphDictationWaveform: View {
     }
 }
 
-#if os(iOS)
-/// The composer's field on iPhone and iPad: a lightweight `UITextView` wrapper that disables smart dashes/quotes
-/// (so `--flag` never corrupts to `—flag`), supports pasting images from `UIPasteboard`, and grows cleanly up to 8 lines.
-struct MorphComposerPhoneField: View {
-    let placeholder: String
-    @Binding var text: String
-    @Binding var isFocused: Bool
-    let keys: MorphComposerKeyHandlers
-    var images: MorphComposerImageIntake? = nil
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            if text.isEmpty {
-                Text(placeholder)
-                    .font(AnymorphFonts.font(.reading, weight: .base))
-                    .foregroundStyle(AnymorphColor.fgQuaternary)
-                    .padding(.top, 2)
-                    .allowsHitTesting(false)
-            }
-            MorphComposerUITextView(
-                text: $text,
-                isFocused: $isFocused,
-                keys: keys,
-                images: images
-            )
-        }
-    }
-}
-
-private struct MorphComposerUITextView: UIViewRepresentable {
-    @Binding var text: String
-    @Binding var isFocused: Bool
-    let keys: MorphComposerKeyHandlers
-    let images: MorphComposerImageIntake?
-
-    /// One line, and the eight lines the field grows to before it scrolls.
-    private static let minHeight: CGFloat = 24
-    private static let maxHeight: CGFloat = 176
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    func makeUIView(context: Context) -> ComposerInputTextView {
-        let tv = ComposerInputTextView()
-        tv.backgroundColor = .clear
-        tv.isScrollEnabled = false
-        tv.textContainerInset = UIEdgeInsets(top: 2, left: 0, bottom: 2, right: 0)
-        tv.textContainer.lineFragmentPadding = 0
-        tv.font = .systemFont(ofSize: 16, weight: .regular)
-        tv.textColor = UIColor(AnymorphColor.fgPrimary)
-        tv.tintColor = UIColor(AnymorphColor.fgPrimary)
-        tv.smartDashesType = .no
-        tv.smartQuotesType = .no
-        tv.autocorrectionType = .no
-        tv.autocapitalizationType = .none
-        tv.spellCheckingType = .no
-        tv.returnKeyType = .default
-        tv.delegate = context.coordinator
-        tv.keys = keys
-        tv.onPasteImages = { picked in
-            images?.attach(picked)
-        }
-        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        tv.text = text
-        return tv
-    }
-
-    func updateUIView(_ uiView: ComposerInputTextView, context: Context) {
-        context.coordinator.parent = self
-        uiView.keys = keys
-        uiView.onPasteImages = { picked in
-            images?.attach(picked)
-        }
-        if uiView.text != text {
-            uiView.text = text
-        }
-        // The field took or gave up the keyboard itself and `isFocused` has yet to read it. An update in between
-        // still carries the old value, and acting on it would take back a keyboard the member just put away.
-        if context.coordinator.focusOnItsWay == isFocused {
-            context.coordinator.focusOnItsWay = nil
-        }
-        guard context.coordinator.focusOnItsWay == nil else { return }
-        if isFocused && !uiView.isFirstResponder {
-            DispatchQueue.main.async {
-                uiView.becomeFirstResponder()
-            }
-        } else if !isFocused && uiView.isFirstResponder {
-            DispatchQueue.main.async {
-                uiView.resignFirstResponder()
-            }
-        }
-    }
-
-    /// Sizes the field to its text within the layout pass that draws the text. Measuring afterwards and resizing on
-    /// the next turn of the run loop showed every new line for a frame inside the old height, lower than where it
-    /// settles.
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerInputTextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? uiView.bounds.width
-        guard width > 0 else { return nil }
-        let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let scrolls = fitting > Self.maxHeight
-        if uiView.isScrollEnabled != scrolls {
-            uiView.isScrollEnabled = scrolls
-        }
-        return CGSize(width: width, height: min(Self.maxHeight, max(Self.minHeight, ceil(fitting))))
-    }
-
-    final class Coordinator: NSObject, UITextViewDelegate {
-        var parent: MorphComposerUITextView
-        /// What the field told `isFocused` when it took or gave up the keyboard itself, until an update reads it.
-        var focusOnItsWay: Bool?
-
-        init(_ parent: MorphComposerUITextView) {
-            self.parent = parent
-        }
-
-        func textViewDidChange(_ textView: UITextView) {
-            parent.text = textView.text ?? ""
-        }
-
-        func textViewDidBeginEditing(_ textView: UITextView) {
-            if !parent.isFocused {
-                focusOnItsWay = true
-                DispatchQueue.main.async { self.parent.isFocused = true }
-            }
-        }
-
-        func textViewDidEndEditing(_ textView: UITextView) {
-            if parent.isFocused {
-                focusOnItsWay = false
-                DispatchQueue.main.async { self.parent.isFocused = false }
-            }
-        }
-    }
-}
-
-private final class ComposerInputTextView: UITextView {
-    var keys: MorphComposerKeyHandlers?
-    var onPasteImages: (([MorphPickedImage]) -> Void)?
-
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if markedTextRange == nil, let keys, let key = presses.first?.key {
-            let modifiers = key.modifierFlags.intersection([.shift, .control, .alternate, .command])
-            switch key.keyCode {
-            case .keyboardReturnOrEnter, .keypadEnter:
-                if modifiers.isEmpty {
-                    if keys.acceptSelection?() == true { return }
-                    keys.submit()
-                    return
-                }
-                if modifiers == .command, let alternateSubmit = keys.alternateSubmit {
-                    alternateSubmit()
-                    return
-                }
-            case .keyboardTab:
-                if modifiers == .shift {
-                    if keys.backtab?() == true { return }
-                } else if modifiers.isEmpty {
-                    if keys.acceptSelection?() == true { return }
-                    if keys.tab?() == true { return }
-                }
-            case .keyboardEscape:
-                if modifiers.isEmpty, keys.escape?() == true {
-                    return
-                }
-            case .keyboardUpArrow:
-                if modifiers.isEmpty {
-                    if keys.moveSelection?(-1) == true { return }
-                    if isCaretOnFirstLine, keys.history?(-1) == true { return }
-                }
-            case .keyboardDownArrow:
-                if modifiers.isEmpty {
-                    if keys.moveSelection?(1) == true { return }
-                    if isCaretOnLastLine, keys.history?(1) == true { return }
-                }
-            default:
-                break
-            }
-        }
-        super.pressesBegan(presses, with: event)
-    }
-
-    private var isCaretOnFirstLine: Bool {
-        let loc = selectedRange.location
-        guard loc != NSNotFound else { return true }
-        let ns = (text ?? "") as NSString
-        let prefix = ns.substring(to: min(loc, ns.length))
-        return !prefix.contains("\n")
-    }
-
-    private var isCaretOnLastLine: Bool {
-        let end = selectedRange.location + selectedRange.length
-        guard selectedRange.location != NSNotFound else { return true }
-        let ns = (text ?? "") as NSString
-        guard end < ns.length else { return true }
-        let suffix = ns.substring(from: end)
-        return !suffix.contains("\n")
-    }
-
-    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(UIResponderStandardEditActions.paste(_:)),
-           let images = UIPasteboard.general.images, !images.isEmpty {
-            return true
-        }
-        return super.canPerformAction(action, withSender: sender)
-    }
-
-    override func paste(_ sender: Any?) {
-        if let images = UIPasteboard.general.images, !images.isEmpty, let onPasteImages {
-            let picked = images.compactMap { $0.pngData() }.map { MorphPickedImage.data($0, name: nil) }
-            if !picked.isEmpty {
-                onPasteImages(picked)
-                return
-            }
-        }
-        super.paste(sender)
-    }
-}
-#endif
-
 // MARK: - Borderless composer controls
 
 /// A soft plate behind a borderless composer control, shown on hover and while the control's dropdown is open.
 struct MorphComposerHoverPlate: ViewModifier {
     var cornerRadius: CGFloat = 8
+    var hoverFill: Color = AnymorphColor.bgSurface
     @State private var hovered = false
     @Environment(\.morphDropdownIsOpen) private var isOpen
 
@@ -970,7 +1209,7 @@ struct MorphComposerHoverPlate: ViewModifier {
         content
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(hovered || isOpen ? AnymorphColor.bgHover : Color.clear)
+                    .fill(hovered || isOpen ? hoverFill : Color.clear)
             )
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .onHover { hovered = $0 }
@@ -1021,31 +1260,38 @@ struct MorphComposerControlLabel: View {
     var collapsedSymbol: String? = nil
     var collapsesAt: MorphComposerDensity = .symbols
     var tint: Color = AnymorphColor.fgSecondary
+    var hoverTint: Color? = nil
     var titleWeight: AnymorphFontWeight = .emphasis
     var scale: AnymorphTypeScale = .footnote
     var monospaced: Bool = false
     var showsChevron: Bool = true
+    @State private var hovered = false
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.morphComposerDensity) private var density
+    @Environment(\.morphDropdownIsOpen) private var isOpen
 
     var body: some View {
+        let isHighlighted = hovered || isOpen
+        let activeTint = isHighlighted ? (hoverTint ?? tint) : tint
+        let brandOpacity = MorphChromeStyle.resolved(isDark: colorScheme == .dark).composer.brandGlyphOpacity
         HStack(spacing: 4) {
             if let collapsedSymbol, density >= collapsesAt {
                 Image(systemName: collapsedSymbol)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(tint)
+                    .foregroundStyle(activeTint)
             } else {
                 switch glyph {
                 case .symbol(let name):
                     Image(systemName: name)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(tint)
+                        .foregroundStyle(activeTint)
                 case .brand(let brand):
-                    MorphBrandMark(brand, size: 12, color: tint)
+                    MorphBrandMark(brand, size: 12, color: activeTint.opacity(brandOpacity))
                 case .none:
                     EmptyView()
                 }
                 Text(density == .full ? title : (shortTitle ?? title))
-                    .anymorphText(scale, weight: titleWeight, color: tint, monospaced: monospaced)
+                    .anymorphText(scale, weight: titleWeight, color: activeTint, monospaced: monospaced)
                     .lineLimit(1)
                 if let shownDetail, !shownDetail.isEmpty {
                     Text(shownDetail)
@@ -1055,7 +1301,7 @@ struct MorphComposerControlLabel: View {
             }
             if showsChevron {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 7, weight: .bold))
+                    .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(AnymorphColor.fgQuaternary)
             }
         }
@@ -1063,7 +1309,14 @@ struct MorphComposerControlLabel: View {
         .frame(height: 28)
         // At the minimal density the title may truncate rather than push the row past its edge.
         .fixedSize(horizontal: density != .minimal, vertical: true)
-        .modifier(MorphComposerHoverPlate())
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isHighlighted ? AnymorphColor.bgSurface : Color.clear)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onHover { hovered = $0 }
+        .animation(AnymorphMotion.fast, value: hovered)
+        .animation(AnymorphMotion.fast, value: isOpen)
     }
 
     private var shownDetail: String? {
@@ -1077,12 +1330,42 @@ struct MorphComposerControlLabel: View {
 
 /// The borderless + at the start of the action bar.
 struct MorphComposerPlusLabel: View {
+    @State private var hovered = false
+    @Environment(\.morphDropdownIsOpen) private var isOpen
+
     var body: some View {
+        let isHighlighted = hovered || isOpen
         Image(systemName: "plus")
             .font(.system(size: 14, weight: .regular))
-            .foregroundStyle(AnymorphColor.fgSecondary)
+            .foregroundStyle(isHighlighted ? AnymorphColor.fgPrimary : AnymorphColor.fgSecondary)
             .frame(width: 28, height: 28)
-            .modifier(MorphComposerHoverPlate(cornerRadius: AnymorphRadius.xxl))
+            .background(
+                RoundedRectangle(cornerRadius: AnymorphRadius.xxl, style: .continuous)
+                    .fill(isHighlighted ? AnymorphColor.bgSurface : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: AnymorphRadius.xxl, style: .continuous))
+            .onHover { hovered = $0 }
+            .animation(AnymorphMotion.fast, value: hovered)
+            .animation(AnymorphMotion.fast, value: isOpen)
+    }
+}
+
+/// The borderless mic glyph beside Send: quiet secondary ink at rest, primary ink on hover.
+private struct MorphComposerMicLabel: View {
+    @State private var hovered = false
+
+    var body: some View {
+        Image(systemName: "mic")
+            .font(.system(size: 15, weight: .regular))
+            .foregroundStyle(hovered ? AnymorphColor.fgPrimary : AnymorphColor.fgSecondary)
+            .frame(width: 28, height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: AnymorphRadius.xxl, style: .continuous)
+                    .fill(hovered ? AnymorphColor.bgSurface : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: AnymorphRadius.xxl, style: .continuous))
+            .onHover { hovered = $0 }
+            .animation(AnymorphMotion.fast, value: hovered)
     }
 }
 
@@ -1108,7 +1391,7 @@ extension CodeAccessMode {
         }
     }
 
-    /// The mode ⇧⇥ moves to: Default permissions, Full access and Plan in turn.
+    /// The mode ⇧⇥ moves to: Full access, Default permissions and Plan in turn, in menu order.
     var next: CodeAccessMode {
         let all = Self.allCases
         let index = all.firstIndex(of: self) ?? all.startIndex
@@ -1125,29 +1408,3 @@ extension CodeExecutionTarget {
         }
     }
 }
-
-#if os(iOS)
-/// Where the phone composer rests at the bottom of a conversation, in Morph Code, the assistant and Morph Chat.
-enum MorphComposerDock {
-    /// The composer's bottom edge sits this far above the screen's bottom while the keyboard is down,
-    /// reaching into the home indicator's strip rather than stacking a margin on top of it.
-    static let restingGap: CGFloat = 22
-    /// An unfolded iPhone Duo rests the composer lower, right on top of the home indicator, which an iPhone draws
-    /// 8 to 13 pt above the screen's bottom edge.
-    static let duoRestingGap: CGFloat = 12
-    /// The gap above the keyboard, or above the screen edge on a device without a home indicator.
-    static let keyboardGap: CGFloat = 8
-
-    /// - Parameter restingGap: How far above the screen's bottom edge the composer rests, `morphComposerRestingGap`.
-    static func bottomPadding(focused: Bool, safeArea: CGFloat, restingGap: CGFloat) -> CGFloat {
-        guard !focused, safeArea > 0 else { return keyboardGap }
-        return restingGap - safeArea
-    }
-}
-
-extension EnvironmentValues {
-    /// How far above the screen's bottom edge the composer rests while the keyboard is down: `restingGap`, or
-    /// `duoRestingGap` on an unfolded iPhone Duo.
-    @Entry var morphComposerRestingGap: CGFloat = MorphComposerDock.restingGap
-}
-#endif

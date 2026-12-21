@@ -1144,9 +1144,6 @@ func (s *Store) CreateThread(t model.Thread) (model.Thread, error) {
 	if t.Status == "" {
 		t.Status = model.ThreadIdle
 	}
-	if t.SneakyProfile == "" && t.MemberID != "" {
-		t.SneakyProfile = "morph-member-" + strings.ToLower(t.MemberID)
-	}
 	now := nowISO()
 	if t.CreatedAt == "" {
 		t.CreatedAt = now

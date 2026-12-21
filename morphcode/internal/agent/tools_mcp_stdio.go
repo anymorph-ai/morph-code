@@ -307,7 +307,7 @@ type warmStdioEntry struct {
 	lastUsed time.Time
 }
 
-// StdioMCPPool keeps warm stdio MCP child processes (such as `1password-mcp`) alive across turns
+// StdioMCPPool keeps warm stdio MCP child processes alive across turns
 // so turns skip per-turn spawn + initialize + tools/list latency.
 type StdioMCPPool struct {
 	mu       sync.Mutex
