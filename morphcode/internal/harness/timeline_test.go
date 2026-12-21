@@ -225,7 +225,7 @@ func TestTurnTimelineSeedMergesAcrossRestartAndSurvivesTurnReset(t *testing.T) {
 		t.Fatalf("expected seeded work preserved in steps, got %+v", steps)
 	}
 
-	// New deltas must get fresh segment IDs and survive a turn_reset without losing seeded blocks.
+	// New deltas must get fresh segment IDs and survive a turn_reset (account retry) without losing seeded blocks.
 	sent := applyAll(t, tl,
 		model.StreamEvent{Type: "delta", Delta: "Attempt 1 partial."},
 		model.StreamEvent{Type: "turn_reset"},
@@ -241,5 +241,34 @@ func TestTurnTimelineSeedMergesAcrossRestartAndSurvivesTurnReset(t *testing.T) {
 	}
 	if len(steps) != 3 || steps[0].ID != "seg-1" || steps[1].ID != "blk-1" || steps[2].ID != "blk-2" {
 		t.Fatalf("expected seeded blocks plus post-reset step, got %+v", steps)
+	}
+}
+
+func TestTurnTimelinePreservePrefixSurvivesPostSwitchTurnReset(t *testing.T) {
+	tl := NewTurnTimeline()
+	applyAll(t, tl,
+		model.StreamEvent{Type: "delta", Delta: "DeepSeek partial work."},
+		model.StreamEvent{Type: "tool_call", Block: &model.TurnBlock{ID: "blk-1", Kind: model.BlockToolCall, ToolName: "Read", Title: "Read main.go", Status: "ok"}},
+		model.StreamEvent{Type: "model_switch", Block: &model.TurnBlock{
+			ID:          "switch-1",
+			Kind:        model.BlockModelSwitch,
+			Status:      "ok",
+			ModelSwitch: &model.ModelSwitchMeta{FromModel: "deepseek-reasoner", ToModel: "agy/gemini-4-neon-medium"},
+		}},
+	)
+	tl.PreservePrefix()
+
+	applyAll(t, tl,
+		model.StreamEvent{Type: "delta", Delta: "Failed first account attempt."},
+		model.StreamEvent{Type: "turn_reset"},
+		model.StreamEvent{Type: "delta", Delta: "Neon final answer."},
+	)
+
+	answer, steps := tl.Finish("")
+	if answer != "Neon final answer." {
+		t.Fatalf("expected switched model answer, got %q", answer)
+	}
+	if len(steps) != 3 || steps[0].Content != "DeepSeek partial work." || steps[1].ID != "blk-1" || steps[2].Kind != model.BlockModelSwitch {
+		t.Fatalf("expected pre-switch work and model_switch preserved after turn_reset, got %+v", steps)
 	}
 }

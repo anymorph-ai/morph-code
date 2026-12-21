@@ -3,6 +3,8 @@ package gitops
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -52,9 +54,122 @@ func runGitEnv(ctx context.Context, dir string, env []string, args ...string) (s
 }
 
 // RemoteURL is the address of the remote name of the repository at dir.
+// When git is not installed (e.g. a clean Mac without Xcode CLT), it reads `.git/config` directly in Go so
+// GitHub repository detection and Cloud mode remain available without triggering an Xcode CLT install prompt.
 func RemoteURL(ctx context.Context, dir, name string) (string, error) {
 	out, err := runGit(ctx, dir, "remote", "get-url", name)
+	if err == nil {
+		return strings.TrimSpace(out), nil
+	}
+	if fallback, fbErr := readGitConfigRemoteURL(dir, name); fbErr == nil {
+		return fallback, nil
+	}
 	return strings.TrimSpace(out), err
+}
+
+// readGitConfigRemoteURL walks upward from dir to locate the git config (handling `.git` directories and
+// worktree `gitdir:` pointer files with optional `commondir`) and extracts `url` under `[remote "<name>"]`.
+func readGitConfigRemoteURL(dir, name string) (string, error) {
+	targetRemote := strings.TrimSpace(name)
+	if targetRemote == "" {
+		return "", errors.New("empty remote name")
+	}
+	configPath, err := findGitConfigPath(dir)
+	if err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		return "", err
+	}
+	inTargetSection := false
+	for _, rawLine := range strings.Split(string(raw), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			header := strings.TrimSpace(line[1 : len(line)-1])
+			inTargetSection = false
+			if len(header) >= 7 && strings.EqualFold(header[:6], "remote") {
+				rest := strings.TrimSpace(header[6:])
+				if strings.HasPrefix(rest, `"`) && strings.HasSuffix(rest, `"`) && len(rest) >= 2 {
+					secName := rest[1 : len(rest)-1]
+					inTargetSection = secName == targetRemote
+				}
+			}
+			continue
+		}
+		if !inTargetSection {
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(key), "url") {
+			val = strings.TrimSpace(val)
+			if len(val) >= 2 && strings.HasPrefix(val, `"`) && strings.HasSuffix(val, `"`) {
+				val = val[1 : len(val)-1]
+			}
+			if val != "" {
+				return val, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("remote %q not found in %s", targetRemote, configPath)
+}
+
+func findGitConfigPath(dir string) (string, error) {
+	cur, err := filepath.Abs(strings.TrimSpace(dir))
+	if err != nil {
+		return "", err
+	}
+	for {
+		dotGit := filepath.Join(cur, ".git")
+		info, statErr := os.Stat(dotGit)
+		if statErr == nil {
+			gitDir := dotGit
+			if !info.IsDir() {
+				raw, readErr := os.ReadFile(dotGit)
+				if readErr != nil {
+					return "", readErr
+				}
+				firstLine := strings.TrimSpace(strings.Split(string(raw), "\n")[0])
+				if !strings.HasPrefix(strings.ToLower(firstLine), "gitdir:") {
+					return "", errors.New("invalid .git file")
+				}
+				resolved := strings.TrimSpace(firstLine[len("gitdir:"):])
+				if !filepath.IsAbs(resolved) {
+					resolved = filepath.Clean(filepath.Join(cur, resolved))
+				}
+				gitDir = resolved
+			}
+			// Check gitDir/config first; for linked worktrees, fall back to commondir/config.
+			cfg := filepath.Join(gitDir, "config")
+			if st, cErr := os.Stat(cfg); cErr == nil && !st.IsDir() {
+				return cfg, nil
+			}
+			if commonRaw, cErr := os.ReadFile(filepath.Join(gitDir, "commondir")); cErr == nil {
+				common := strings.TrimSpace(string(commonRaw))
+				if common != "" {
+					if !filepath.IsAbs(common) {
+						common = filepath.Clean(filepath.Join(gitDir, common))
+					}
+					commonCfg := filepath.Join(common, "config")
+					if st, stErr := os.Stat(commonCfg); stErr == nil && !st.IsDir() {
+						return commonCfg, nil
+					}
+				}
+			}
+			return "", errors.New("git config not found")
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", errors.New("not a git repository")
+		}
+		cur = parent
+	}
 }
 
 // SyncClone brings the clone of url at dir up to date, cloning it there first. header goes with every request git
@@ -108,6 +223,40 @@ func BranchExists(ctx context.Context, dir, branch string) bool {
 	return err == nil
 }
 
+// CommitsAhead returns how many commits HEAD in dir is ahead of baseRef (0 on error or no commits ahead).
+func CommitsAhead(ctx context.Context, dir, baseRef string) int {
+	ref := strings.TrimSpace(baseRef)
+	if ref == "" {
+		ref = "origin/HEAD"
+	}
+	out, err := runGit(ctx, dir, "rev-list", "--count", ref+"..HEAD")
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// PushBranchWithHeader pushes HEAD in dir to origin's branch using an environment-injected HTTP auth header
+// so the credential never enters .git/config or process arguments. Refuses pushing directly to main/master.
+func PushBranchWithHeader(ctx context.Context, dir, branch, header string) error {
+	cleanBranch := strings.TrimSpace(branch)
+	if cleanBranch == "" || cleanBranch == "main" || cleanBranch == "master" {
+		return fmt.Errorf("refusing to push protected or empty branch %q", cleanBranch)
+	}
+	env := append(os.Environ(),
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=http.extraHeader",
+		"GIT_CONFIG_VALUE_0="+header,
+	)
+	_, err := runGitEnv(ctx, dir, env, "push", "--set-upstream", "origin", "HEAD:refs/heads/"+cleanBranch)
+	return err
+}
+
 // SetWorktreeConfig writes settings only the worktree at dir reads, such as the credential its pushes carry, which
 // the repository's other worktrees then do not see. Each setting is a key and its value.
 func SetWorktreeConfig(ctx context.Context, dir string, settings [][2]string) error {
@@ -122,8 +271,21 @@ func SetWorktreeConfig(ctx context.Context, dir string, settings [][2]string) er
 	return nil
 }
 
-// Status collects current branch, branches, changed files (+add/-del), unified diff, and worktrees.
+// StatusOptions controls optional work performed by StatusWithOptions.
+type StatusOptions struct {
+	// IncludeDiff runs `git diff` and `git diff --cached` to populate GitStatus.Diff.
+	// Disabled by default because UI diff views fetch per-file diffs on demand via /git/diff.
+	IncludeDiff bool
+}
+
+// Status collects current branch, branches, changed files (+add/-del), and worktrees.
+// Unified diff text (Diff) is omitted by default; use StatusWithOptions with IncludeDiff=true when needed.
 func Status(ctx context.Context, dir string) (*model.GitStatus, error) {
+	return StatusWithOptions(ctx, dir, StatusOptions{})
+}
+
+// StatusWithOptions collects current branch, branches, changed files (+add/-del), worktrees, and optionally unified diff.
+func StatusWithOptions(ctx context.Context, dir string, opts StatusOptions) (*model.GitStatus, error) {
 	cleanDir := filepath.Clean(strings.TrimSpace(dir))
 	res := &model.GitStatus{
 		Workspace: cleanDir,
@@ -224,6 +386,7 @@ func Status(ctx context.Context, dir string) (*model.GitStatus, error) {
 	}
 
 	// Phase 2: only spawn git diff subprocesses when staged or unstaged changes actually exist, and run them concurrently.
+	// Full unified diff text is only collected when opts.IncludeDiff is explicitly requested.
 	if hasStaged || hasUnstaged {
 		var (
 			unstagedNumstat string
@@ -233,34 +396,40 @@ func Status(ctx context.Context, dir string) (*model.GitStatus, error) {
 			wg2             sync.WaitGroup
 		)
 		if hasUnstaged {
-			wg2.Add(2)
+			wg2.Add(1)
 			go func() {
 				defer wg2.Done()
 				if ns, err := runGit(ctx, cleanDir, "diff", "--numstat"); err == nil {
 					unstagedNumstat = ns
 				}
 			}()
-			go func() {
-				defer wg2.Done()
-				if d, err := runGit(ctx, cleanDir, "diff"); err == nil {
-					unstagedDiff = d
-				}
-			}()
+			if opts.IncludeDiff {
+				wg2.Add(1)
+				go func() {
+					defer wg2.Done()
+					if d, err := runGit(ctx, cleanDir, "diff"); err == nil {
+						unstagedDiff = d
+					}
+				}()
+			}
 		}
 		if hasStaged {
-			wg2.Add(2)
+			wg2.Add(1)
 			go func() {
 				defer wg2.Done()
 				if ns, err := runGit(ctx, cleanDir, "diff", "--cached", "--numstat"); err == nil {
 					stagedNumstat = ns
 				}
 			}()
-			go func() {
-				defer wg2.Done()
-				if d, err := runGit(ctx, cleanDir, "diff", "--cached"); err == nil {
-					stagedDiff = d
-				}
-			}()
+			if opts.IncludeDiff {
+				wg2.Add(1)
+				go func() {
+					defer wg2.Done()
+					if d, err := runGit(ctx, cleanDir, "diff", "--cached"); err == nil {
+						stagedDiff = d
+					}
+				}()
+			}
 		}
 		wg2.Wait()
 
@@ -287,21 +456,23 @@ func Status(ctx context.Context, dir string) (*model.GitStatus, error) {
 			res.Files[i].Deletions = dels[p]
 		}
 
-		var diffBuf strings.Builder
-		if strings.TrimSpace(stagedDiff) != "" {
-			diffBuf.WriteString(stagedDiff)
-		}
-		if strings.TrimSpace(unstagedDiff) != "" {
-			if diffBuf.Len() > 0 {
-				diffBuf.WriteString("\n")
+		if opts.IncludeDiff {
+			var diffBuf strings.Builder
+			if strings.TrimSpace(stagedDiff) != "" {
+				diffBuf.WriteString(stagedDiff)
 			}
-			diffBuf.WriteString(unstagedDiff)
+			if strings.TrimSpace(unstagedDiff) != "" {
+				if diffBuf.Len() > 0 {
+					diffBuf.WriteString("\n")
+				}
+				diffBuf.WriteString(unstagedDiff)
+			}
+			fullDiff := diffBuf.String()
+			if len(fullDiff) > maxDiffBytes {
+				fullDiff = fullDiff[:maxDiffBytes] + "\n... [diff truncated]"
+			}
+			res.Diff = fullDiff
 		}
-		fullDiff := diffBuf.String()
-		if len(fullDiff) > maxDiffBytes {
-			fullDiff = fullDiff[:maxDiffBytes] + "\n... [diff truncated]"
-		}
-		res.Diff = fullDiff
 	}
 
 	if wtErr == nil {
@@ -351,8 +522,7 @@ func CreateWorktree(ctx context.Context, repoDir, branch, baseBranch string) (st
 	if err := excludeWorktrees(ctx, repoRoot); err != nil {
 		return "", err
 	}
-	safeDir := strings.NewReplacer("/", "-", "\\", "-").Replace(cleanBranch)
-	wtPath := filepath.Join(repoRoot, ".worktrees", safeDir)
+	wtPath := worktreePathFor(repoRoot, cleanBranch)
 	if err := os.MkdirAll(filepath.Dir(wtPath), 0o755); err != nil {
 		return "", err
 	}
@@ -459,19 +629,19 @@ func RevertFile(ctx context.Context, repoDir, relPath string) error {
 	if err != nil {
 		return err
 	}
-	if status, err := runGit(ctx, repoDir, "status", "--porcelain=v1", "--", clean); err == nil {
+	if status, err := runGit(ctx, repoDir, "--literal-pathspecs", "status", "--porcelain=v1", "--", clean); err == nil {
 		trimmed := strings.TrimSpace(status)
 		if strings.HasPrefix(trimmed, "??") {
 			return os.Remove(filepath.Join(repoDir, clean))
 		}
 		if strings.HasPrefix(status, "A ") || strings.HasPrefix(status, "AM") {
-			_, _ = runGit(ctx, repoDir, "reset", "HEAD", "--", clean)
+			_, _ = runGit(ctx, repoDir, "--literal-pathspecs", "reset", "HEAD", "--", clean)
 			return os.Remove(filepath.Join(repoDir, clean))
 		}
 	}
 	// Unstage first so staged modifications also restore back to HEAD.
-	_, _ = runGit(ctx, repoDir, "reset", "HEAD", "--", clean)
-	_, err = runGit(ctx, repoDir, "checkout", "--", clean)
+	_, _ = runGit(ctx, repoDir, "--literal-pathspecs", "reset", "HEAD", "--", clean)
+	_, err = runGit(ctx, repoDir, "--literal-pathspecs", "checkout", "--", clean)
 	return err
 }
 
@@ -484,7 +654,7 @@ func StageFile(ctx context.Context, repoDir, relPath string, all bool) error {
 	if err != nil {
 		return err
 	}
-	_, err = runGit(ctx, repoDir, "add", "--", clean)
+	_, err = runGit(ctx, repoDir, "--literal-pathspecs", "add", "--", clean)
 	return err
 }
 
@@ -497,7 +667,7 @@ func UnstageFile(ctx context.Context, repoDir, relPath string, all bool) error {
 	if err != nil {
 		return err
 	}
-	_, err = runGit(ctx, repoDir, "reset", "HEAD", "--", clean)
+	_, err = runGit(ctx, repoDir, "--literal-pathspecs", "reset", "HEAD", "--", clean)
 	return err
 }
 
@@ -530,27 +700,36 @@ func FileDiff(ctx context.Context, repoDir, relPath string, staged bool) (*model
 
 	var raw string
 	if staged {
-		raw, err = runGit(ctx, repoDir, "diff", "--cached", "--no-color", "--", clean)
+		raw, err = runGit(ctx, repoDir, "--literal-pathspecs", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--", clean)
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		raw, err = runGit(ctx, repoDir, "diff", "--no-color", "--", clean)
+		raw, err = runGit(ctx, repoDir, "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--", clean)
 		if err != nil {
 			return nil, err
 		}
 		if strings.TrimSpace(raw) == "" {
-			if status, sErr := runGit(ctx, repoDir, "status", "--porcelain=v1", "--", clean); sErr == nil && strings.HasPrefix(strings.TrimSpace(status), "??") {
+			if status, sErr := runGit(ctx, repoDir, "--literal-pathspecs", "status", "--porcelain=v1", "--", clean); sErr == nil && strings.HasPrefix(strings.TrimSpace(status), "??") {
 				res.Untracked = true
 				raw = diffUntrackedFile(ctx, repoDir, clean)
 			}
 		}
 	}
-	if len(raw) > maxDiffBytes {
+	truncated := len(raw) > maxDiffBytes
+	if truncated {
 		raw = raw[:maxDiffBytes] + "\n... [diff truncated]"
 	}
 	res.Diff = raw
 	res.Hunks, res.Additions, res.Deletions = ParseUnifiedHunks(raw)
+	if !truncated && !res.Untracked && len(res.Hunks) > 0 && strings.Count(raw, "\ndiff --git ") == 0 && strings.HasPrefix(raw, "diff --git ") {
+		// A proof binds the displayed snapshot and hunk position to the worktree, path, and index side.
+		snapshot := sha256.Sum256([]byte(raw))
+		for i := range res.Hunks {
+			identity := fmt.Sprintf("%q:%q:%t:%d:%x", filepath.Clean(repoDir), clean, staged, i, snapshot)
+			res.Hunks[i].HunkProof = fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
+		}
+	}
 	return res, nil
 }
 
@@ -653,7 +832,10 @@ func parseHunkHeader(header string) (oldStart, oldLines, newStart, newLines int)
 }
 
 // ApplyHunk stages, unstages, or discards a single hunk of a tracked file using `git apply`.
-func ApplyHunk(ctx context.Context, repoDir, relPath string, hunkIndex int, action string) error {
+func ApplyHunk(ctx context.Context, repoDir, relPath string, hunkIndex int, action, proof string) error {
+	if proof == "" {
+		return errors.New("hunk proof required; refresh the file diff")
+	}
 	staged := action == "unstage"
 	diff, err := FileDiff(ctx, repoDir, relPath, staged)
 	if err != nil {
@@ -661,6 +843,9 @@ func ApplyHunk(ctx context.Context, repoDir, relPath string, hunkIndex int, acti
 	}
 	if hunkIndex < 0 || hunkIndex >= len(diff.Hunks) {
 		return fmt.Errorf("hunk index %d out of range (%d hunks)", hunkIndex, len(diff.Hunks))
+	}
+	if diff.Hunks[hunkIndex].HunkProof != proof {
+		return errors.New("hunk diff changed; refresh the file diff")
 	}
 	patch := diff.Hunks[hunkIndex].Patch
 	switch action {
@@ -676,59 +861,196 @@ func ApplyHunk(ctx context.Context, repoDir, relPath string, hunkIndex int, acti
 	return err
 }
 
-// SearchFiles lists workspace files quickly (git ls-files when available, else bounded WalkDir)
-// for `@file` composer mentions.
+const (
+	fileListCacheTTL        = 8 * time.Second
+	maxFileListCacheEntries = 64
+	maxWalkCachedFiles      = 50_000
+)
+
+type cachedFileSnapshot struct {
+	files     []string
+	lower     []string
+	version   string
+	expiresAt time.Time
+}
+
+var fileListCache = struct {
+	mu      sync.RWMutex
+	entries map[string]cachedFileSnapshot
+}{entries: make(map[string]cachedFileSnapshot)}
+
+// InvalidateFileListCache drops the cached file listing snapshot for dir (or all entries if dir is empty).
+func InvalidateFileListCache(dir string) {
+	fileListCache.mu.Lock()
+	defer fileListCache.mu.Unlock()
+	if strings.TrimSpace(dir) == "" {
+		clear(fileListCache.entries)
+		return
+	}
+	delete(fileListCache.entries, filepath.Clean(strings.TrimSpace(dir)))
+}
+
+func loadFileSnapshot(ctx context.Context, dir string) (cachedFileSnapshot, error) {
+	cleanDir := filepath.Clean(strings.TrimSpace(dir))
+	now := time.Now()
+	fileListCache.mu.RLock()
+	if snap, ok := fileListCache.entries[cleanDir]; ok && now.Before(snap.expiresAt) {
+		fileListCache.mu.RUnlock()
+		return snap, nil
+	}
+	fileListCache.mu.RUnlock()
+
+	var files []string
+	if out, err := runGit(ctx, cleanDir, "ls-files", "--cached", "--others", "--exclude-standard"); err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			if p := strings.TrimSpace(line); p != "" {
+				files = append(files, p)
+			}
+		}
+	} else {
+		skipDirs := map[string]bool{
+			".git": true, "node_modules": true, ".build": true, ".derived": true,
+			".worktrees": true, "dist": true, "build": true, ".next": true,
+		}
+		_ = filepath.WalkDir(cleanDir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if path != cleanDir && skipDirs[d.Name()] {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			rel, rErr := filepath.Rel(cleanDir, path)
+			if rErr != nil {
+				return nil
+			}
+			files = append(files, rel)
+			if len(files) >= maxWalkCachedFiles {
+				return fs.SkipAll
+			}
+			return nil
+		})
+		sort.Strings(files)
+	}
+
+	lower := make([]string, len(files))
+	h := sha256.New()
+	for i, f := range files {
+		lower[i] = strings.ToLower(f)
+		_, _ = h.Write([]byte(f))
+		_, _ = h.Write([]byte{0})
+	}
+	snap := cachedFileSnapshot{
+		files:     files,
+		lower:     lower,
+		version:   hex.EncodeToString(h.Sum(nil)[:8]),
+		expiresAt: now.Add(fileListCacheTTL),
+	}
+
+	fileListCache.mu.Lock()
+	if len(fileListCache.entries) >= maxFileListCacheEntries {
+		for k, v := range fileListCache.entries {
+			if !now.Before(v.expiresAt) {
+				delete(fileListCache.entries, k)
+			}
+		}
+		if len(fileListCache.entries) >= maxFileListCacheEntries {
+			clear(fileListCache.entries)
+		}
+	}
+	fileListCache.entries[cleanDir] = snap
+	fileListCache.mu.Unlock()
+	return snap, nil
+}
+
+// SearchFiles lists workspace files quickly (cached git ls-files snapshot when available,
+// else bounded WalkDir) filtered in memory for `@file` composer mentions.
 func SearchFiles(ctx context.Context, dir, query string, limit int) ([]string, error) {
+	files, _, err := SearchFilesWithVersion(ctx, dir, query, limit)
+	return files, err
+}
+
+// SearchFilesWithVersion is SearchFiles plus a stable snapshot version hash suitable for weak ETags.
+func SearchFilesWithVersion(ctx context.Context, dir, query string, limit int) ([]string, string, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 80
 	}
+	snap, err := loadFileSnapshot(ctx, dir)
+	if err != nil {
+		return nil, "", err
+	}
 	q := strings.ToLower(strings.TrimSpace(query))
-	var files []string
-
-	if out, err := runGit(ctx, dir, "ls-files", "--cached", "--others", "--exclude-standard"); err == nil {
-		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-			p := strings.TrimSpace(line)
-			if p == "" {
-				continue
+	out := make([]string, 0, min(limit, len(snap.files)))
+	for i, p := range snap.files {
+		if q == "" || strings.Contains(snap.lower[i], q) {
+			out = append(out, p)
+			if len(out) >= limit {
+				break
 			}
-			if q == "" || strings.Contains(strings.ToLower(p), q) {
-				files = append(files, p)
-				if len(files) >= limit {
-					break
+		}
+	}
+	return out, snap.version, nil
+}
+
+// FastCurrentBranch resolves the checked-out branch name directly from .git/HEAD without
+// spawning a git subprocess, falling back to CurrentBranch when .git/HEAD cannot be parsed.
+func FastCurrentBranch(ctx context.Context, dir string) string {
+	if b, ok := readGitHeadBranch(dir); ok {
+		return b
+	}
+	b, _ := CurrentBranch(ctx, dir)
+	return b
+}
+
+func readGitHeadBranch(dir string) (string, bool) {
+	cur, err := filepath.Abs(strings.TrimSpace(dir))
+	if err != nil {
+		return "", false
+	}
+	for {
+		dotGit := filepath.Join(cur, ".git")
+		info, statErr := os.Stat(dotGit)
+		if statErr == nil {
+			gitDir := dotGit
+			if !info.IsDir() {
+				raw, readErr := os.ReadFile(dotGit)
+				if readErr != nil {
+					return "", false
 				}
+				firstLine := strings.TrimSpace(strings.Split(string(raw), "\n")[0])
+				if !strings.HasPrefix(strings.ToLower(firstLine), "gitdir:") {
+					return "", false
+				}
+				resolved := strings.TrimSpace(firstLine[len("gitdir:"):])
+				if !filepath.IsAbs(resolved) {
+					resolved = filepath.Clean(filepath.Join(cur, resolved))
+				}
+				gitDir = resolved
 			}
+			headRaw, headErr := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+			if headErr != nil {
+				return "", false
+			}
+			line := strings.TrimSpace(strings.Split(string(headRaw), "\n")[0])
+			if line == "" {
+				return "", false
+			}
+			if ref, ok := strings.CutPrefix(line, "ref:"); ok {
+				ref = strings.TrimSpace(ref)
+				ref = strings.TrimPrefix(ref, "refs/heads/")
+				return ref, true
+			}
+			// Detached HEAD commit SHA.
+			return line, true
 		}
-		return files, nil
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+		cur = parent
 	}
-
-	skipDirs := map[string]bool{
-		".git": true, "node_modules": true, ".build": true, ".derived": true,
-		".worktrees": true, "dist": true, "build": true, ".next": true,
-	}
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if path != dir && skipDirs[d.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		rel, rErr := filepath.Rel(dir, path)
-		if rErr != nil {
-			return nil
-		}
-		if q == "" || strings.Contains(strings.ToLower(rel), q) {
-			files = append(files, rel)
-			if len(files) >= limit {
-				return fs.SkipAll
-			}
-		}
-		return nil
-	})
-	sort.Strings(files)
-	return files, nil
 }
 
 const (

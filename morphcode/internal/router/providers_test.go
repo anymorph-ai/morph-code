@@ -24,7 +24,7 @@ func TestResolveModelProvider(t *testing.T) {
 		{"openrouter/anthropic/claude-sonnet-4", "", model.Provider("openrouter"), "anthropic/claude-sonnet-4"},
 		{"orchestrator", "", model.ProviderOrchestrator, ""},
 		{"auto", "아키텍처 설계", model.ProviderClaude, "claude-fable-5-2"},
-		{"auto", "research tradeoffs", model.ProviderCodex, "gpt-6.2-astra"},
+		{"auto", "research tradeoffs", model.ProviderCodex, "gpt-6.3-astra"},
 		{"auto", "fix typo", model.ProviderClaude, "claude-sonnet-5-5"},
 	}
 	for _, tc := range cases {

@@ -293,14 +293,15 @@ func (s *Server) buildAvailableModels(ctx context.Context, memberID string) []mo
 		}
 	}
 	addOpt(model.ModelOption{ID: "agy/gemini-4-neon-medium", Name: "Gemini 4 Neon", Provider: "antigravity", Detail: "Balanced default · Official agy CLI", Available: healthy[model.ProviderAgy], UnavailableReason: reasonFor(model.ProviderAgy), Efforts: agyEfforts})
-	addOpt(model.ModelOption{ID: "agy/gemini-pro-orchestrator-neon", Name: "Gemini Pro Orchestrator Neon", Provider: "antigravity", Detail: "Antigravity orchestrator · Official agy CLI", Available: healthy[model.ProviderAgy], UnavailableReason: reasonFor(model.ProviderAgy), Efforts: agyEfforts})
-	addOpt(model.ModelOption{ID: "agy/gemini-3.8-flash-medium", Name: "Gemini 3.8 Flash", Provider: "antigravity", Detail: "Fast iterations · Official agy CLI", Available: healthy[model.ProviderAgy], UnavailableReason: reasonFor(model.ProviderAgy), Efforts: agyEfforts})
+	addOpt(model.ModelOption{ID: "agy/gemini-helium-high", Name: "Gemini Helium", Provider: "antigravity", Detail: "Standard coding · Official agy CLI", Available: healthy[model.ProviderAgy], UnavailableReason: reasonFor(model.ProviderAgy), Efforts: agyEfforts})
+	addOpt(model.ModelOption{ID: "agy/gemini-3.8-flash-high", Name: "Gemini 3.8 Flash", Provider: "antigravity", Detail: "Ultra-fast iterations · Official agy CLI", Available: healthy[model.ProviderAgy], UnavailableReason: reasonFor(model.ProviderAgy), Efforts: agyEfforts})
+	addOpt(model.ModelOption{ID: "claude/claude-fable-5-2", Name: "Claude Fable 5.2", Provider: "claude", Detail: "Long-horizon autonomous work", Available: healthy[model.ProviderClaude], UnavailableReason: reasonFor(model.ProviderClaude), Efforts: allEfforts})
 	addOpt(model.ModelOption{ID: "claude/claude-opus-5-5", Name: "Claude Opus 5.5", Provider: "claude", Detail: "Deep debugging and architecture", Available: healthy[model.ProviderClaude], UnavailableReason: reasonFor(model.ProviderClaude), Efforts: allEfforts})
 	addOpt(model.ModelOption{ID: "claude/claude-sonnet-5-5", Name: "Claude Sonnet 5.5", Provider: "claude", Detail: "Fast everyday coding", Available: healthy[model.ProviderClaude], UnavailableReason: reasonFor(model.ProviderClaude), Efforts: allEfforts})
-	addOpt(model.ModelOption{ID: "claude/claude-fable-5-2", Name: "Claude Fable 5.2", Provider: "claude", Detail: "Long-horizon autonomous work", Available: healthy[model.ProviderClaude], UnavailableReason: reasonFor(model.ProviderClaude), Efforts: allEfforts})
+	addOpt(model.ModelOption{ID: "codex/gpt-6.3-astra", Name: "GPT-6.3 Astra", Provider: "codex", Detail: "Deep research and reasoning", Available: healthy[model.ProviderCodex], UnavailableReason: reasonFor(model.ProviderCodex), Efforts: allEfforts})
 	addOpt(model.ModelOption{ID: "codex/gpt-6.2-sol", Name: "GPT-6.2 Sol", Provider: "codex", Detail: "Fast balanced coding", Available: healthy[model.ProviderCodex], UnavailableReason: reasonFor(model.ProviderCodex), Efforts: allEfforts})
-	addOpt(model.ModelOption{ID: "codex/gpt-6.2-astra", Name: "GPT-6.2 Astra", Provider: "codex", Detail: "Deep research and reasoning", Available: healthy[model.ProviderCodex], UnavailableReason: reasonFor(model.ProviderCodex), Efforts: allEfforts})
-	addOpt(model.ModelOption{ID: "deepseek/deepseek-v4.1-flash-eco", Name: "DeepSeek 4.1 Flash Eco", Provider: "deepseek", Detail: "Low-cost fast edits", Available: healthy[model.ProviderDeepSeek], UnavailableReason: reasonFor(model.ProviderDeepSeek), Efforts: harness.DeepSeekEfforts})
+	addOpt(model.ModelOption{ID: "deepseek/deepseek-v4.1-flash-ultrafast", Name: "DeepSeek Ultrafast", Provider: "deepseek", Detail: "Ultra-fast low-latency API", Available: healthy[model.ProviderDeepSeek], UnavailableReason: reasonFor(model.ProviderDeepSeek), Efforts: harness.DeepSeekEfforts})
+	addOpt(model.ModelOption{ID: "deepseek/deepseek-v4.1-flash-eco", Name: "DeepSeek Eco", Provider: "deepseek", Detail: "Low-cost fast edits", Available: healthy[model.ProviderDeepSeek], UnavailableReason: reasonFor(model.ProviderDeepSeek), Efforts: harness.DeepSeekEfforts})
 
 	// Dynamically include every enabled user-registered custom provider's models.
 	if s.providers != nil {
@@ -530,6 +531,20 @@ func decodeRawFilePath(raw string) string {
 	return stripped
 }
 
+// rawFilePathVariants returns the path as requested plus, when it still carries percent escapes
+// (a link a client did not fully decode), the unescaped variant. Each variant is still confined
+// to the member's workspace by the caller.
+func rawFilePathVariants(rawPath string) []string {
+	if !strings.Contains(rawPath, "%") {
+		return []string{rawPath}
+	}
+	decoded, err := url.PathUnescape(rawPath)
+	if err != nil || decoded == rawPath {
+		return []string{rawPath}
+	}
+	return []string{rawPath, decoded}
+}
+
 func (s *Server) handleReadRawFile(w http.ResponseWriter, r *http.Request) {
 	rawPath := decodeRawFilePath(r.URL.Query().Get("path"))
 	projectID := strings.TrimSpace(r.URL.Query().Get("projectId"))
@@ -572,14 +587,21 @@ func (s *Server) handleReadRawFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var candidates []string
+	pathVariants := rawFilePathVariants(rawPath)
 	if filepath.IsAbs(rawPath) {
-		candidates = []string{filepath.Clean(rawPath)}
+		for _, variant := range pathVariants {
+			candidates = append(candidates, filepath.Clean(variant))
+		}
 	} else if len(baseDirs) > 0 {
-		for _, dir := range baseDirs {
-			candidates = append(candidates, filepath.Clean(filepath.Join(dir, rawPath)))
+		for _, variant := range pathVariants {
+			for _, dir := range baseDirs {
+				candidates = append(candidates, filepath.Clean(filepath.Join(dir, variant)))
+			}
 		}
 	} else {
-		candidates = []string{filepath.Clean(rawPath)}
+		for _, variant := range pathVariants {
+			candidates = append(candidates, filepath.Clean(variant))
+		}
 	}
 
 	resolved := candidates[0]
@@ -904,6 +926,7 @@ func (s *Server) handleGitStage(w http.ResponseWriter, r *http.Request) {
 		Path      string `json:"path"`
 		All       bool   `json:"all"`
 		HunkIndex *int   `json:"hunkIndex"`
+		HunkProof string `json:"hunkProof"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json"})
@@ -911,7 +934,7 @@ func (s *Server) handleGitStage(w http.ResponseWriter, r *http.Request) {
 	}
 	var err error
 	if body.HunkIndex != nil && strings.TrimSpace(body.Path) != "" {
-		err = gitops.ApplyHunk(r.Context(), workDir, body.Path, *body.HunkIndex, "stage")
+		err = gitops.ApplyHunk(r.Context(), workDir, body.Path, *body.HunkIndex, "stage", body.HunkProof)
 	} else {
 		err = gitops.StageFile(r.Context(), workDir, body.Path, body.All)
 	}
@@ -933,6 +956,7 @@ func (s *Server) handleGitUnstage(w http.ResponseWriter, r *http.Request) {
 		Path      string `json:"path"`
 		All       bool   `json:"all"`
 		HunkIndex *int   `json:"hunkIndex"`
+		HunkProof string `json:"hunkProof"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json"})
@@ -940,7 +964,7 @@ func (s *Server) handleGitUnstage(w http.ResponseWriter, r *http.Request) {
 	}
 	var err error
 	if body.HunkIndex != nil && strings.TrimSpace(body.Path) != "" {
-		err = gitops.ApplyHunk(r.Context(), workDir, body.Path, *body.HunkIndex, "unstage")
+		err = gitops.ApplyHunk(r.Context(), workDir, body.Path, *body.HunkIndex, "unstage", body.HunkProof)
 	} else {
 		err = gitops.UnstageFile(r.Context(), workDir, body.Path, body.All)
 	}
@@ -961,12 +985,13 @@ func (s *Server) handleGitDiscardHunk(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Path      string `json:"path"`
 		HunkIndex int    `json:"hunkIndex"`
+		HunkProof string `json:"hunkProof"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Path) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "path_required"})
 		return
 	}
-	if err := gitops.ApplyHunk(r.Context(), workDir, body.Path, body.HunkIndex, "discard"); err != nil {
+	if err := gitops.ApplyHunk(r.Context(), workDir, body.Path, body.HunkIndex, "discard", body.HunkProof); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}

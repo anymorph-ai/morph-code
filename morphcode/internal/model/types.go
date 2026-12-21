@@ -2,6 +2,7 @@ package model
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -46,6 +47,19 @@ const (
 	AccessPlan               AccessMode = "plan"
 )
 
+// Normalized maps shorthand aliases and empty/unknown values to a canonical AccessMode
+// so persisted threads and API responses never emit an unrecognized mode string.
+func (m AccessMode) Normalized() AccessMode {
+	switch strings.ToLower(strings.TrimSpace(string(m))) {
+	case string(AccessFullAccess), "full", "full-access", "fullaccess":
+		return AccessFullAccess
+	case string(AccessPlan):
+		return AccessPlan
+	default:
+		return AccessDefaultPermissions
+	}
+}
+
 type ReasoningEffort string
 
 const (
@@ -56,8 +70,8 @@ const (
 	EffortMax    ReasoningEffort = "max"
 )
 
-// Efforts are the reasoning efforts Morph Code offers, lowest first. Claude and Codex models take all of them,
-// and DeepSeek takes the three levels its API supports.
+// Efforts are the reasoning efforts Morph Code offers, lowest first. Claude and Codex models take all of them; an agy
+// model takes the tiers agy lists for it, and DeepSeek the three levels its API takes.
 var Efforts = []ReasoningEffort{EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax}
 
 // Valid reports whether Morph Code offers the effort.
@@ -102,8 +116,11 @@ const (
 // SensitiveActionKinds never permit allow_thread or allow_prefix (must be confirmed per action).
 var SensitiveActionKinds = map[string]bool{
 	"auth_or_payment":       true,
+	"vault_secret_use":      true,
 	"local_bank_transfer":   true,
 	"send_customer_message": true,
+	"send_team_message":     true,
+	"space_write":           true,
 	"local_kakao_send":      true,
 	"local_hometax_issue":   true,
 	"plan_approval":         true,
@@ -137,6 +154,28 @@ type ContextBreakdown struct {
 	ConversationTokens int64 `json:"conversationTokens,omitempty"`
 }
 
+// AutoTier classifies the computational tier chosen by Morph Code's Auto model router.
+type AutoTier string
+
+const (
+	AutoTierFast     AutoTier = "fast"
+	AutoTierBalanced AutoTier = "balanced"
+	AutoTierDeep     AutoTier = "deep"
+)
+
+// AutoRoutingDecision records why the Auto router selected a concrete provider, model, and effort for a turn.
+type AutoRoutingDecision struct {
+	Tier           AutoTier        `json:"tier"`
+	Domain         string          `json:"domain,omitempty"` // coding, design, research, chat
+	Provider       Provider        `json:"provider"`
+	ModelID        string          `json:"modelId"` // full provider/wire model id
+	Effort         ReasoningEffort `json:"effort,omitempty"`
+	Reason         string          `json:"reason"`               // first_turn, plan_mode, warm_sticky, warm_effort_adjust, escalated, ttl_expired, low_context, compaction_reset, fallback
+	Classifier     string          `json:"classifier,omitempty"` // rule, llm, sticky
+	ClassifierMs   int64           `json:"classifierMs,omitempty"`
+	CachePreserved bool            `json:"cachePreserved,omitempty"`
+}
+
 type TokenUsage struct {
 	InputTokens      int64             `json:"inputTokens"`
 	OutputTokens     int64             `json:"outputTokens"`
@@ -160,13 +199,133 @@ type CompactionMeta struct {
 	Summary    string `json:"summary,omitempty"`
 }
 
-// ProjectScript is a member-configured command attached to a project (setup, dev, test, lint, custom).
+// ProjectScript is a member-configured command attached to a project (setup, dev, test, lint, custom), or one a
+// repository declares in its morph.json. RunOnWorktree is the original flag; RunOnWorktreeCreate is its morph.json
+// spelling, and either runs the script in a thread's new worktree.
 type ProjectScript struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	Command       string `json:"command"`
 	Kind          string `json:"kind"` // setup, dev, test, lint, custom
 	RunOnWorktree bool   `json:"runOnWorktree,omitempty"`
+	Icon          string `json:"icon,omitempty"`   // play, test, lint, configure, build, debug
+	Source        string `json:"source,omitempty"` // project, morph.json
+	// RunOnWorktreeCreate runs the script in a thread's worktree right after it is created. Async (default true)
+	// lets the thread start without waiting for it.
+	RunOnWorktreeCreate bool  `json:"runOnWorktreeCreate,omitempty"`
+	Async               *bool `json:"async,omitempty"`
+	// StopOnSettle marks a long-running script (a dev server) to stop when its thread settles; RunOnSettle runs the
+	// script in the thread's worktree when the thread settles or is archived.
+	StopOnSettle    bool   `json:"stopOnSettle,omitempty"`
+	RunOnSettle     bool   `json:"runOnSettle,omitempty"`
+	PreviewURL      string `json:"previewUrl,omitempty"`
+	AutoOpenPreview bool   `json:"autoOpenPreview,omitempty"`
+}
+
+// RunsOnWorktreeCreate reports whether the script runs in a thread's new worktree.
+func (s ProjectScript) RunsOnWorktreeCreate() bool { return s.RunOnWorktree || s.RunOnWorktreeCreate }
+
+// IsAsyncWorktreeCreate reports whether a worktree-create script runs in the background; unset means async.
+func (s ProjectScript) IsAsyncWorktreeCreate() bool { return s.Async == nil || *s.Async }
+
+// PreviewPreset configures one lightweight managed preview target for a repository.
+type PreviewPreset struct {
+	ID                 string            `json:"id"`
+	Name               string            `json:"name"`
+	Cwd                string            `json:"cwd,omitempty"`
+	Command            string            `json:"command,omitempty"`
+	BuildCommand       string            `json:"buildCommand,omitempty"`
+	DistDir            string            `json:"distDir,omitempty"`
+	Path               string            `json:"path,omitempty"`
+	ReadyPath          string            `json:"readyPath,omitempty"`
+	Mode               string            `json:"mode,omitempty"` // "dev" or "static"
+	Env                map[string]string `json:"env,omitempty"`
+	IdleTimeoutSeconds int               `json:"idleTimeoutSeconds,omitempty"`
+	Source             string            `json:"source,omitempty"` // "morph.json", "script", "auto"
+}
+
+// RepoPreviewConfig configures managed previews in morph.json.
+type RepoPreviewConfig struct {
+	DefaultPreset      string          `json:"defaultPreset,omitempty"`
+	IdleTimeoutSeconds int             `json:"idleTimeoutSeconds,omitempty"`
+	Presets            []PreviewPreset `json:"presets,omitempty"`
+}
+
+// PreviewSession describes the daemon's currently managed preview server instance.
+type PreviewSession struct {
+	ID                 string `json:"id"`
+	ProjectID          string `json:"projectId"`
+	ThreadID           string `json:"threadId,omitempty"`
+	Branch             string `json:"branch,omitempty"`
+	Worktree           bool   `json:"worktree,omitempty"`
+	Cwd                string `json:"cwd"`
+	PresetID           string `json:"presetId"`
+	PresetName         string `json:"presetName"`
+	Mode               string `json:"mode"`  // "dev" or "static"
+	State              string `json:"state"` // "starting", "building", "ready", "sleeping", "error", "stopped"
+	URL                string `json:"url,omitempty"`
+	BaseURL            string `json:"baseUrl,omitempty"`
+	Path               string `json:"path,omitempty"`
+	Port               int    `json:"port,omitempty"`
+	PID                int    `json:"pid,omitempty"`
+	RSSBytes           int64  `json:"rssBytes,omitempty"`
+	IdleTimeoutSeconds int    `json:"idleTimeoutSeconds,omitempty"`
+	StartedAt          string `json:"startedAt,omitempty"`
+	ReadyAt            string `json:"readyAt,omitempty"`
+	LastActivityAt     string `json:"lastActivityAt,omitempty"`
+	Error              string `json:"error,omitempty"`
+	Logs               string `json:"logs,omitempty"`
+}
+
+// PreviewStatusResponse reports discovered preview presets and managed preview sessions in the pool.
+type PreviewStatusResponse struct {
+	Presets         []PreviewPreset  `json:"presets"`
+	DefaultPreset   string           `json:"defaultPreset,omitempty"`
+	Session         *PreviewSession  `json:"session,omitempty"`
+	ActiveSession   *PreviewSession  `json:"activeSession,omitempty"`
+	Sessions        []PreviewSession `json:"sessions,omitempty"`
+	LiveDevCount    int              `json:"liveDevCount,omitempty"`
+	MaxLiveDevSlots int              `json:"maxLiveDevSlots,omitempty"`
+	TotalRSSBytes   int64            `json:"totalRssBytes,omitempty"`
+}
+
+// RepoProjectConfig is the project configuration a repository checks in as morph.json at its root.
+type RepoProjectConfig struct {
+	IconPath                    string             `json:"iconPath,omitempty"`
+	DefaultThreadEnvMode        string             `json:"defaultThreadEnvMode,omitempty"` // local, worktree, cloud
+	WorktreeSubmodules          string             `json:"worktreeSubmodules,omitempty"`   // recursive, top-level, none
+	WorktreeSparsePatternsPath  string             `json:"worktreeSparsePatternsPath,omitempty"`
+	AutoCleanupWorktreeOnSettle *bool              `json:"autoCleanupWorktreeOnSettle,omitempty"`
+	Scripts                     []ProjectScript    `json:"scripts,omitempty"`
+	Preview                     *RepoPreviewConfig `json:"preview,omitempty"`
+}
+
+// EffectiveProjectConfig is a project's configuration after member overrides, morph.json, and built-in defaults.
+type EffectiveProjectConfig struct {
+	DefaultThreadEnvMode        string             `json:"defaultThreadEnvMode,omitempty"`
+	IconPath                    string             `json:"iconPath,omitempty"`
+	WorktreeSubmodules          string             `json:"worktreeSubmodules,omitempty"`
+	WorktreeSparsePatternsPath  string             `json:"worktreeSparsePatternsPath,omitempty"`
+	AutoCleanupWorktreeOnSettle bool               `json:"autoCleanupWorktreeOnSettle"`
+	HasRepoConfig               bool               `json:"hasRepoConfig"`
+	ConfigError                 string             `json:"configError,omitempty"`
+	Scripts                     []ProjectScript    `json:"scripts"`
+	Preview                     *RepoPreviewConfig `json:"preview,omitempty"`
+}
+
+// WorktreeCleanupEntry reports what happened to one thread's worktree during cleanup.
+type WorktreeCleanupEntry struct {
+	ThreadID     string `json:"threadId"`
+	WorktreePath string `json:"worktreePath"`
+	Branch       string `json:"branch,omitempty"`
+	Status       string `json:"status"` // cleaned, skipped_dirty, skipped_running, skipped_shared, skipped_main, error
+	Reason       string `json:"reason,omitempty"`
+}
+
+// WorktreeCleanupResult lists the worktrees a cleanup removed and the ones it kept.
+type WorktreeCleanupResult struct {
+	Cleaned []WorktreeCleanupEntry `json:"cleaned"`
+	Skipped []WorktreeCleanupEntry `json:"skipped"`
 }
 
 // Account holds routing metadata and credentials for one subscription/API account.
@@ -196,8 +355,19 @@ type Account struct {
 	IsOwnerSeat     bool       `json:"isOwnerSeat"`
 	OwnerMemberID   string     `json:"ownerMemberId,omitempty"`
 	Paused          bool       `json:"paused"`
+	PreferDrain     bool       `json:"preferDrain,omitempty"`
+	LastWarmupAt    *time.Time `json:"lastWarmupAt,omitempty"`
 	CooldownUntil   *time.Time `json:"cooldownUntil,omitempty"`
 	LastError       string     `json:"lastError,omitempty"`
+	// NeedsVerification holds the account out of routing until its provider lifts an identity check, as Google does
+	// when it asks the owner of an Antigravity account to verify it in a browser. The next usage check that passes
+	// clears it. VerificationURL is the page the provider named for the check, empty when it named none.
+	NeedsVerification bool   `json:"needsVerification,omitempty"`
+	VerificationURL   string `json:"verificationUrl,omitempty"`
+	// SyncSource names the source an account was mirrored or synced from, such as "cloud:aaron", "maclogin:aaron@mac",
+	// or "relay:aaron". The originating daemon refreshes the token and the sync brings only the access token. Empty for
+	// an account signed in to this morphcode daemon itself.
+	SyncSource string `json:"syncSource,omitempty"`
 }
 
 // AccountPublicView is safe to return over HTTP APIs and render in Morph settings.
@@ -223,13 +393,23 @@ type AccountPublicView struct {
 	IsOwnerSeat     bool       `json:"isOwnerSeat"`
 	OwnerMemberID   string     `json:"ownerMemberId,omitempty"`
 	Paused          bool       `json:"paused"`
+	PreferDrain     bool       `json:"preferDrain,omitempty"`
+	LastWarmupAt    *time.Time `json:"lastWarmupAt,omitempty"`
 	Pinned          bool       `json:"pinned,omitempty"`
 	Healthy         bool       `json:"healthy"`
 	NeedsReauth     bool       `json:"needsReauth,omitempty"`
 	ProxyDuplicate  bool       `json:"proxyDuplicate,omitempty"`
 	CooldownUntil   *time.Time `json:"cooldownUntil,omitempty"`
 	LastError       string     `json:"lastError,omitempty"`
-	SyncSource      string     `json:"syncSource,omitempty"`
+	// CutoffWindow ("5h" or "7d") and CutoffLimitPct (used % threshold, e.g. 98, 99, 100)
+	// are populated when routing excludes the account due to a quota cutoff rather than an active cooldown.
+	CutoffWindow   string  `json:"cutoffWindow,omitempty"`
+	CutoffLimitPct float64 `json:"cutoffLimitPct,omitempty"`
+	// NeedsVerification and VerificationURL mirror Account: routing skips the account until its owner passes the
+	// provider's identity check at VerificationURL.
+	NeedsVerification bool   `json:"needsVerification,omitempty"`
+	VerificationURL   string `json:"verificationUrl,omitempty"`
+	SyncSource        string `json:"syncSource,omitempty"`
 }
 
 type ModelOption struct {
@@ -239,7 +419,8 @@ type ModelOption struct {
 	Detail            string `json:"detail"`
 	Available         bool   `json:"available"`
 	UnavailableReason string `json:"unavailableReason,omitempty"`
-	// Efforts are the reasoning efforts the model runs at, lowest first; empty for a model that takes none.
+	// Efforts are the reasoning efforts the model runs at, lowest first; empty for a model that takes none, such as
+	// an agy model listed without tiers. Apps that find no list fall back to the four levels runners offered before.
 	Efforts []ReasoningEffort `json:"efforts"`
 }
 
@@ -264,8 +445,13 @@ type Project struct {
 	DefaultTarget ExecutionTarget `json:"defaultTarget"`
 	DefaultModel  string          `json:"defaultModel"`
 	Scripts       []ProjectScript `json:"scripts,omitempty"`
-	CreatedAt     string          `json:"createdAt"`
-	UpdatedAt     string          `json:"updatedAt"`
+	// AutoCleanupWorktreeOnSettle and DefaultThreadEnvMode override the repository's morph.json when set.
+	AutoCleanupWorktreeOnSettle *bool  `json:"autoCleanupWorktreeOnSettle,omitempty"`
+	DefaultThreadEnvMode        string `json:"defaultThreadEnvMode,omitempty"`
+	// AdditionalRepos are sibling repositories the project works across beside WorkspacePath (ENG-7636).
+	AdditionalRepos []ProjectRepo `json:"additionalRepos,omitempty"`
+	CreatedAt       string        `json:"createdAt"`
+	UpdatedAt       string        `json:"updatedAt"`
 }
 
 // TitleStyle is how a new thread is named from its first request.
@@ -312,6 +498,14 @@ type ThreadLinkedIssue struct {
 	State    string `json:"state,omitempty"`
 }
 
+// ThreadLinearClose is a Linear issue a thread's archive moved to a completed state. Bringing the thread back into
+// the list returns the issue to PreviousState when it is still completed.
+type ThreadLinearClose struct {
+	Key           string `json:"key"`
+	PreviousState string `json:"previousState"`
+	ClosedAt      string `json:"closedAt"`
+}
+
 type ThreadPRGuide struct {
 	HeadSHA      string   `json:"headSha,omitempty"`
 	PRNumber     int      `json:"prNumber,omitempty"`
@@ -334,14 +528,20 @@ const (
 	// adding to it, so a member can ask about the work while the parent keeps running. It stays out of thread
 	// lists and goes with its parent until the member continues it as a thread of its own.
 	ThreadKindSide ThreadKind = "side"
+	// ThreadKindSubagent is a read-only child thread that records a delegated subagent's prompt, intermediate
+	// tool steps, and final Markdown reply for display in the right inspector panel. It stays out of sidebar
+	// lists, notifications, memory extraction, and checkpoints, and is deleted with its parent thread.
+	ThreadKindSubagent ThreadKind = "subagent"
 )
 
 type Thread struct {
-	ID             string     `json:"id"`
-	ProjectID      string     `json:"projectId"`
-	MemberID       string     `json:"memberId"`
-	ParentThreadID string     `json:"parentThreadId,omitempty"`
-	Kind           ThreadKind `json:"kind,omitempty"`
+	ID               string     `json:"id"`
+	ProjectID        string     `json:"projectId"`
+	MemberID         string     `json:"memberId"`
+	ParentThreadID   string     `json:"parentThreadId,omitempty"`
+	ParentToolCallID string     `json:"parentToolCallId,omitempty"`
+	SubagentRole     string     `json:"subagentRole,omitempty"`
+	Kind             ThreadKind `json:"kind,omitempty"`
 	// SideParentMessageID is, for a side chat, the parent's last message the side chat knows: the parent's
 	// conversation up to it is the side chat's history, and later messages reach it with its next request.
 	SideParentMessageID string          `json:"sideParentMessageId,omitempty"`
@@ -353,23 +553,41 @@ type Thread struct {
 	AccessMode          AccessMode      `json:"accessMode,omitempty"`
 	ReasoningEffort     ReasoningEffort `json:"reasoningEffort,omitempty"`
 	ServiceTier         string          `json:"serviceTier,omitempty"`
-	Branch              string          `json:"branch,omitempty"`
-	BaseBranch          string          `json:"baseBranch,omitempty"`
-	WorktreePath        string          `json:"worktreePath,omitempty"` // works here instead of the project folder: a worktree on Branch, or a conversation's folder
-	Status              ThreadStatus    `json:"status"`
-	Pinned              bool            `json:"pinned,omitempty"`
-	RoutedAccountID     string          `json:"routedAccountId,omitempty"`
-	RoutedAccountLabel  string          `json:"routedAccountLabel,omitempty"`
-	// ProviderSessions stores resumable provider session/thread IDs keyed by provider (e.g. "claude", "codex", "deepseek").
+	// A thread started by another turn may pin its initial provider's harness without changing project preferences.
+	HarnessProvider Provider `json:"harnessProvider,omitempty"`
+	HarnessEngine   string   `json:"harnessEngine,omitempty"`
+	Branch          string   `json:"branch,omitempty"`
+	BaseBranch      string   `json:"baseBranch,omitempty"`
+	WorktreePath    string   `json:"worktreePath,omitempty"` // works here instead of the project folder: a worktree on Branch, or a conversation's folder
+	// RetiredWorktree is the worktree a cleanup removed after the thread was archived or settled. The thread gets it
+	// back when it is brought back into the list or runs again (see ensureThreadWorktree).
+	RetiredWorktree *RetiredWorktree `json:"retiredWorktree,omitempty"`
+	// WorktreeRetireAt is when the worktree of a thread just archived or settled is cleaned up. The wait leaves time to
+	// undo the archive; bringing the thread back clears it.
+	WorktreeRetireAt   string       `json:"worktreeRetireAt,omitempty"`
+	Status             ThreadStatus `json:"status"`
+	Pinned             bool         `json:"pinned,omitempty"`
+	RoutedAccountID    string       `json:"routedAccountId,omitempty"`
+	RoutedAccountLabel string       `json:"routedAccountLabel,omitempty"`
+	// ProviderSessions stores resumable provider session/thread IDs keyed by provider (e.g. "claude", "codex", "agy").
 	ProviderSessions         map[string]string `json:"providerSessions,omitempty"`
 	ProviderSessionAccountID string            `json:"providerSessionAccountId,omitempty"`
 	Usage                    *TokenUsage       `json:"usage,omitempty"`
+	SneakyProfile            string            `json:"sneakyProfile,omitempty"`
+	SneakyLiveViewURL        string            `json:"sneakyLiveViewUrl,omitempty"`
 	ScheduleID               string            `json:"scheduleId,omitempty"` // the scheduled task that started this thread for a run
 	UnreadCount              int               `json:"unreadCount"`
 	// TitleStyle is how the thread is named from its first request, and TitleFormat the member's format for the
-	// custom style.
-	TitleStyle  TitleStyle `json:"titleStyle,omitempty"`
-	TitleFormat string     `json:"titleFormat,omitempty"`
+	// custom style. TitleLocked is set when the member manually renames the thread so background refreshes keep it.
+	// PendingTitleRefine persists that an auto-named opening or forked thread still awaits its single post-turn-1
+	// title refinement across daemon restarts and approval resumes.
+	TitleStyle         TitleStyle `json:"titleStyle,omitempty"`
+	TitleFormat        string     `json:"titleFormat,omitempty"`
+	TitleLocked        bool       `json:"titleLocked,omitempty"`
+	PendingTitleRefine bool       `json:"pendingTitleRefine,omitempty"`
+	// NextPrompt is the request the member is likely to send next, suggested after the last turn answered. The
+	// composer shows it greyed out and Tab fills it in. A new turn clears it.
+	NextPrompt string `json:"nextPrompt,omitempty"`
 	// Queue holds requests sent while a turn ran, to run in order once it ends.
 	Queue []QueuedPrompt `json:"queue,omitempty"`
 	// ResumeCount is how many times the daemon restarted during the thread's running turn and picked it up again.
@@ -378,19 +596,69 @@ type Thread struct {
 	// PausedTurn holds in-progress work from a turn paused by a daemon restart so the next daemon continues the
 	// same timeline seamlessly without writing an interruption message into the chat.
 	PausedTurn *PausedTurnState `json:"pausedTurn,omitempty"`
+	// Goal is the persistent /goal objective restated to the agent on every turn while it is active.
+	Goal *ThreadGoal `json:"goal,omitempty"`
 	// ArchivedAt is when the member put the thread away. It is empty for a thread in the list.
-	ArchivedAt   string              `json:"archivedAt,omitempty"`
-	SettledAt    string              `json:"settledAt,omitempty"`
-	SnoozedUntil string              `json:"snoozedUntil,omitempty"`
-	LinkedPRs    []ThreadLinkedPR    `json:"linkedPrs,omitempty"`
-	LinkedIssues []ThreadLinkedIssue `json:"linkedIssues,omitempty"`
-	PRGuide      *ThreadPRGuide      `json:"prGuide,omitempty"`
-	CreatedAt    string              `json:"createdAt"`
-	UpdatedAt    string              `json:"updatedAt"`
+	ArchivedAt        string              `json:"archivedAt,omitempty"`
+	SettledAt         string              `json:"settledAt,omitempty"`
+	SnoozedUntil      string              `json:"snoozedUntil,omitempty"`
+	SnoozedScheduleID string              `json:"snoozedScheduleId,omitempty"`
+	ReviewRequestedAt string              `json:"reviewRequestedAt,omitempty"`
+	ReviewReason      string              `json:"reviewReason,omitempty"`
+	ReviewScheduleID  string              `json:"reviewScheduleId,omitempty"`
+	ReviewRunID       string              `json:"reviewRunId,omitempty"`
+	LinkedPRs         []ThreadLinkedPR    `json:"linkedPrs,omitempty"`
+	LinkedIssues      []ThreadLinkedIssue `json:"linkedIssues,omitempty"`
+	// LinearSyncedArchive is the ArchivedAt whose Linear sync already ran, so one archive closes its issue once.
+	// LinearClosed lists the issues that archive moved to completed.
+	LinearSyncedArchive string              `json:"linearSyncedArchive,omitempty"`
+	LinearClosed        []ThreadLinearClose `json:"linearClosed,omitempty"`
+	PRGuide             *ThreadPRGuide      `json:"prGuide,omitempty"`
+	// AdditionalWorktrees are the thread's worktrees in the project's sibling repositories, on Branch.
+	AdditionalWorktrees []ThreadWorktree `json:"additionalWorktrees,omitempty"`
+	// MemoryMode overrides local auto-memory behavior for this thread: "" / "inherit", "team_only", "read_only", or "off".
+	MemoryMode string `json:"memoryMode,omitempty"`
+	// MemorySnapshot freezes the <morph_memory> summary injected at session start so prompt caches stay intact.
+	MemorySnapshot       string `json:"memorySnapshot,omitempty"`
+	MemoryTokens         int    `json:"memoryTokens,omitempty"`
+	SharedMemoryTokens   int    `json:"sharedMemoryTokens,omitempty"`
+	PersonalMemoryTokens int    `json:"personalMemoryTokens,omitempty"`
+	MemoryUpdatedAt      string `json:"memoryUpdatedAt,omitempty"`
+	// LastAuto* tracks the last Auto-routed turn on this thread so follow-ups preserve warm prompt caches
+	// and apply provider-aware effort modulation or unidirectional escalation.
+	LastAutoProvider         Provider        `json:"lastAutoProvider,omitempty"`
+	LastAutoModel            string          `json:"lastAutoModel,omitempty"`
+	LastAutoTier             AutoTier        `json:"lastAutoTier,omitempty"`
+	LastAutoEffort           ReasoningEffort `json:"lastAutoEffort,omitempty"`
+	LastAutoTurnAt           string          `json:"lastAutoTurnAt,omitempty"`
+	LastAutoCompactionCount  int             `json:"lastAutoCompactionCount,omitempty"`
+	LastAutoConsecutiveError int             `json:"lastAutoConsecutiveError,omitempty"`
+	CreatedAt                string          `json:"createdAt"`
+	UpdatedAt                string          `json:"updatedAt"`
+	// MessageRevision changes for in-place message edits without changing thread recency.
+	MessageRevision uint64 `json:"messageRevision,omitempty"`
 }
 
 // IsSide reports whether the thread is a side chat.
 func (t Thread) IsSide() bool { return t.Kind == ThreadKindSide }
+
+// IsSubagent reports whether the thread is a read-only subagent child thread.
+func (t Thread) IsSubagent() bool { return t.Kind == ThreadKindSubagent }
+
+// IsHiddenChild reports whether the thread is an auxiliary child thread (side chat or subagent)
+// excluded from regular thread lists, search, notifications, and memory extraction.
+func (t Thread) IsHiddenChild() bool { return t.IsSide() || t.IsSubagent() }
+
+// RetiredWorktree records a thread's worktree a cleanup removed, so the thread can get the same folder back on the
+// same branch, or at the same commit for a worktree that had none checked out.
+type RetiredWorktree struct {
+	Path string `json:"path"`
+	// Branch is the branch checked out in the worktree, empty for a detached HEAD.
+	Branch string `json:"branch,omitempty"`
+	// Head is the worktree's commit, empty when the folder was already gone.
+	Head      string `json:"head,omitempty"`
+	RetiredAt string `json:"retiredAt,omitempty"`
+}
 
 // PausedTurnState keeps the accumulated work of a turn paused by a graceful daemon restart so the resumed turn
 // merges its timeline and file changes into one continuous reply.
@@ -399,29 +667,215 @@ type PausedTurnState struct {
 	StartedAt    string          `json:"startedAt,omitempty"`
 	CheckpointID string          `json:"checkpointId,omitempty"`
 	FileChanges  []GitFileChange `json:"fileChanges,omitempty"`
+	// Images carries inline base64 images that have no disk path or artifact ID to reconstruct from.
+	Images []ImageInput `json:"images,omitempty"`
 }
 
 // PromptInput is a request a member sends to a thread, with the settings to run it with. Settings left
 // empty fall back to the thread's.
 type PromptInput struct {
-	Prompt          string          `json:"prompt"`
-	Images          []ImageInput    `json:"images,omitempty"`
-	Attachments     []ImageInput    `json:"attachments,omitempty"`
+	Prompt      string       `json:"prompt"`
+	Images      []ImageInput `json:"images,omitempty"`
+	Attachments []ImageInput `json:"attachments,omitempty"`
+	// Quotes are passages of the conversation the member quoted with the request. The request stores them as
+	// quote cards, apart from its text.
+	Quotes []QuoteInput `json:"quotes,omitempty"`
+	// References are threads, pull requests, projects and models the member mentioned with @ or # in the
+	// composer. The server resolves them against its store before the agent sees them.
+	References []ContextReference `json:"references,omitempty"`
+	// InputSource marks how the request was authored (for example "voice" for live speech-to-text) so the agent
+	// receives a concise ASR-correction note while the stored user message keeps the member's words unchanged.
+	InputSource     string          `json:"inputSource,omitempty"`
 	Model           string          `json:"model,omitempty"`
 	ExecutionTarget ExecutionTarget `json:"executionTarget,omitempty"`
 	AccessMode      AccessMode      `json:"accessMode,omitempty"`
 	ReasoningEffort ReasoningEffort `json:"reasoningEffort,omitempty"`
 	ServiceTier     string          `json:"serviceTier,omitempty"`
+	ClientMessageID string          `json:"clientMessageId,omitempty"`
+	// Headless marks a request from an automated client with no UI to answer an approval card (morphd sends a
+	// morph's whole job description, memory and plan as the prompt). The prompt-keyword local approval card is
+	// skipped, so a word such as 이체 in a memo does not stop the turn. Access mode and tool approvals still apply.
+	Headless bool `json:"headless,omitempty"`
 	// ScheduleID marks a request a scheduled task posted. The server's scheduler sets it, never a request.
-	ScheduleID string `json:"-"`
+	ScheduleID    string `json:"-"`
+	ScheduleRunID string `json:"-"`
 	// Resume continues the thread's stored request Prompt, whose turn the daemon's restart stopped, instead of
 	// adding a new request. The server sets it, never a request.
 	Resume bool `json:"-"`
+	// InternalResume runs a server-initiated continuation turn (such as after a plugin or git push approval is
+	// decided once its wait window closed) without storing a synthetic user message or wrapping Prompt as a
+	// daemon restart. The server sets it, never a request.
+	InternalResume bool `json:"-"`
 }
 
-// Empty reports whether the request has neither text, images, nor file attachments.
+// InputSourceVoice marks a request authored via live speech-to-text dictation.
+const InputSourceVoice = "voice"
+
+// SanitizeInputSource normalizes recognized request input sources and drops unknown values.
+func SanitizeInputSource(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), InputSourceVoice) {
+		return InputSourceVoice
+	}
+	return ""
+}
+
+// Empty reports whether the request has neither text, images, file attachments, a quoted passage, nor a
+// context reference.
 func (p PromptInput) Empty() bool {
-	return strings.TrimSpace(p.Prompt) == "" && len(p.Images) == 0 && len(p.Attachments) == 0
+	return strings.TrimSpace(p.Prompt) == "" && len(p.Images) == 0 && len(p.Attachments) == 0 && !HasQuotes(p.Quotes) &&
+		len(SanitizeReferences(p.References)) == 0
+}
+
+// Context reference kinds a request can carry: @thread, #PR, @project and @model mentions.
+const (
+	RefKindThread  = "thread"
+	RefKindPR      = "pr"
+	RefKindProject = "project"
+	RefKindModel   = "model"
+)
+
+// Limits of the context references one request carries: at most MaxContextReferences of them, with labels and
+// titles cut to MaxContextReferenceRunes characters.
+const (
+	MaxContextReferences     = 12
+	MaxContextReferenceRunes = 200
+)
+
+// ContextReference is a thread, pull request, project or model the member mentioned in the composer.
+type ContextReference struct {
+	Kind          string `json:"kind"` // thread, pr, project, model
+	ID            string `json:"id"`
+	Label         string `json:"label"`
+	Title         string `json:"title,omitempty"`
+	URL           string `json:"url,omitempty"`
+	Number        int    `json:"number,omitempty"`
+	Branch        string `json:"branch,omitempty"`
+	WorkspacePath string `json:"workspacePath,omitempty"`
+	ModelID       string `json:"modelId,omitempty"`
+}
+
+// SanitizeReferences is how a request's context references are kept: strings trimmed, unknown kinds and
+// references without an ID (or, for a pull request, without an ID or a number) dropped, duplicates of the same
+// kind and ID dropped, at most MaxContextReferences of them, labels and titles cut to MaxContextReferenceRunes
+// characters, and URLs other than http(s) cleared. It returns nil when none is left. Applying it again changes
+// nothing.
+func SanitizeReferences(refs []ContextReference) []ContextReference {
+	var out []ContextReference
+	seen := map[string]bool{}
+	for _, r := range refs {
+		if len(out) >= MaxContextReferences {
+			break
+		}
+		ref := ContextReference{
+			Kind:          strings.ToLower(strings.TrimSpace(r.Kind)),
+			ID:            strings.TrimSpace(r.ID),
+			Label:         truncateRunes(strings.TrimSpace(r.Label), MaxContextReferenceRunes),
+			Title:         truncateRunes(strings.TrimSpace(r.Title), MaxContextReferenceRunes),
+			URL:           strings.TrimSpace(r.URL),
+			Number:        r.Number,
+			Branch:        strings.TrimSpace(r.Branch),
+			WorkspacePath: strings.TrimSpace(r.WorkspacePath),
+			ModelID:       strings.TrimSpace(r.ModelID),
+		}
+		switch ref.Kind {
+		case RefKindThread, RefKindProject, RefKindModel:
+		case RefKindPR:
+			if ref.Number < 0 {
+				ref.Number = 0
+			}
+			if ref.ID == "" && ref.Number > 0 {
+				ref.ID = strconv.Itoa(ref.Number)
+			}
+		default:
+			continue
+		}
+		if ref.ID == "" {
+			continue
+		}
+		if ref.Kind != RefKindPR {
+			ref.Number = 0
+		}
+		if ref.URL != "" && !strings.HasPrefix(ref.URL, "http://") && !strings.HasPrefix(ref.URL, "https://") {
+			ref.URL = ""
+		}
+		key := ref.Kind + ":" + ref.ID
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, ref)
+	}
+	return out
+}
+
+// truncateRunes cuts s to at most limit characters.
+func truncateRunes(s string, limit int) string {
+	if runes := []rune(s); len(runes) > limit {
+		return string(runes[:limit])
+	}
+	return s
+}
+
+// QuoteInput is a passage of the conversation the member quoted with a request.
+type QuoteInput struct {
+	Text              string `json:"text"`
+	SourceMessageID   string `json:"sourceMessageId,omitempty"` // the message the passage came from
+	SourceKind        string `json:"sourceKind,omitempty"`      // "answer" or "note" for now; free-form
+	SourceBlockID     string `json:"sourceBlockId,omitempty"`   // turn block ID when quoted from a specific note
+	SourceSegmentID   int    `json:"sourceSegmentId,omitempty"` // prose segment ID within the source Markdown view
+	SourceUTF16Start  int    `json:"sourceUtf16Start,omitempty"`
+	SourceUTF16Length int    `json:"sourceUtf16Length,omitempty"`
+}
+
+// Limits of the passages one request quotes: at most MaxQuotes of them, each cut to MaxQuoteRunes characters.
+const (
+	MaxQuotes     = 20
+	MaxQuoteRunes = 8000
+)
+
+// HasQuotes reports whether any of quotes has text.
+func HasQuotes(quotes []QuoteInput) bool {
+	return slices.ContainsFunc(quotes, func(q QuoteInput) bool { return strings.TrimSpace(q.Text) != "" })
+}
+
+// SanitizeQuotes is how a request's quoted passages are kept: line breaks as LF, the text trimmed, blank ones
+// dropped, at most MaxQuotes of them, and each cut to MaxQuoteRunes characters and an ellipsis. It returns nil
+// when none is left. Applying it again changes nothing.
+func SanitizeQuotes(quotes []QuoteInput) []QuoteInput {
+	var out []QuoteInput
+	for _, q := range quotes {
+		text := strings.ReplaceAll(q.Text, "\r\n", "\n")
+		text = strings.TrimSpace(strings.ReplaceAll(text, "\r", "\n"))
+		if text == "" {
+			continue
+		}
+		if runes := []rune(text); len(runes) > MaxQuoteRunes {
+			text = string(runes[:MaxQuoteRunes]) + "…"
+		}
+		segID, utf16Start, utf16Len := 0, 0, 0
+		if q.SourceUTF16Length > 0 {
+			if q.SourceSegmentID > 0 {
+				segID = q.SourceSegmentID
+			}
+			if q.SourceUTF16Start > 0 {
+				utf16Start = q.SourceUTF16Start
+			}
+			utf16Len = q.SourceUTF16Length
+		}
+		out = append(out, QuoteInput{
+			Text:              text,
+			SourceMessageID:   strings.TrimSpace(q.SourceMessageID),
+			SourceKind:        strings.TrimSpace(q.SourceKind),
+			SourceBlockID:     strings.TrimSpace(q.SourceBlockID),
+			SourceSegmentID:   segID,
+			SourceUTF16Start:  utf16Start,
+			SourceUTF16Length: utf16Len,
+		})
+		if len(out) == MaxQuotes {
+			break
+		}
+	}
+	return out
 }
 
 // QueuedPrompt is a request waiting on a thread's running turn, with the settings it was sent with.
@@ -447,13 +901,26 @@ const (
 	BlockQuestion TurnBlockKind = "question"
 	// BlockUserInput is a message the member sent into the turn while it ran.
 	BlockUserInput TurnBlockKind = "user_input"
+	// BlockQuote is a passage of the conversation the member quoted with a request, shown as a quote card apart
+	// from the request's text.
+	BlockQuote TurnBlockKind = "quote"
 	// TurnBlockSecretRequest is a private secret-entry prompt whose value is redacted before storage/broadcast.
 	TurnBlockSecretRequest TurnBlockKind = "secret_request"
 	// TurnBlockHTMLPreview is an inline rendered HTML/chart visual card emitted by an agent or plugin.
 	TurnBlockHTMLPreview TurnBlockKind = "html_preview"
 	// BlockCompaction records a native or fallback context compaction boundary in a turn's timeline.
 	BlockCompaction TurnBlockKind = "compaction"
+	// BlockModelSwitch records a mid-turn model or reasoning-effort handoff boundary in a turn's timeline.
+	BlockModelSwitch TurnBlockKind = "model_switch"
 )
+
+// ModelSwitchMeta carries the source and target model/effort of a mid-turn handoff block.
+type ModelSwitchMeta struct {
+	FromModel  string          `json:"fromModel,omitempty"`
+	ToModel    string          `json:"toModel,omitempty"`
+	FromEffort ReasoningEffort `json:"fromEffort,omitempty"`
+	ToEffort   ReasoningEffort `json:"toEffort,omitempty"`
+}
 
 // Tool step categories, so a client can sum up what a turn did ("3 files read, 2 commands run").
 const (
@@ -467,6 +934,9 @@ const (
 	ToolKindOther   = "other"
 )
 
+// ToolProviderQueryingAI marks a step served by Morph's querying.ai web tools, so clients show its logo.
+const ToolProviderQueryingAI = "queryingai"
+
 type ImageInput struct {
 	ID         string `json:"id,omitempty"`
 	Path       string `json:"path,omitempty"`
@@ -477,60 +947,89 @@ type ImageInput struct {
 	URL        string `json:"url,omitempty"`
 }
 
+// ToolPreviewItem is one structured source or read preview entry preserved on a completed tool step.
+type ToolPreviewItem struct {
+	Title string `json:"title"`
+	URL   string `json:"url,omitempty"`
+	Text  string `json:"text,omitempty"`
+}
+
 type TurnBlock struct {
-	ID                 string              `json:"id"`
-	Kind               TurnBlockKind       `json:"kind"`
-	Title              string              `json:"title,omitempty"`
-	Content            string              `json:"content,omitempty"`
-	Status             string              `json:"status,omitempty"` // running, ok, error, pending, approved, denied
-	ToolName           string              `json:"toolName,omitempty"`
-	ToolCallID         string              `json:"toolCallId,omitempty"`
-	ParentToolCallID   string              `json:"parentToolCallId,omitempty"`
-	ToolKind           string              `json:"toolKind,omitempty"` // one of the ToolKind categories
-	SubagentRole       string              `json:"subagentRole,omitempty"`
-	SubagentStatus     string              `json:"subagentStatus,omitempty"`
-	SubagentSummary    string              `json:"subagentSummary,omitempty"`
-	ToolProvider       string              `json:"toolProvider,omitempty"` // optional external tool provider identifier
-	Command            string              `json:"command,omitempty"`
-	Stdout             string              `json:"stdout,omitempty"`
-	Stderr             string              `json:"stderr,omitempty"`
-	ExitCode           *int                `json:"exitCode,omitempty"`
-	Diff               string              `json:"diff,omitempty"`
-	ArtifactID         string              `json:"artifactId,omitempty"`
-	ArtifactKind       string              `json:"artifactKind,omitempty"`
-	MimeType           string              `json:"mimeType,omitempty"`
-	FilePath           string              `json:"filePath,omitempty"`
-	ImageURL           string              `json:"imageUrl,omitempty"`
-	LiveViewURL        string              `json:"liveViewUrl,omitempty"`
-	BrowserProfile     string              `json:"browserProfile,omitempty"`
-	ApprovalID         string              `json:"approvalId,omitempty"`
-	ActionKind         string              `json:"actionKind,omitempty"`
-	AllowThreadAllowed bool                `json:"allowThreadAllowed,omitempty"`
-	QuestionID         string              `json:"questionId,omitempty"`
-	Questions          []QuestionItem      `json:"questions,omitempty"`
-	QuestionAnswers    map[string][]string `json:"questionAnswers,omitempty"`
+	ID                    string              `json:"id"`
+	Kind                  TurnBlockKind       `json:"kind"`
+	Title                 string              `json:"title,omitempty"`
+	Content               string              `json:"content,omitempty"`
+	Status                string              `json:"status,omitempty"` // running, ok, error, pending, approved, denied
+	ToolName              string              `json:"toolName,omitempty"`
+	ToolCallID            string              `json:"toolCallId,omitempty"`
+	ParentToolCallID      string              `json:"parentToolCallId,omitempty"`
+	ToolKind              string              `json:"toolKind,omitempty"` // one of the ToolKind categories
+	SubagentRole          string              `json:"subagentRole,omitempty"`
+	SubagentStatus        string              `json:"subagentStatus,omitempty"`
+	SubagentSummary       string              `json:"subagentSummary,omitempty"`
+	SubagentThreadID      string              `json:"subagentThreadId,omitempty"`
+	SubagentModel         string              `json:"subagentModel,omitempty"`
+	SubagentEffort        ReasoningEffort     `json:"subagentEffort,omitempty"`
+	ToolProvider          string              `json:"toolProvider,omitempty"` // the service a step reached, such as ToolProviderQueryingAI
+	ToolPreview           []ToolPreviewItem   `json:"toolPreview,omitempty"`
+	Command               string              `json:"command,omitempty"`
+	Stdout                string              `json:"stdout,omitempty"`
+	Stderr                string              `json:"stderr,omitempty"`
+	ExitCode              *int                `json:"exitCode,omitempty"`
+	Diff                  string              `json:"diff,omitempty"`
+	ArtifactID            string              `json:"artifactId,omitempty"`
+	ArtifactKind          string              `json:"artifactKind,omitempty"`
+	MimeType              string              `json:"mimeType,omitempty"`
+	FilePath              string              `json:"filePath,omitempty"`
+	ImageURL              string              `json:"imageUrl,omitempty"`
+	SourceURL             string              `json:"sourceUrl,omitempty"`
+	ImageWidth            int                 `json:"imageWidth,omitempty"`
+	ImageHeight           int                 `json:"imageHeight,omitempty"`
+	LiveViewURL           string              `json:"liveViewUrl,omitempty"`
+	BrowserProfile        string              `json:"browserProfile,omitempty"`
+	ApprovalID            string              `json:"approvalId,omitempty"`
+	ActionKind            string              `json:"actionKind,omitempty"`
+	AllowThreadAllowed    bool                `json:"allowThreadAllowed,omitempty"`
+	RequiresVaultPasscode bool                `json:"requiresVaultPasscode,omitempty"`
+	QuestionID            string              `json:"questionId,omitempty"`
+	Questions             []QuestionItem      `json:"questions,omitempty"`
+	QuestionAnswers       map[string][]string `json:"questionAnswers,omitempty"`
 	// HTML and Height are used by TurnBlockHTMLPreview visual cards.
 	HTML   string `json:"html,omitempty"`
 	Height int    `json:"height,omitempty"`
 	// Images are the pictures and files that came with a user_input block.
 	Images []TurnBlock `json:"images,omitempty"`
+	// Quotes are the quote blocks of the passages that came with a user_input block.
+	Quotes []TurnBlock `json:"quotes,omitempty"`
+	// SourceMessageID, SourceKind, and optional range hints name where a quote block's passage came from:
+	// the message, what it was there ("answer" or "note"), and its prose coordinates for exact jump/selection.
+	SourceMessageID   string `json:"sourceMessageId,omitempty"`
+	SourceKind        string `json:"sourceKind,omitempty"`
+	SourceBlockID     string `json:"sourceBlockId,omitempty"`
+	SourceSegmentID   int    `json:"sourceSegmentId,omitempty"`
+	SourceUTF16Start  int    `json:"sourceUtf16Start,omitempty"`
+	SourceUTF16Length int    `json:"sourceUtf16Length,omitempty"`
 	// Compaction carries metadata for BlockCompaction entries.
 	Compaction *CompactionMeta `json:"compaction,omitempty"`
+	// ModelSwitch carries metadata for BlockModelSwitch entries.
+	ModelSwitch *ModelSwitchMeta `json:"modelSwitch,omitempty"`
 }
 
 type Message struct {
-	ID              string          `json:"id"`
-	ThreadID        string          `json:"threadId"`
-	Role            string          `json:"role"` // user, assistant, system
-	Content         string          `json:"content"`
-	Blocks          []TurnBlock     `json:"blocks,omitempty"`
-	Model           string          `json:"model,omitempty"`
-	Provider        Provider        `json:"provider,omitempty"`
-	RoutedAccount   string          `json:"routedAccount,omitempty"`
-	ExecutionTarget ExecutionTarget `json:"executionTarget,omitempty"`
-	AccessMode      AccessMode      `json:"accessMode,omitempty"`
-	ReasoningEffort ReasoningEffort `json:"reasoningEffort,omitempty"`
-	ScheduleID      string          `json:"scheduleId,omitempty"` // the scheduled task that posted this request
+	ID              string               `json:"id"`
+	ThreadID        string               `json:"threadId"`
+	Role            string               `json:"role"` // user, assistant, system
+	Content         string               `json:"content"`
+	InputSource     string               `json:"inputSource,omitempty"`
+	Blocks          []TurnBlock          `json:"blocks,omitempty"`
+	Model           string               `json:"model,omitempty"`
+	Provider        Provider             `json:"provider,omitempty"`
+	RoutedAccount   string               `json:"routedAccount,omitempty"`
+	ExecutionTarget ExecutionTarget      `json:"executionTarget,omitempty"`
+	AccessMode      AccessMode           `json:"accessMode,omitempty"`
+	ReasoningEffort ReasoningEffort      `json:"reasoningEffort,omitempty"`
+	AutoDecision    *AutoRoutingDecision `json:"autoDecision,omitempty"`
+	ScheduleID      string               `json:"scheduleId,omitempty"` // the scheduled task that posted this request
 	// CheckpointID names the workspace's files before and after the turn that wrote this reply, or before and
 	// after the revert a system note records, so the change can be put back.
 	CheckpointID string `json:"checkpointId,omitempty"`
@@ -541,33 +1040,47 @@ type Message struct {
 	RevertOf string `json:"revertOf,omitempty"`
 	// Compaction marks a system message as a context compaction divider instead of a revert note.
 	Compaction *CompactionMeta `json:"compaction,omitempty"`
-	CreatedAt  string          `json:"createdAt"`
+	// References are the threads, pull requests, projects and models the member referenced with the request.
+	References []ContextReference `json:"references,omitempty"`
+	CreatedAt  string             `json:"createdAt"`
 }
 
+// ApprovalSource identifies which subsystem created an approval card so post-wait decisions know how to resume.
+const (
+	ApprovalSourceInTurn     = "in_turn"
+	ApprovalSourcePlugin     = "plugin"
+	ApprovalSourceGitPush    = "git_push"
+	ApprovalSourceStandalone = "standalone"
+)
+
 type Approval struct {
-	ID                 string           `json:"id"`
-	ThreadID           string           `json:"threadId"`
-	ProjectID          string           `json:"projectId"`
-	MemberID           string           `json:"memberId"`
-	Target             ExecutionTarget  `json:"target"`
-	ActionKind         string           `json:"actionKind"`
-	Title              string           `json:"title"`
-	Summary            string           `json:"summary"`
-	Payload            string           `json:"payload"`
-	CommandPreview     string           `json:"commandPreview,omitempty"`
-	DiffPreview        string           `json:"diffPreview,omitempty"`
-	PlanContent        string           `json:"planContent,omitempty"`
-	CommandPrefix      string           `json:"commandPrefix,omitempty"`
-	AllowThreadAllowed bool             `json:"allowThreadAllowed"`
-	AllowPrefixAllowed bool             `json:"allowPrefixAllowed,omitempty"`
-	Status             ApprovalDecision `json:"status"`
-	DecisionReason     string           `json:"decisionReason,omitempty"`
-	TargetAccessMode   AccessMode       `json:"targetAccessMode,omitempty"`
-	ClearContext       bool             `json:"clearContext,omitempty"`
-	DecidedBy          string           `json:"decidedBy,omitempty"`
-	DecidedAt          string           `json:"decidedAt,omitempty"`
-	ResultSummary      string           `json:"resultSummary,omitempty"`
-	CreatedAt          string           `json:"createdAt"`
+	ID                    string           `json:"id"`
+	ThreadID              string           `json:"threadId"`
+	ProjectID             string           `json:"projectId"`
+	MemberID              string           `json:"memberId"`
+	Target                ExecutionTarget  `json:"target"`
+	ActionKind            string           `json:"actionKind"`
+	Title                 string           `json:"title"`
+	Summary               string           `json:"summary"`
+	Payload               string           `json:"payload"`
+	CommandPreview        string           `json:"commandPreview,omitempty"`
+	DiffPreview           string           `json:"diffPreview,omitempty"`
+	PlanContent           string           `json:"planContent,omitempty"`
+	CommandPrefix         string           `json:"commandPrefix,omitempty"`
+	AllowThreadAllowed    bool             `json:"allowThreadAllowed"`
+	AllowPrefixAllowed    bool             `json:"allowPrefixAllowed,omitempty"`
+	RequiresVaultPasscode bool             `json:"requiresVaultPasscode,omitempty"`
+	InTurn                bool             `json:"inTurn,omitempty"`
+	Source                string           `json:"source,omitempty"`
+	RequestMessageID      string           `json:"requestMessageId,omitempty"`
+	Status                ApprovalDecision `json:"status"`
+	DecisionReason        string           `json:"decisionReason,omitempty"`
+	TargetAccessMode      AccessMode       `json:"targetAccessMode,omitempty"`
+	ClearContext          bool             `json:"clearContext,omitempty"`
+	DecidedBy             string           `json:"decidedBy,omitempty"`
+	DecidedAt             string           `json:"decidedAt,omitempty"`
+	ResultSummary         string           `json:"resultSummary,omitempty"`
+	CreatedAt             string           `json:"createdAt"`
 }
 
 // QuestionOption is one selectable choice in a structured agent question.
@@ -663,42 +1176,89 @@ type LocalEnvSourcesResponse struct {
 
 // UserQuestion represents a live or answered interactive question from an agent turn.
 type UserQuestion struct {
-	ID         string              `json:"id"`
-	ThreadID   string              `json:"threadId"`
-	ProjectID  string              `json:"projectId"`
-	MemberID   string              `json:"memberId"`
-	Title      string              `json:"title,omitempty"`
-	Message    string              `json:"message,omitempty"`
-	Questions  []QuestionItem      `json:"questions"`
-	Status     string              `json:"status"` // pending, answered, declined
-	Answers    map[string][]string `json:"answers,omitempty"`
-	CreatedAt  string              `json:"createdAt"`
-	AnsweredAt string              `json:"answeredAt,omitempty"`
+	ID        string              `json:"id"`
+	ThreadID  string              `json:"threadId"`
+	ProjectID string              `json:"projectId"`
+	MemberID  string              `json:"memberId"`
+	Title     string              `json:"title,omitempty"`
+	Message   string              `json:"message,omitempty"`
+	Questions []QuestionItem      `json:"questions"`
+	Status    string              `json:"status"` // pending, answered, declined
+	Answers   map[string][]string `json:"answers,omitempty"`
+	// Attachments holds redacted metadata only (no payloads or server paths).
+	Attachments []QuestionAttachment `json:"attachments,omitempty"`
+	CreatedAt   string               `json:"createdAt"`
+	AnsweredAt  string               `json:"answeredAt,omitempty"`
 }
 
 // QuestionResponse is the member's answer payload delivered back to a waiting adapter.
 type QuestionResponse struct {
-	Action  string              `json:"action"` // accept, decline
-	Answers map[string][]string `json:"answers,omitempty"`
+	Action      string               `json:"action"` // accept, decline
+	Answers     map[string][]string  `json:"answers,omitempty"`
+	Attachments []QuestionAttachment `json:"attachments,omitempty"`
 }
 
 type Artifact struct {
-	ID          string `json:"id"`
-	ProjectID   string `json:"projectId"`
-	ThreadID    string `json:"threadId"`
-	MemberID    string `json:"memberId"`
-	Name        string `json:"name"`
-	Kind        string `json:"kind"` // document, image, data, file
-	MimeType    string `json:"mimeType"`
-	SizeBytes   int64  `json:"sizeBytes"`
-	FilePath    string `json:"filePath"`
-	ContentURL  string `json:"contentUrl,omitempty"`
-	PreviewText string `json:"previewText,omitempty"`
-	CreatedAt   string `json:"createdAt"`
+	ID            string `json:"id"`
+	ProjectID     string `json:"projectId"`
+	ThreadID      string `json:"threadId"`
+	MemberID      string `json:"memberId"`
+	Name          string `json:"name"`
+	Kind          string `json:"kind"` // document, image, data, file
+	MimeType      string `json:"mimeType"`
+	SizeBytes     int64  `json:"sizeBytes"`
+	FilePath      string `json:"filePath"`
+	SnapshotPath  string `json:"snapshotPath,omitempty"`
+	ThumbPath     string `json:"thumbPath,omitempty"`
+	ThumbMimeType string `json:"thumbMimeType,omitempty"`
+	ContentHash   string `json:"contentHash,omitempty"`
+	SourceURL     string `json:"sourceUrl,omitempty"`
+	ImageWidth    int    `json:"imageWidth,omitempty"`
+	ImageHeight   int    `json:"imageHeight,omitempty"`
+	ContentURL    string `json:"contentUrl,omitempty"`
+	PreviewText   string `json:"previewText,omitempty"`
+	CreatedAt     string `json:"createdAt"`
 }
 
 // Schedule is a scheduled task: a prompt an agent runs on a recurrence rule, the way Codex runs automations. A task
 // with ThreadID runs in that thread each time; one without starts a new thread in ProjectID for every run.
+// ReviewReason explains why a thread was surfaced into the Review queue.
+const (
+	ReviewReasonScheduledRun  = "scheduled_run"
+	ReviewReasonSnoozeWakeup  = "snooze_wakeup"
+	ReviewReasonSnoozeExpired = "snooze_expired"
+	// ReviewReasonSnoozeInterrupted is a snoozed thread that asked for approval, asked a question or failed.
+	ReviewReasonSnoozeInterrupted = "snooze_interrupted"
+)
+
+// WakeSnoozeForAttention ends the thread's snooze early because it now needs the member: it asked for approval,
+// asked a question or failed. The thread goes to Review with ReviewReasonSnoozeInterrupted. A turn that completes
+// never calls this, so a snoozed thread keeps working out of sight until its wake time. A schedule the snooze was
+// waiting on stays as it is and still runs. It reports whether the thread was snoozed.
+func (t *Thread) WakeSnoozeForAttention(now string) bool {
+	if t.SnoozedUntil == "" && t.SnoozedScheduleID == "" {
+		return false
+	}
+	if t.ArchivedAt != "" || t.SettledAt != "" {
+		return false
+	}
+	t.SnoozedUntil = ""
+	t.SnoozedScheduleID = ""
+	t.ReviewRequestedAt = now
+	t.ReviewReason = ReviewReasonSnoozeInterrupted
+	t.ReviewScheduleID = ""
+	t.ReviewRunID = ""
+	return true
+}
+
+// SchedulePurpose distinguishes normal recurring/one-shot routines from snooze-linked wakeup tasks.
+type SchedulePurpose string
+
+const (
+	SchedulePurposeRoutine      SchedulePurpose = ""
+	SchedulePurposeSnoozeWakeup SchedulePurpose = "snooze_wakeup"
+)
+
 type Schedule struct {
 	ID       string `json:"id"`
 	MemberID string `json:"memberId"`
@@ -716,6 +1276,8 @@ type Schedule struct {
 	ReasoningEffort ReasoningEffort `json:"reasoningEffort,omitempty"`
 	AccessMode      AccessMode      `json:"accessMode,omitempty"`
 	Enabled         bool            `json:"enabled"`
+	Purpose         SchedulePurpose `json:"purpose,omitempty"`
+	ReviewOnRun     *bool           `json:"reviewOnRun,omitempty"`
 	NextRunAt       string          `json:"nextRunAt,omitempty"`
 	LastRunAt       string          `json:"lastRunAt,omitempty"`
 	// Runs are the latest runs, newest first.
@@ -724,6 +1286,53 @@ type Schedule struct {
 	CreatedBy string `json:"createdBy"`
 	CreatedAt string `json:"createdAt"`
 	UpdatedAt string `json:"updatedAt"`
+}
+
+// EffectiveReviewOnRun reports whether runs of this schedule should surface the thread in the Review queue.
+// Explicit ReviewOnRun wins; otherwise snooze-wakeup and normal routines default to true, while high-frequency
+// minutely loops (interval < 15 minutes) default to false to avoid review queue noise.
+func (sc Schedule) EffectiveReviewOnRun() bool {
+	if sc.ReviewOnRun != nil {
+		return *sc.ReviewOnRun
+	}
+	if sc.Purpose == SchedulePurposeSnoozeWakeup || sc.OneShot {
+		return true
+	}
+	return !isHighFrequencyMinutelyRRule(sc.RRule)
+}
+
+func isHighFrequencyMinutelyRRule(rrule string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(rrule))
+	if upper == "" {
+		return false
+	}
+	isMinutely := false
+	interval := 1
+	for _, part := range strings.Split(upper, ";") {
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		switch kv[0] {
+		case "FREQ":
+			if kv[1] == "MINUTELY" {
+				isMinutely = true
+			}
+		case "INTERVAL":
+			var n int
+			for _, ch := range kv[1] {
+				if ch < '0' || ch > '9' {
+					n = 0
+					break
+				}
+				n = n*10 + int(ch-'0')
+			}
+			if n > 0 {
+				interval = n
+			}
+		}
+	}
+	return isMinutely && interval < 15
 }
 
 // ScheduleRun is one time a scheduled task ran or was skipped.
@@ -748,7 +1357,7 @@ const (
 const MaxScheduleRuns = 20
 
 type PluginConnection struct {
-	Provider     string   `json:"provider"` // google, slack, github, linear
+	Provider     string   `json:"provider"` // google, slack, github, linear, sneaky
 	Label        string   `json:"label"`
 	Connected    bool     `json:"connected"`
 	AccountLabel string   `json:"accountLabel,omitempty"`
@@ -769,14 +1378,15 @@ type GitFileChange struct {
 
 // GitDiffHunk is one @@ ... @@ section of a file's unified diff, directly applicable by git apply.
 type GitDiffHunk struct {
-	Index    int      `json:"index"`
-	Header   string   `json:"header"`
-	OldStart int      `json:"oldStart"`
-	OldLines int      `json:"oldLines"`
-	NewStart int      `json:"newStart"`
-	NewLines int      `json:"newLines"`
-	Patch    string   `json:"patch"`
-	Lines    []string `json:"lines"`
+	Index     int      `json:"index"`
+	Header    string   `json:"header"`
+	OldStart  int      `json:"oldStart"`
+	OldLines  int      `json:"oldLines"`
+	NewStart  int      `json:"newStart"`
+	NewLines  int      `json:"newLines"`
+	Patch     string   `json:"patch"`
+	Lines     []string `json:"lines"`
+	HunkProof string   `json:"hunkProof,omitempty"`
 }
 
 // GitFileDiff is a per-file unified diff with parsed hunks for hunk-level stage/unstage/discard.
@@ -946,6 +1556,19 @@ type GitPullRequest struct {
 	Checks       []GitCheckRun `json:"checks,omitempty"`
 }
 
+// GitPRSummary is one pull request of a repository's list, as the composer's #PR picker shows it.
+type GitPRSummary struct {
+	Number      int    `json:"number"`
+	Title       string `json:"title"`
+	State       string `json:"state"`
+	URL         string `json:"url"`
+	HeadRefName string `json:"headRefName,omitempty"`
+	BaseRefName string `json:"baseRefName,omitempty"`
+	Author      string `json:"author,omitempty"`
+	UpdatedAt   string `json:"updatedAt,omitempty"`
+	IsDraft     bool   `json:"isDraft,omitempty"`
+}
+
 // GitBranchDiff compares the active branch against its base branch (base...HEAD).
 type GitBranchDiff struct {
 	BaseBranch string          `json:"baseBranch"`
@@ -973,11 +1596,58 @@ type WorkspaceTreeEntry struct {
 
 // SkillItem represents a discoverable skill (SKILL.md) usable as a slash command or context guide.
 type SkillItem struct {
+	Slug        string `json:"slug,omitempty"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
-	Source      string `json:"source"` // global, project, builtin
+	Source      string `json:"source"`               // global, project, builtin
+	Scope       string `json:"scope,omitempty"`      // account, local, project
+	Editable    bool   `json:"editable,omitempty"`   // true for member account skills under members/<memberID>/skills
+	Shared      bool   `json:"shared,omitempty"`     // true when an account skill is opted in to org team visibility
+	AutoInvoke  bool   `json:"autoInvoke,omitempty"` // true when agents/Staff may auto-invoke the skill without `/slug`
 	Path        string `json:"path"`
+	UpdatedAt   string `json:"updatedAt,omitempty"` // RFC3339 timestamp of SKILL.md mtime
+	Body        string `json:"body,omitempty"`      // populated when includeBody=1
+	Content     string `json:"content,omitempty"`   // raw SKILL.md populated when includeBody=1
+}
+
+// SkillDetail represents a single skill's metadata and markdown instructions.
+type SkillDetail struct {
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Source      string `json:"source"`
+	Scope       string `json:"scope"`
+	Editable    bool   `json:"editable"`
+	Shared      bool   `json:"shared,omitempty"`
+	AutoInvoke  bool   `json:"autoInvoke,omitempty"`
+	Path        string `json:"path"`
+	UpdatedAt   string `json:"updatedAt,omitempty"`
+	Body        string `json:"body"`
 	Content     string `json:"content,omitempty"`
+}
+
+// TeamSkillItem represents an account skill shared by another member in the same organization.
+type TeamSkillItem struct {
+	Slug           string `json:"slug"`
+	Name           string `json:"name"`
+	Description    string `json:"description"`
+	OwnerMemberID  string `json:"ownerMemberId"`
+	OwnerName      string `json:"ownerName,omitempty"`
+	OwnerAvatarURL string `json:"ownerAvatarUrl,omitempty"`
+	UpdatedAt      string `json:"updatedAt,omitempty"`
+}
+
+// TeamSkillDetail represents a shared team member skill's metadata and full markdown body for preview and copy.
+type TeamSkillDetail struct {
+	Slug           string `json:"slug"`
+	Name           string `json:"name"`
+	Description    string `json:"description"`
+	OwnerMemberID  string `json:"ownerMemberId"`
+	OwnerName      string `json:"ownerName,omitempty"`
+	OwnerAvatarURL string `json:"ownerAvatarUrl,omitempty"`
+	UpdatedAt      string `json:"updatedAt,omitempty"`
+	Body           string `json:"body"`
+	Content        string `json:"content,omitempty"`
 }
 
 // MCPServerConfig represents one configured MCP server entry in the member's harness config.
@@ -1019,7 +1689,7 @@ const (
 	HarnessEngineNative    = "native"
 )
 
-// HarnessConfig exposes editable global/project AGENTS.md instructions, MCP servers, hooks, permissions,
+// HarnessConfig exposes editable global AGENTS.md instructions, MCP servers, hooks, permissions,
 // auto-compaction settings, network sandbox mode, and per-provider execution harness selection.
 type HarnessConfig struct {
 	AgentsMD           string                  `json:"agentsMd"`
@@ -1034,30 +1704,81 @@ type HarnessConfig struct {
 	NetworkSandbox     string                  `json:"networkSandbox,omitempty"` // inherit, restricted, open
 	ProviderHarnesses  map[string]string       `json:"providerHarnesses,omitempty"`
 	NativeCLIAvailable map[string]bool         `json:"nativeCliAvailable,omitempty"`
-	// OrchestratorModel selects the backing provider/model used when the user chooses the "orchestrator" model.
+	// OrchestratorModel selects the backing provider/model used when the user chooses the "orchestrator" model
+	// (always executed on morphcode's Go Morph Harness; agy direct OAuth is disallowed).
 	// WorkerDefaultModel optionally overrides the default worker model when the orchestrator omits a model argument.
-	// WorkerHarnesses configures per-provider worker execution ("morphcode" vs "native" CLI).
-	OrchestratorModel  string            `json:"orchestratorModel,omitempty"`
-	WorkerDefaultModel string            `json:"workerDefaultModel,omitempty"`
-	WorkerEffort       string            `json:"workerEffort,omitempty"`
-	WorkerHarnesses    map[string]string `json:"workerHarnesses,omitempty"`
+	// WorkerHarnesses configures per-provider worker execution ("morphcode" vs "native" CLI; agy is always "native").
+	OrchestratorModel    string            `json:"orchestratorModel,omitempty"`
+	WorkerDefaultModel   string            `json:"workerDefaultModel,omitempty"`
+	WorkerEffort         string            `json:"workerEffort,omitempty"`
+	WorkerHarnesses      map[string]string `json:"workerHarnesses,omitempty"`
+	DefaultModel         string            `json:"defaultModel,omitempty"`
+	DefaultEffortByModel map[string]string `json:"defaultEffortByModel,omitempty"`
+	// TitleAutoRefresh is whether threads are retitled on their own mid-conversation (a new issue, a compaction or a
+	// linked issue). Nil, the member never set it, means on.
+	TitleAutoRefresh *bool `json:"titleAutoRefresh,omitempty"`
+	// LinearAutoClose is whether archiving a thread moves its Linear issue to a completed state and bringing it back
+	// returns the issue. Nil, the member never set it, means on.
+	LinearAutoClose *bool `json:"linearAutoClose,omitempty"`
 }
 
 type StreamEvent struct {
-	Type      string        `json:"type"`
-	ThreadID  string        `json:"threadId"`
-	MessageID string        `json:"messageId,omitempty"`
-	Block     *TurnBlock    `json:"block,omitempty"`
-	Approval  *Approval     `json:"approval,omitempty"`
-	Question  *UserQuestion `json:"question,omitempty"`
-	Usage     *TokenUsage   `json:"usage,omitempty"`
+	Type         string               `json:"type"`
+	ThreadID     string               `json:"threadId"`
+	TurnID       string               `json:"turnId,omitempty"`
+	MessageID    string               `json:"messageId,omitempty"`
+	Block        *TurnBlock           `json:"block,omitempty"`
+	Approval     *Approval            `json:"approval,omitempty"`
+	Question     *UserQuestion        `json:"question,omitempty"`
+	Usage        *TokenUsage          `json:"usage,omitempty"`
+	AutoDecision *AutoRoutingDecision `json:"autoDecision,omitempty"`
 	// Message is the stored reply on done and error, and the turn so far on snapshot.
 	Message *Message `json:"message,omitempty"`
+	// UserMessage is the stored user request that started the turn (on user_message, snapshot, done, and error).
+	UserMessage *Message `json:"userMessage,omitempty"`
+	// PrevMessageID is the stored message ID immediately preceding the event's first appended message
+	// (UserMessage when present, otherwise Message). Empty when the message is the thread's first message.
+	PrevMessageID string `json:"prevMessageId,omitempty"`
+	// MessageCount is the thread's total stored message count right after the event's message(s) were persisted.
+	MessageCount int `json:"messageCount,omitempty"`
 	// Thread is the thread's state on ready, done and error.
-	Thread    *Thread `json:"thread,omitempty"`
-	Delta     string  `json:"delta,omitempty"`
-	Account   string  `json:"account,omitempty"`
-	Title     string  `json:"title,omitempty"`
-	Error     string  `json:"error,omitempty"`
-	Timestamp string  `json:"timestamp"`
+	Thread *Thread `json:"thread,omitempty"`
+	// Preview is the managed preview session on preview_open.
+	Preview   *PreviewSession `json:"preview,omitempty"`
+	Delta     string          `json:"delta,omitempty"`
+	Account   string          `json:"account,omitempty"`
+	Title     string          `json:"title,omitempty"`
+	Error     string          `json:"error,omitempty"`
+	Timestamp string          `json:"timestamp"`
+}
+
+// NextPromptFeedbackOutcome records how a member reacted to a suggested next prompt on their next turn.
+type NextPromptFeedbackOutcome string
+
+const (
+	NextPromptOutcomeExact   NextPromptFeedbackOutcome = "exact"
+	NextPromptOutcomeEdited  NextPromptFeedbackOutcome = "edited"
+	NextPromptOutcomeIgnored NextPromptFeedbackOutcome = "ignored"
+)
+
+// NextPromptFeedback is one implicit feedback pair captured when a member sends a follow-up after a suggestion.
+type NextPromptFeedback struct {
+	ID        string                    `json:"id"`
+	MemberID  string                    `json:"memberId"`
+	ThreadID  string                    `json:"threadId"`
+	ProjectID string                    `json:"projectId,omitempty"`
+	PrevReply string                    `json:"prevReply,omitempty"`
+	Suggested string                    `json:"suggested"`
+	Actual    string                    `json:"actual"`
+	Outcome   NextPromptFeedbackOutcome `json:"outcome"`
+	CreatedAt string                    `json:"createdAt"`
+}
+
+// NextPromptProfile holds the distilled per-member conversational rhythm and follow-up style guide.
+type NextPromptProfile struct {
+	MemberID      string `json:"memberId"`
+	Summary       string `json:"summary"`
+	SampleCount   int    `json:"sampleCount"`
+	FeedbackCount int    `json:"feedbackCount"`
+	UpdatedAt     string `json:"updatedAt"`
 }

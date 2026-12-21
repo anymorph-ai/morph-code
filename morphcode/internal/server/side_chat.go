@@ -75,12 +75,17 @@ func (s *Server) handleCreateSideChat(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Model           string                `json:"model"`
 		ReasoningEffort model.ReasoningEffort `json:"reasoningEffort"`
+		AccessMode      model.AccessMode      `json:"accessMode"`
 	}
 	if r.ContentLength != 0 {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json"})
 			return
 		}
+	}
+	accessMode := parent.AccessMode.Normalized()
+	if body.AccessMode != "" {
+		accessMode = body.AccessMode.Normalized()
 	}
 	side := model.Thread{
 		ProjectID:       parent.ProjectID,
@@ -91,7 +96,7 @@ func (s *Server) handleCreateSideChat(w http.ResponseWriter, r *http.Request) {
 		Model:           parent.Model,
 		Provider:        parent.Provider,
 		ExecutionTarget: parent.ExecutionTarget,
-		AccessMode:      model.AccessPlan,
+		AccessMode:      accessMode,
 		ReasoningEffort: parent.ReasoningEffort,
 		ServiceTier:     parent.ServiceTier,
 		Branch:          parent.Branch,
@@ -133,11 +138,14 @@ func (s *Server) handlePromoteSideChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	accessMode := model.AccessDefaultPermissions
+	if side.AccessMode != "" {
+		accessMode = side.AccessMode.Normalized()
+	}
 	var history []model.Message
 	parentTitle := ""
 	if parent, err := s.store.GetThread(side.ParentThreadID); err == nil {
-		if parent.AccessMode != "" {
-			accessMode = parent.AccessMode
+		if side.AccessMode == "" && parent.AccessMode != "" {
+			accessMode = parent.AccessMode.Normalized()
 		}
 		parentTitle = strings.TrimSpace(parent.Title)
 		history = sideKnownParentMessages(s.store.ListMessages(parent.ID), side.SideParentMessageID)

@@ -102,6 +102,7 @@ func TestTitleInstructionsFollowTheStyle(t *testing.T) {
 		{"", "", "put it first in brackets"},
 		{model.TitleStyleBracket, "", "[ENG-6911] 로컬 Mac 삭제 404 수정"},
 		{model.TitleStyleCustom, "[팀키 번호] 핵심 설명", "[팀키 번호] 핵심 설명"},
+		{model.TitleStyleCustom, "keyword only", "keyword only"},
 	} {
 		got, err := titleInstructions(tc.style, tc.format, "ENG-6911 로컬 Mac 삭제하면 404 뜨는거 고쳐줘")
 		if err != nil || !strings.Contains(got, tc.want) {
@@ -224,6 +225,136 @@ func TestMorphTitlerRefusesAnswersThatAreNotATitle(t *testing.T) {
 	}
 }
 
+// Custom title instructions put the member's rule first and support both templates and free-form style rules.
+func TestCustomTitleInstructionsSupportTemplatesAndStyleRules(t *testing.T) {
+	got, err := titleInstructions(model.TitleStyleCustom, "keyword only", "morph 앱 설정에서 Title Format 지정이 안 됨")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"HIGHEST PRIORITY",
+		"member's instruction wins",
+		"Member's format/instruction: keyword only",
+		"style rule or constraint",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("custom instructions missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "Write descriptive parts as short noun phrases") {
+		t.Errorf("custom instructions must not force full noun phrases over style rules:\n%s", got)
+	}
+}
+
+// The default and bracket styles lead with the issue key; a custom format has a place for one only when it names
+// it, and none when it is a style rule such as "keyword only" or says to leave the key out (ENG-7756).
+func TestTitleTakesIssueKeyFollowsTheFormat(t *testing.T) {
+	for _, tc := range []struct {
+		style  model.TitleStyle
+		format string
+		want   bool
+	}{
+		{"", "", true},
+		{model.TitleStyleSummary, "", true},
+		{model.TitleStyleBracket, "", true},
+		{model.TitleStyleRequest, "", false},
+		{model.TitleStyleCustom, "[팀키 번호] 핵심 설명", true},
+		{model.TitleStyleCustom, "[TEAM #] Brief summary", true},
+		{model.TitleStyleCustom, "[ENG-123] summary", true},
+		{model.TitleStyleCustom, "{issue} - {summary}", true},
+		{model.TitleStyleCustom, "Linear 티켓 번호 + 요약", true},
+		{model.TitleStyleCustom, "keyword only, include the issue key", true},
+		{model.TitleStyleCustom, "[KEY] summary", true},
+		{model.TitleStyleCustom, "keyword only", false},
+		{model.TitleStyleCustom, "English keywords only max up to three words without a verb", false},
+		{model.TitleStyleCustom, "English keywords only", false},
+		{model.TitleStyleCustom, "Korean <topic>", false},
+		{model.TitleStyleCustom, "summary, no issue key", false},
+		{model.TitleStyleCustom, "[Area] summary without ticket numbers", false},
+		{model.TitleStyleCustom, "이슈 키 없이 핵심 키워드만", false},
+		{model.TitleStyleCustom, "핵심 설명, 티켓 번호는 빼고", false},
+	} {
+		if got := TitleTakesIssueKey(tc.style, tc.format); got != tc.want {
+			t.Errorf("TitleTakesIssueKey(%q, %q) = %v, want %v", tc.style, tc.format, got, tc.want)
+		}
+	}
+}
+
+// A request that asks to leave issue keys out tells the title model so; other requests carry no such rule.
+func TestMorphTitlerLeavesIssueKeysOutWhenAsked(t *testing.T) {
+	for _, omit := range []bool{false, true} {
+		ts, _, bodies := titleServer(t, http.StatusOK, "VM Cost Planning")
+		if _, err := NewMorphTitler().GenerateTitle(context.Background(), TitleRequest{
+			MemberID:      "aaron",
+			Request:       "user: Azure ACA Job을 VM으로 옮기는 비용 검토",
+			Style:         model.TitleStyleCustom,
+			Format:        "English keywords only",
+			OmitIssueKeys: omit,
+			ServiceURL:    ts.URL,
+			ServiceToken:  "t",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		instructions := (<-bodies)["instructions"]
+		if got := strings.Contains(instructions, titleOmitIssueKeysRule); got != omit {
+			t.Errorf("OmitIssueKeys=%v: instructions carry the omit rule = %v:\n%s", omit, got, instructions)
+		}
+	}
+}
+
+// Refining a thread after its first reply passes the existing title so an already accurate title stays unchanged,
+// and returning that title verbatim is allowed even when it contains words from the title rules.
+func TestMorphTitlerIncludesCurrentTitleRuleWhenRefining(t *testing.T) {
+	ts, _, bodies := titleServer(t, http.StatusOK, "Korean Request Handling")
+	got, err := NewMorphTitler().GenerateTitle(context.Background(), TitleRequest{
+		MemberID:     "aaron",
+		Request:      "user: 도와줘\nassistant: 처리 완료",
+		Style:        model.TitleStyleCustom,
+		Format:       "English keywords only",
+		CurrentTitle: "Korean Request Handling",
+		ServiceURL:   ts.URL,
+		ServiceToken: "t",
+	})
+	if err != nil || got != "Korean Request Handling" {
+		t.Fatalf("GenerateTitle = %q, %v; want existing title kept", got, err)
+	}
+	instructions := (<-bodies)["instructions"]
+	if !strings.Contains(instructions, `Current title: "Korean Request Handling"`) {
+		t.Fatalf("refinement instructions missing CurrentTitle rule:\n%s", instructions)
+	}
+
+	ts2, _, bodies2 := titleServer(t, http.StatusOK, "VM Cost Planning")
+	if _, err := NewMorphTitler().GenerateTitle(context.Background(), TitleRequest{
+		MemberID:     "aaron",
+		Request:      "Azure VM 비용 검토",
+		Style:        model.TitleStyleCustom,
+		Format:       "English keywords only",
+		ServiceURL:   ts2.URL,
+		ServiceToken: "t",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains((<-bodies2)["instructions"], "Current title:") {
+		t.Fatalf("instructions must omit Current title rule when CurrentTitle is empty")
+	}
+}
+
+// Words explicitly written in a custom title format are allowed in the generated title.
+func TestMorphTitlerAllowsWordsFromCustomFormat(t *testing.T) {
+	ts, _, _ := titleServer(t, http.StatusOK, "Korean Sync Fix")
+	title, err := NewMorphTitler().GenerateTitle(context.Background(), TitleRequest{
+		MemberID:     "aaron",
+		Request:      "동기화 버그 수정해줘",
+		Style:        model.TitleStyleCustom,
+		Format:       "Korean <topic>",
+		ServiceURL:   ts.URL,
+		ServiceToken: "t",
+	})
+	if err != nil || title != "Korean Sync Fix" {
+		t.Fatalf("GenerateTitle = %q, %v; want Korean Sync Fix", title, err)
+	}
+}
+
 // Words a request uses itself may appear in its title.
 func TestMorphTitlerKeepsTheRequestsOwnWords(t *testing.T) {
 	ts, _, _ := titleServer(t, http.StatusOK, "Title Case Rule Fix (v1.2)")
@@ -245,5 +376,48 @@ func TestMorphTitlerFailsWithoutTheMorphServer(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "title_model_http_500") || !strings.Contains(err.Error(), "502") {
 		t.Fatalf("error %v, want the server's status and reason", err)
+	}
+}
+
+func TestMorphTitlerRetriesOnceWhenModelReturnsMultipleLines(t *testing.T) {
+	var attempts int
+	var instructionsSeen []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		attempts++
+		instructionsSeen = append(instructionsSeen, body["instructions"])
+		w.Header().Set("Content-Type", "application/json")
+		if attempts == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]string{"title": "Redpanda Retention\nOVH Bandwidth", "model": "gpt-6-luna"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"title": "OVH Bandwidth", "model": "gpt-6-luna"})
+	}))
+	t.Cleanup(ts.Close)
+
+	got, err := NewMorphTitler().GenerateTitle(context.Background(), TitleRequest{
+		MemberID:      "aaron",
+		Request:       "user: Redpanda retention and OVH bandwidth audit\nassistant: OVH bandwidth bottleneck confirmed",
+		Style:         model.TitleStyleCustom,
+		Format:        "English keywords only max up to three words without a verb",
+		OmitIssueKeys: true,
+		ServiceURL:    ts.URL,
+		ServiceToken:  "t",
+	})
+	if err != nil {
+		t.Fatalf("GenerateTitle failed on multi-line retry: %v", err)
+	}
+	if got != "OVH Bandwidth" {
+		t.Fatalf("GenerateTitle = %q, want OVH Bandwidth", got)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+	if !strings.Contains(instructionsSeen[0], "separate lines") {
+		t.Fatalf("first attempt custom instructions should forbid multi-line topic lists:\n%s", instructionsSeen[0])
+	}
+	if !strings.Contains(instructionsSeen[1], titleSingleLineRetryRule) {
+		t.Fatalf("retry instructions missing single-line retry rule:\n%s", instructionsSeen[1])
 	}
 }

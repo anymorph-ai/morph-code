@@ -37,6 +37,17 @@ var (
 		ForceAttemptHTTP2:     true,
 	}
 
+	// sharedMCPCallTransport mirrors sharedHTTPTransport pooling/HTTP2 settings without the 30s
+	// ResponseHeaderTimeout so slow MCP tool calls are governed by sharedMCPCallClient.Timeout (120s).
+	sharedMCPCallTransport = &http.Transport{
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 0,
+		ForceAttemptHTTP2:     true,
+	}
+
 	sharedMCPDiscoverClient = &http.Client{
 		Timeout:   15 * time.Second,
 		Transport: sharedHTTPTransport,
@@ -44,7 +55,7 @@ var (
 
 	sharedMCPCallClient = &http.Client{
 		Timeout:   120 * time.Second,
-		Transport: sharedHTTPTransport,
+		Transport: sharedMCPCallTransport,
 	}
 
 	sharedWebFetchClient = &http.Client{

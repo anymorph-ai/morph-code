@@ -149,10 +149,12 @@ func (s *Store) Snapshot(ctx context.Context, dir string) (Snapshot, error) {
 	if exceedsNestedRepos(top, limit) {
 		return Snapshot{}, fmt.Errorf("%s holds more than %d repositories and is too broad to snapshot", top, limit)
 	}
-	if repoTop, err := plainGit(ctx, top, "rev-parse", "--show-toplevel"); err == nil && repoTop != "" {
-		// A home folder or multi-repo parent folder kept in git would make every turn snapshot everything under it.
-		if repoTop != "/" && repoTop != home && !exceedsNestedRepos(repoTop, limit) {
-			top = repoTop
+	if !hasGitDir(top) {
+		if repoTop, err := plainGit(ctx, top, "rev-parse", "--show-toplevel"); err == nil && repoTop != "" {
+			// A home folder or multi-repo parent folder kept in git would make every turn snapshot everything under it.
+			if repoTop != "/" && repoTop != home && !exceedsNestedRepos(repoTop, limit) {
+				top = repoTop
+			}
 		}
 	}
 
@@ -223,13 +225,26 @@ func (s *Store) snapshotRoot(ctx context.Context, dir string) (Root, []string, [
 	listing := g
 	listing.index = userIndex
 	listing.ownedIndex = false
-	untrackedDirs, err := listing.run(ctx, nil, "ls-files", "--others", "--exclude-standard", "--directory", "-z")
-	if err != nil {
-		return Root{}, nil, nil, err
+	var (
+		untrackedDirs, untrackedFiles string
+		dirsErr, filesErr             error
+		lsWG                          sync.WaitGroup
+	)
+	lsWG.Add(2)
+	go func() {
+		defer lsWG.Done()
+		untrackedDirs, dirsErr = listing.run(ctx, nil, "ls-files", "--others", "--exclude-standard", "--directory", "-z")
+	}()
+	go func() {
+		defer lsWG.Done()
+		untrackedFiles, filesErr = listing.run(ctx, nil, "ls-files", "--others", "--exclude-standard", "-z")
+	}()
+	lsWG.Wait()
+	if dirsErr != nil {
+		return Root{}, nil, nil, dirsErr
 	}
-	untrackedFiles, err := listing.run(ctx, nil, "ls-files", "--others", "--exclude-standard", "-z")
-	if err != nil {
-		return Root{}, nil, nil, err
+	if filesErr != nil {
+		return Root{}, nil, nil, filesErr
 	}
 	plan := s.planExclusions(dir, splitNUL(untrackedDirs), splitNUL(untrackedFiles))
 
@@ -251,17 +266,29 @@ func (s *Store) snapshotRoot(ctx context.Context, dir string) (Root, []string, [
 	if _, err := g.run(ctx, &spec, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
 		return Root{}, nil, nil, err
 	}
-	tree, err := g.run(ctx, nil, "write-tree")
-	if err != nil {
-		return Root{}, nil, nil, err
+	var (
+		tree, staged       string
+		treeErr, stagedErr error
+		postWG             sync.WaitGroup
+	)
+	postWG.Add(2)
+	go func() {
+		defer postWG.Done()
+		tree, treeErr = g.run(ctx, nil, "write-tree")
+	}()
+	go func() {
+		defer postWG.Done()
+		// Submodules the repository tracks are followed as well.
+		staged, stagedErr = g.run(ctx, nil, "ls-files", "-s", "-z")
+	}()
+	postWG.Wait()
+	if treeErr != nil {
+		return Root{}, nil, nil, treeErr
+	}
+	if stagedErr != nil {
+		return Root{}, nil, nil, stagedErr
 	}
 	root.Tree = strings.TrimSpace(tree)
-
-	// Submodules the repository tracks are followed as well.
-	staged, err := g.run(ctx, nil, "ls-files", "-s", "-z")
-	if err != nil {
-		return Root{}, nil, nil, err
-	}
 	nested := plan.nested
 	for _, entry := range splitNUL(staged) {
 		meta, path, ok := strings.Cut(entry, "\t")
@@ -282,18 +309,17 @@ func (s *Store) openRoot(ctx context.Context, dir, store string) (Root, string, 
 	}
 	root := Root{Store: store}
 	if hasGitDir(dir) {
-		gitDir, err := plainGit(ctx, dir, "rev-parse", "--absolute-git-dir")
+		raw, err := plainGit(ctx, dir, "rev-parse", "--absolute-git-dir", "--git-common-dir", "--git-path", "index")
 		if err != nil {
 			return Root{}, "", err
 		}
-		common, err := plainGit(ctx, dir, "rev-parse", "--git-common-dir")
-		if err != nil {
-			return Root{}, "", err
+		parts := strings.Split(raw, "\n")
+		if len(parts) < 3 {
+			return Root{}, "", fmt.Errorf("git rev-parse returned %d lines, want 3", len(parts))
 		}
-		repoIndex, err := plainGit(ctx, dir, "rev-parse", "--git-path", "index")
-		if err != nil {
-			return Root{}, "", err
-		}
+		gitDir := strings.TrimSpace(parts[0])
+		common := strings.TrimSpace(parts[1])
+		repoIndex := strings.TrimSpace(parts[2])
 		root.GitDir = gitDir
 		root.Alternate = filepath.Join(absUnder(dir, common), "objects")
 		repoIndex = absUnder(dir, repoIndex)

@@ -487,10 +487,6 @@ func (s *Server) startTurn(lt *liveTurn, th model.Thread, memberID string, in mo
 			effort = model.EffortMedium
 		}
 	}
-	if th.IsSide() {
-		// A side chat stays read-only, whatever mode a request asks for.
-		accessMode = model.AccessPlan
-	}
 
 	earlier := s.store.ListMessages(th.ID)
 	notes, notesFrom := pendingNotes(lt.ctx, earlier)
@@ -647,21 +643,47 @@ func (s *Server) prepareTurn(lt *liveTurn, th model.Thread, proj model.Project, 
 	}
 	threadID := th.ID
 	settings := s.LoadHarnessSettings(memberID, th.ProjectID)
+	globalInstr := harness.ResolveGlobalInstructions(s.opts.DataRoot, memberID, true, "")
+	var historyImages []model.ImageInput
+	for _, msg := range s.store.ListMessages(th.ID) {
+		if msg.Role != "user" || msg.ID == userMsg.ID {
+			continue
+		}
+		for _, blk := range msg.Blocks {
+			if blk.Kind != model.BlockImage {
+				continue
+			}
+			if blk.FilePath != "" || blk.ImageURL != "" || blk.ArtifactID != "" {
+				historyImages = append(historyImages, model.ImageInput{
+					ID:       blk.ArtifactID,
+					Path:     blk.FilePath,
+					URL:      blk.ImageURL,
+					Name:     blk.Title,
+					MimeType: blk.MimeType,
+				})
+			}
+		}
+	}
 	req := harness.TurnRequest{
-		MemberID:                memberID,
-		ProjectID:               th.ProjectID,
-		WorkspacePath:           workDir,
-		ThreadID:                th.ID,
-		Prompt:                  prompt,
-		Images:                  slices.Concat(in.Images, attachedImages),
-		ModelID:                 modelID,
-		ExecutionTarget:         target,
-		AccessMode:              accessMode,
-		ReasoningEffort:         effort,
-		ServiceTier:             serviceTier,
-		DataRoot:                s.opts.DataRoot,
-		MCPConfigPath:           filepath.Join(s.memberStateRoot(memberID), "mcp.json"),
-		HistorySummary:          history,
+		MemberID:                 memberID,
+		ProjectID:                th.ProjectID,
+		WorkspacePath:            workDir,
+		ThreadID:                 th.ID,
+		Prompt:                   prompt,
+		Images:                   slices.Concat(in.Images, attachedImages),
+		HistoryImages:            historyImages,
+		ModelID:                  modelID,
+		ExecutionTarget:          target,
+		AccessMode:               accessMode.Normalized(),
+		ReasoningEffort:          effort,
+		ServiceTier:              serviceTier,
+		DataRoot:                 s.opts.DataRoot,
+		MCPConfigPath:            filepath.Join(s.memberStateRoot(memberID), "mcp.json"),
+		HistorySummary:           history,
+		GlobalInstructions:       globalInstr.Content,
+		GlobalInstructionsSource: globalInstr.SourcePath,
+		IncludeAmbientHomeSkills: true,
+		Unattended:               in.ScheduleID != "",
 		ApprovalHandler:         s.requestToolApprovalDecision,
 		ApprovalFeedbackHandler: s.requestToolApproval,
 		QuestionHandler:         s.requestInteractiveQuestion,

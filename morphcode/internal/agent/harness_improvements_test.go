@@ -52,12 +52,16 @@ func TestBuildSystemPromptPartsKeepsStaticPrefixImmutableAcrossTodosAndMode(t *t
 	}
 }
 
-func TestProviderAnthropicCustomOmitsCacheControlAndAppendsUncachedDynamicContext(t *testing.T) {
+func TestProviderAnthropicCustomOmitsOAuthHeadersAndAppendsUncachedDynamicContext(t *testing.T) {
 	var (
+		seenBeta     string
+		seenUA       string
 		seenToolName string
 		seenSystem   []any
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenBeta = r.Header.Get("anthropic-beta")
+		seenUA = r.Header.Get("User-Agent")
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		seenSystem, _ = body["system"].([]any)
@@ -79,7 +83,7 @@ func TestProviderAnthropicCustomOmitsCacheControlAndAppendsUncachedDynamicContex
 		CustomProviderID: "my-anthropic",
 		CustomProtocol:   model.ProtocolAnthropic,
 		WireModel:        "custom-claude",
-		BaseURL:          srv.URL,
+		BaseURL: srv.URL, APIKey: "test-key",
 		SystemPrompt:     "Static system rules.",
 		DynamicContext:   "Runtime state:\n- Date: 2026-12-07",
 		Messages:         []Message{{Role: RoleUser, Content: []ContentBlock{{Type: BlockText, Text: "hi"}}}},
@@ -88,11 +92,17 @@ func TestProviderAnthropicCustomOmitsCacheControlAndAppendsUncachedDynamicContex
 	if err != nil {
 		t.Fatalf("custom anthropic error: %v", err)
 	}
+	if seenBeta != "" {
+		t.Fatalf("expected no OAuth anthropic-beta header on custom provider, got %q", seenBeta)
+	}
+	if strings.Contains(seenUA, "claude-cli") {
+		t.Fatalf("expected no claude-cli User-Agent on custom provider, got %q", seenUA)
+	}
 	if seenToolName != "read" {
 		t.Fatalf("expected unprefixed tool name 'read' on custom provider, got %q", seenToolName)
 	}
 	if len(seenSystem) != 2 {
-		t.Fatalf("expected 2 system blocks (static + dynamic), got %d: %+v", len(seenSystem), seenSystem)
+		t.Fatalf("expected 2 system blocks (static + dynamic, no OAuth identity), got %d: %+v", len(seenSystem), seenSystem)
 	}
 	b0 := seenSystem[0].(map[string]any)
 	b1 := seenSystem[1].(map[string]any)
@@ -118,28 +128,25 @@ func TestProviderOpenAICompatPreservesProviderAndAttachesDynamicContext(t *testi
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		seenMessages, _ = body["messages"].([]any)
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"id\":\"cmpl_v1\",\"model\":\"compat-model\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: {\"id\":\"cmpl_v1\",\"model\":\"deepseek-v4.1-flash-eco\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	defer srv.Close()
 
 	client := NewProviderClient()
-	customProv := model.Provider("custom:my-openai")
 	res, err := client.StreamCompletion(context.Background(), LLMRequest{
-		Provider:         customProv,
-		CustomProviderID: "my-openai",
-		CustomProtocol:   model.ProtocolOpenAIChat,
-		WireModel:        "compat-model",
-		BaseURL:          srv.URL,
-		SystemPrompt:     "Static prompt",
-		DynamicContext:   "Runtime state:\n- Date: 2026-12-07",
-		Messages:         []Message{{Role: RoleUser, Content: []ContentBlock{{Type: BlockText, Text: "hello"}}}},
+		Provider:       model.ProviderDeepSeek,
+		WireModel:      "deepseek-v4.1-flash-eco",
+		BaseURL: srv.URL, APIKey: "test-key",
+		SystemPrompt:   "Static prompt",
+		DynamicContext: "Runtime state:\n- Date: 2026-12-07",
+		Messages:       []Message{{Role: RoleUser, Content: []ContentBlock{{Type: BlockText, Text: "hello"}}}},
 	}, StreamCallbacks{})
 	if err != nil {
-		t.Fatalf("openai-compat stream error: %v", err)
+		t.Fatalf("deepseek stream error: %v", err)
 	}
-	if res.Message.Provider != customProv {
-		t.Fatalf("expected %q, got %q", customProv, res.Message.Provider)
+	if res.Message.Provider != model.ProviderDeepSeek {
+		t.Fatalf("expected ProviderDeepSeek, got %q", res.Message.Provider)
 	}
 	if len(seenMessages) != 2 {
 		t.Fatalf("expected 2 messages (system + user), got %d", len(seenMessages))
@@ -154,7 +161,7 @@ func TestProviderOpenAICompatPreservesProviderAndAttachesDynamicContext(t *testi
 	}
 }
 
-func TestProviderCodexCachesStaticSystemInDeveloperMsgAndAppendsDynamicContextAtTail(t *testing.T) {
+func TestProviderCodexAppendsDynamicContextAtInputTail(t *testing.T) {
 	var (
 		seenInstructions string
 		seenInput        []any
@@ -174,8 +181,7 @@ func TestProviderCodexCachesStaticSystemInDeveloperMsgAndAppendsDynamicContextAt
 	_, err := client.StreamCompletion(context.Background(), LLMRequest{
 		Provider:       model.ProviderCodex,
 		WireModel:      "gpt-6.2-sol",
-		BaseURL:        srv.URL,
-		APIKey:         "sk-openai-test",
+		BaseURL: srv.URL, APIKey: "test-key",
 		SystemPrompt:   "Static Codex instructions",
 		DynamicContext: "Runtime state:\n- Git branch: feat/test",
 		Messages:       []Message{{Role: RoleUser, Content: []ContentBlock{{Type: BlockText, Text: "hi"}}}},
@@ -221,8 +227,7 @@ func TestCodexEffortSwitchPreservesRootEffortAndEmitsConfigurationUpdate(t *test
 			BaseRequest: LLMRequest{
 				Provider:        model.ProviderCodex,
 				WireModel:       "gpt-6.2-sol",
-				BaseURL:         srv.URL,
-				APIKey:          "sk-openai-test",
+				BaseURL: srv.URL, APIKey: "test-key",
 				SystemPrompt:    "Static Codex rules",
 				ReasoningEffort: effort,
 			},
@@ -484,17 +489,24 @@ func TestEditClosestBlockHintIndentPreservationAndStaleDetection(t *testing.T) {
 	if err := os.WriteFile(filePath, []byte(modifiedExternally), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	staleOut := editFn(context.Background(), env, json.RawMessage(`{"path":"sample.go","old_text":"bonjour ","new_text":"salut "}`))
+	// Old text the model remembers from before the external change no longer matches: the edit
+	// fails and tells the model the file changed since its last read.
+	staleOut := editFn(context.Background(), env, json.RawMessage(`{"path":"sample.go","old_text":"hello ","new_text":"salut "}`))
 	if !staleOut.IsError || !strings.Contains(staleOut.Text(), "modified externally") {
 		t.Fatalf("expected stale external-modification error, got: %+v", staleOut)
 	}
-	// Re-reading refreshes the tracker and allows the edit to succeed.
+	// Old text that matches the current content applies on top of the external change.
+	okOut := editFn(context.Background(), env, json.RawMessage(`{"path":"sample.go","old_text":"bonjour ","new_text":"salut "}`))
+	if okOut.IsError || !strings.Contains(okOut.Text(), "changed on disk since your last read") {
+		t.Fatalf("expected edit on current content to succeed with a note, got: %s", okOut.Text())
+	}
+	// Re-reading refreshes the tracker; later edits carry no stale note.
 	if out := readFn(context.Background(), env, json.RawMessage(`{"path":"sample.go"}`)); out.IsError {
 		t.Fatalf("re-read failed: %s", out.Text())
 	}
-	okOut := editFn(context.Background(), env, json.RawMessage(`{"path":"sample.go","old_text":"bonjour ","new_text":"salut "}`))
-	if okOut.IsError {
-		t.Fatalf("expected edit after re-read to succeed, got: %s", okOut.Text())
+	again := editFn(context.Background(), env, json.RawMessage(`{"path":"sample.go","old_text":"salut ","new_text":"hola "}`))
+	if again.IsError || strings.Contains(again.Text(), "changed on disk") {
+		t.Fatalf("expected clean edit after re-read, got: %s", again.Text())
 	}
 }
 
@@ -604,8 +616,7 @@ func TestAnthropicAdaptiveThinkingKeepsEffortChangeCacheStable(t *testing.T) {
 			WireModel:        tc.model,
 			CustomProviderID: tc.custom,
 			CustomProtocol:   model.ProtocolAnthropic,
-			BaseURL:          srv.URL,
-			APIKey:           "sk-ant-test",
+			BaseURL: srv.URL, APIKey: "test-key",
 			SystemPrompt:     "Static system.",
 			ReasoningEffort:  tc.effort,
 			Messages:         []Message{{Role: RoleUser, Content: []ContentBlock{{Type: BlockText, Text: "hi"}}}},

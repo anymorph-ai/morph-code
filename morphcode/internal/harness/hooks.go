@@ -32,6 +32,7 @@ type HookInvocation struct {
 	ProjectID     string
 	ThreadID      string
 	Provider      model.Provider
+	OSIsolation   bool
 	// ScopeFilter, when non-empty, runs only hooks of that scope (e.g. "project" for Claude turns whose
 	// global hooks already run natively via claude/settings.json).
 	ScopeFilter string
@@ -210,7 +211,7 @@ func parseHookBlockDecision(ctx context.Context, stdoutStr, stderrStr string, ru
 				reason = stdoutStr
 			}
 			if reason == "" {
-				reason = i18n.T(ctx, "하네스 훅(PreToolUse)이 실행을 차단했습니다 (exit 2).", "Execution blocked by harness hook (PreToolUse, exit 2).")
+				reason = i18n.T(ctx, "하네스 훅(PreToolUse)이 실행을 차단했습니다 (exit 2).", "Harness hook (PreToolUse) blocked execution (exit 2).")
 			}
 			return true, truncateStr(reason, 400)
 		}

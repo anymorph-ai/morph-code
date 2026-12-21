@@ -34,7 +34,7 @@ func hasClaudeNativeLongContext(id string) bool {
 }
 
 // ContextWindowForModel is the context window of a Morph Code model ID, with or without its provider prefix
-// ("claude/claude-sonnet-5-5", "gpt-6.2-sol", "gemini-2.5-pro", "deepseek-v4.1-flash"). It is the figure
+// ("claude/claude-sonnet-5-5", "gpt-6.2-sol", "agy/gemini-4-neon-high", "deepseek-v4.1-flash"). It is the figure
 // to use before a provider has reported its own.
 func ContextWindowForModel(modelID string) int64 {
 	id := strings.ToLower(strings.TrimSpace(modelID))
@@ -43,7 +43,7 @@ func ContextWindowForModel(modelID string) int64 {
 		return defaultContextWindow
 	case strings.Contains(id, "deepseek"):
 		return deepSeekContextWindow
-	case strings.Contains(id, "gemini"):
+	case strings.Contains(id, "gemini") || strings.HasPrefix(id, "agy/") || id == "agy":
 		return geminiContextWindow
 	case strings.Contains(id, "claude") || strings.Contains(id, "sonnet") || strings.Contains(id, "opus") || strings.Contains(id, "haiku"):
 		if strings.Contains(id, "[1m]") || strings.HasSuffix(id, "-1m") || hasClaudeNativeLongContext(id) {
@@ -58,8 +58,8 @@ func ContextWindowForModel(modelID string) int64 {
 
 // turnModelID is the model a turn runs, for its context window.
 func turnModelID(req TurnRequest) string {
-	if strings.TrimSpace(req.WireModel) != "" {
-		return req.WireModel
+	if wire := strings.TrimSpace(req.WireModel); wire != "" {
+		return wire
 	}
 	return req.ModelID
 }
@@ -99,7 +99,7 @@ func modelPriceFor(modelID string) modelPrice {
 		return modelPrice{}
 	case strings.Contains(id, "deepseek"):
 		return modelPrice{input: 0.28, output: 0.42}
-	case strings.Contains(id, "gemini"):
+	case strings.Contains(id, "gemini") || strings.HasPrefix(id, "agy/") || id == "agy":
 		if strings.Contains(id, "flash") || strings.Contains(id, "lite") {
 			return modelPrice{input: 0.5, output: 3}
 		}
@@ -113,6 +113,9 @@ func modelPriceFor(modelID string) modelPrice {
 	case strings.Contains(id, "gpt") || strings.Contains(id, "codex") || strings.HasPrefix(id, "o3") || strings.HasPrefix(id, "o4"):
 		if strings.Contains(id, "mini") {
 			return modelPrice{input: 0.25, output: 2}
+		}
+		if strings.Contains(id, "astra") {
+			return modelPrice{input: 8, output: 40}
 		}
 		return modelPrice{input: 1.75, output: 14}
 	}
@@ -161,7 +164,7 @@ func EstimateContextBreakdown(inputTokens, outputTokens, cacheReadTokens, cacheW
 }
 
 // fillUsageEstimates adds the estimated cost and context breakdown to a usage a provider reported without them.
-// InputTokens counts the cached input too, as Codex reports it, and cachedContext is the part
+// InputTokens counts the cached input too, as Codex and Antigravity report it, and cachedContext is the part
 // of the current context the prompt cache served.
 func fillUsageEstimates(usage *model.TokenUsage, modelID string, cachedContext int64, toolSteps int) {
 	if usage.TotalCostUSD == 0 {
@@ -183,4 +186,35 @@ func MorphAutoCompactThreshold(limit, window int64) int64 {
 		return 0
 	}
 	return min(limit, window*morphAutoCompactWindowSharePct/100)
+}
+
+// Economic auto-compaction ceilings in tokens when the user has not configured an explicit token limit.
+// These cap large-window models before long-prompt billing cliffs (e.g. DeepSeek 256K) and quadratic
+// context bloat while keeping ContextWindowForModel reporting the true raw model window.
+const (
+	deepSeekDefaultAutoCompactTokens int64 = 224_000
+	claude1MDefaultAutoCompactTokens int64 = 210_000
+	codexDefaultAutoCompactTokens    int64 = 208_000
+)
+
+// DefaultAutoCompactThresholdTokens returns the recommended economic auto-compaction ceiling in tokens
+// for modelID when no explicit user override is set. Returns 0 when the model should fall back to its
+// standard percentage threshold (e.g. 80% of 200K = 160K).
+func DefaultAutoCompactThresholdTokens(modelID string) int64 {
+	id := strings.ToLower(strings.TrimSpace(modelID))
+	switch {
+	case id == "":
+		return 0
+	case strings.Contains(id, "deepseek"):
+		return deepSeekDefaultAutoCompactTokens
+	case strings.Contains(id, "claude") || strings.Contains(id, "sonnet") || strings.Contains(id, "opus") || strings.Contains(id, "haiku"):
+		if strings.Contains(id, "[1m]") || strings.HasSuffix(id, "-1m") || hasClaudeNativeLongContext(id) {
+			return claude1MDefaultAutoCompactTokens
+		}
+		return 0
+	case strings.Contains(id, "gpt") || strings.Contains(id, "codex") || strings.HasPrefix(id, "o3") || strings.HasPrefix(id, "o4"):
+		return codexDefaultAutoCompactTokens
+	default:
+		return 0
+	}
 }

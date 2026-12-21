@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -25,12 +26,17 @@ import (
 // most this long and the turn then runs without a checkpoint.
 const checkpointTimeout = 30 * time.Second
 
-// Limits for the conversation an agent session gets when it starts without it: each message keeps its
-// opening part and the history keeps its most recent part. A note names at most noteFileLimit files.
+// Limits for the conversation an agent session gets when it starts without it: long messages keep both
+// their opening and closing parts (with a larger budget for the latest message so trailing conclusions and
+// follow-up proposals stay intact), and the combined history keeps its most recent part. A note names at
+// most noteFileLimit files.
 const (
-	historyMessageChars = 2000
-	historyChars        = 16000
-	noteFileLimit       = 20
+	historyMessageChars     = 2000
+	historyLastMessageChars = 6000
+	historyChars            = 16000
+	historyEllipsisKO       = "\n…(중략)…\n"
+	historyEllipsisEN       = "\n…(omitted)…\n"
+	noteFileLimit           = 20
 )
 
 func (s *Server) handleSteerThread(w http.ResponseWriter, r *http.Request) {
@@ -716,14 +722,17 @@ func (s *Server) revertMessages(msgs []model.Message) ([]string, []string, error
 
 // historySummary is a conversation as plain text, for an agent session that starts without it.
 func historySummary(ctx context.Context, msgs []model.Message) string {
-	var lines []string
+	type entry struct {
+		label string
+		text  string
+	}
+	entries := make([]entry, 0, len(msgs))
 	for _, m := range msgs {
 		if summary := compactSummaryText(m); summary != "" {
-			text := i18n.T(ctx, compactSummaryPrefix, compactSummaryPrefixEN) + "\n" + summary
-			if runes := []rune(text); len(runes) > historyMessageChars {
-				text = string(runes[:historyMessageChars]) + "…"
-			}
-			lines = append(lines, i18n.T(ctx, "참고: ", "Note: ")+text)
+			entries = append(entries, entry{
+				label: i18n.T(ctx, "참고: ", "Note: "),
+				text:  i18n.T(ctx, compactSummaryPrefix, compactSummaryPrefixEN) + "\n" + summary,
+			})
 			continue
 		}
 		if isCompactionMessage(m) {
@@ -731,11 +740,17 @@ func historySummary(ctx context.Context, msgs []model.Message) string {
 			continue
 		}
 		text := strings.TrimSpace(m.Content)
+		if m.Role == "user" {
+			if imgNote := imageSummaryNoteCtx(ctx, m.Blocks); imgNote != "" {
+				if text != "" {
+					text += "\n" + imgNote
+				} else {
+					text = imgNote
+				}
+			}
+		}
 		if text == "" {
 			continue
-		}
-		if runes := []rune(text); len(runes) > historyMessageChars {
-			text = string(runes[:historyMessageChars]) + "…"
 		}
 		label := "Morph: "
 		switch m.Role {
@@ -744,13 +759,65 @@ func historySummary(ctx context.Context, msgs []model.Message) string {
 		case "system":
 			label = i18n.T(ctx, "참고: ", "Note: ")
 		}
-		lines = append(lines, label+text)
+		entries = append(entries, entry{label: label, text: text})
+	}
+	ellipsis := i18n.T(ctx, historyEllipsisKO, historyEllipsisEN)
+	lines := make([]string, 0, len(entries))
+	for i, e := range entries {
+		limit := historyMessageChars
+		if i == len(entries)-1 {
+			limit = historyLastMessageChars
+		}
+		lines = append(lines, e.label+truncateHistoryText(e.text, limit, ellipsis))
 	}
 	history := strings.Join(lines, "\n\n")
 	if runes := []rune(history); len(runes) > historyChars {
 		history = "…" + string(runes[len(runes)-historyChars:])
 	}
 	return history
+}
+
+// truncateHistoryText keeps both the opening context and the closing conclusion/proposal of a long message.
+func truncateHistoryText(text string, limit int, ellipsis string) string {
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	ellipsisLen := len([]rune(ellipsis))
+	if limit <= ellipsisLen+1 {
+		return string(runes[:limit])
+	}
+	budget := limit - ellipsisLen
+	tailLen := (budget * 3) / 5
+	headLen := budget - tailLen
+	head := strings.TrimRight(string(runes[:headLen]), " \t\n\r")
+	tail := strings.TrimLeft(string(runes[len(runes)-tailLen:]), " \t\n\r")
+	return head + ellipsis + tail
+}
+
+// imageSummaryNoteCtx summarizes image blocks attached to a user request as a short note
+// so text-only history and handoff summaries retain image context (and never drop image-only turns).
+func imageSummaryNoteCtx(ctx context.Context, blocks []model.TurnBlock) string {
+	var names []string
+	for _, b := range blocks {
+		isImg := b.Kind == model.BlockImage ||
+			(b.Kind == model.BlockArtifact && (b.ArtifactKind == "image" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(b.MimeType)), "image/")))
+		if !isImg {
+			continue
+		}
+		name := strings.TrimSpace(b.Title)
+		if name == "" && strings.TrimSpace(b.FilePath) != "" {
+			name = filepath.Base(strings.TrimSpace(b.FilePath))
+		}
+		if name == "" {
+			name = i18n.T(ctx, "이미지", "image")
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return i18n.Tf(ctx, "[첨부 이미지: %s]", "[Attached image: %s]", strings.Join(names, ", "))
 }
 
 // pendingNotes joins the notes left after the conversation's last request or reply, such as a revert, which

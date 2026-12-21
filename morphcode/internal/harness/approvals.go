@@ -96,11 +96,7 @@ func (r TurnRequest) reportSession(provider model.Provider, sessionID, accountID
 }
 
 // denialMessage is what the agent reads when the member denies a tool call.
-func denialMessage(reason string) string {
-	return denialMessageCtx(context.Background(), reason)
-}
-
-func denialMessageCtx(ctx context.Context, reason string) string {
+func denialMessage(ctx context.Context, reason string) string {
 	if reason = strings.TrimSpace(reason); reason != "" {
 		return i18n.Tf(ctx, "사용자가 이 작업을 거절했습니다. 사유: %s", "The user declined this action. Reason: %s", reason)
 	}
@@ -167,7 +163,7 @@ func isPlainWord(s string) bool {
 }
 
 // diffPreviewFromInput builds a short unified-style preview of a file edit from a tool's input, covering the
-// field names Claude Code (old_string/new_string, content) and structured edit tools (TargetContent/ReplacementContent,
+// field names Claude Code (old_string/new_string, content) and Antigravity (TargetContent/ReplacementContent,
 // CodeContent) use.
 func diffPreviewFromInput(path string, input map[string]any) string {
 	oldText := firstStringField(input, "old_string", "TargetContent", "oldText")
