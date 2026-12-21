@@ -234,6 +234,13 @@ func TestTruncateMessagesDropsTheMessageAndEverythingAfter(t *testing.T) {
 	if left := reopened.ListMessages(th.ID); len(left) != 2 {
 		t.Fatalf("the truncation must be saved, got %+v", left)
 	}
+	updatedTh, err := reopened.GetThread(th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedTh.MessageRevision == 0 {
+		t.Fatalf("expected TruncateMessages to bump MessageRevision, got %d", updatedTh.MessageRevision)
+	}
 }
 
 // Each change to the workspace closes the channel the store handed out before it, so whoever follows the
@@ -432,16 +439,70 @@ func TestListMessagesPaginated(t *testing.T) {
 		{"", 10, "m1,m2,m3,m4,m5", false},
 	}
 	for _, c := range cases {
-		msgs, hasMore, total := st.ListMessagesPaginated("t1", c.before, c.limit)
-		if ids(msgs) != c.want || hasMore != c.hasMore || total != 5 {
-			t.Fatalf("before=%q limit=%d: got %q hasMore=%v total=%d", c.before, c.limit, ids(msgs), hasMore, total)
+		msgs, hasMore, total, invalidated := st.ListMessagesPaginated("t1", c.before, c.limit)
+		wantInvalidated := c.before == "unknown"
+		if ids(msgs) != c.want || hasMore != c.hasMore || total != 5 || invalidated != wantInvalidated {
+			t.Fatalf("before=%q limit=%d: got %q hasMore=%v total=%d invalidated=%v", c.before, c.limit, ids(msgs), hasMore, total, invalidated)
 		}
 	}
-	if msgs, hasMore, total := st.ListMessagesPaginated("none", "", 3); len(msgs) != 0 || hasMore || total != 0 {
-		t.Fatalf("unknown thread: %v %v %d", msgs, hasMore, total)
+	if msgs, hasMore, total, invalidated := st.ListMessagesPaginated("none", "", 3); len(msgs) != 0 || hasMore || total != 0 || invalidated {
+		t.Fatalf("unknown thread: %v %v %d %v", msgs, hasMore, total, invalidated)
 	}
 }
 
+func TestUpdateMessagePersistsRevisionWithoutReordering(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	st, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if st != nil {
+			st.Close()
+		}
+	}()
+	_, _ = st.CreateProject(model.Project{ID: "p1", MemberID: "member", Name: "Repo"})
+	_, _ = st.CreateThread(model.Thread{ID: "t1", ProjectID: "p1", MemberID: "member"})
+	for _, id := range []string{"older", "newer"} {
+		if _, err := st.AppendMessage(model.Message{ID: id, ThreadID: "t1", Role: "assistant", CreatedAt: "2025-01-01T00:00:00Z"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, _ := st.GetThread("t1")
+	changed := st.ChangedForMember("member")
+	for _, checkpoint := range []string{"first", "second"} {
+		if _, err := st.UpdateMessage("t1", "older", func(m *model.Message) {
+			m.CheckpointID = checkpoint
+			m.FileChanges = []model.GitFileChange{{Path: "edited.txt"}}
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-changed:
+	default:
+		t.Fatal("workspace subscribers were not notified")
+	}
+	check := func() {
+		t.Helper()
+		after, err := st.GetThread("t1")
+		if err != nil || after.MessageRevision != before.MessageRevision+2 || after.UpdatedAt != before.UpdatedAt {
+			t.Fatalf("thread revision = %d, updatedAt = %q, err = %v", after.MessageRevision, after.UpdatedAt, err)
+		}
+		msgs, hasMore, total, invalidated := st.ListMessagesPaginated("t1", "newer", 1)
+		if len(msgs) != 1 || hasMore || total != 2 || invalidated || msgs[0].ID != "older" ||
+			msgs[0].CreatedAt != "2025-01-01T00:00:00Z" || msgs[0].CheckpointID != "second" || len(msgs[0].FileChanges) != 1 {
+			t.Fatalf("unexpected message page: %+v, %v, %d, %v", msgs, hasMore, total, invalidated)
+		}
+	}
+	check()
+	st.Close()
+	st, err = NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
 func TestLazyMessageCacheEvictionAndReload(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "state.db")
 	st, err := NewStore(dbPath)
@@ -504,12 +565,12 @@ func TestLazyMessageCacheEvictionAndReload(t *testing.T) {
 	// Reading all threads keeps cache bounded while returning accurate data for every thread.
 	for i := 0; i < totalThreads; i++ {
 		tid := fmt.Sprintf("th-%02d", i)
-		msgs, hasMore, total := reopened.ListMessagesPaginated(tid, "", 2)
+		msgs, hasMore, total, invalidated := reopened.ListMessagesPaginated(tid, "", 2)
 		wantTotal := 3
 		if i == 0 {
 			wantTotal = 4
 		}
-		if len(msgs) != 2 || !hasMore || total != wantTotal {
+		if len(msgs) != 2 || !hasMore || total != wantTotal || invalidated {
 			t.Fatalf("thread %s paginated mismatch: len=%d hasMore=%v total=%d", tid, len(msgs), hasMore, total)
 		}
 	}
@@ -527,6 +588,64 @@ func TestLazyMessageCacheEvictionAndReload(t *testing.T) {
 	}
 	if left := reopened.ListMessages("th-00"); len(left) != 2 {
 		t.Fatalf("expected 2 remaining messages after truncate, got %d", len(left))
+	}
+}
+
+func TestStoreNormalizesAccessModeOnWriteAndReload(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+	st, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := st.CreateProject(model.Project{MemberID: "aaron", Name: "morph"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, err := st.CreateThread(model.Thread{
+		MemberID:   "aaron",
+		ProjectID:  proj.ID,
+		Title:      "alias create",
+		AccessMode: model.AccessMode("full"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th.AccessMode != model.AccessFullAccess {
+		t.Fatalf("CreateThread accessMode = %q, want %q", th.AccessMode, model.AccessFullAccess)
+	}
+
+	patched, err := st.MarkThread(th.ID, func(t *model.Thread) {
+		t.AccessMode = model.AccessMode("bogus_mode")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patched.AccessMode != model.AccessDefaultPermissions {
+		t.Fatalf("MarkThread accessMode = %q, want %q", patched.AccessMode, model.AccessDefaultPermissions)
+	}
+
+	// Simulate an already-persisted legacy row with raw accessMode "full" in SQLite.
+	if _, err := st.db.Exec(
+		`UPDATE threads SET payload = json_set(payload, '$.accessMode', 'full') WHERE id = ?`,
+		th.ID,
+	); err != nil {
+		t.Fatalf("seed legacy accessMode: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	loaded, err := reopened.GetThread(th.ID)
+	if err != nil {
+		t.Fatalf("thread %s missing after reload: %v", th.ID, err)
+	}
+	if loaded.AccessMode != model.AccessFullAccess {
+		t.Fatalf("reloaded accessMode = %q, want %q", loaded.AccessMode, model.AccessFullAccess)
 	}
 }
 

@@ -201,6 +201,10 @@ type TurnRequest struct {
 	ForceFreshSession bool
 	// EphemeralSession runs the turn in an isolated one-off session without reading or persisting cached state.
 	EphemeralSession bool
+	// AutoContext carries thread history for Auto model routing when ModelID is "auto".
+	AutoContext *AutoRouteContext
+	// AutoDecision records the resolved Pareto Auto routing decision for this turn (read-only subagent offload).
+	AutoDecision *model.AutoRoutingDecision
 }
 
 func (r TurnRequest) currentProjectEnv() map[string]string {
@@ -255,6 +259,7 @@ type TurnResult struct {
 	PlanApprovedClearContext bool
 	ApprovedPlan             string
 	TargetAccessMode         model.AccessMode
+	AutoDecision             *model.AutoRoutingDecision
 }
 
 type EmitFunc func(ev model.StreamEvent)
@@ -1732,10 +1737,20 @@ func (c *CodexAppServerAdapter) handleCodexElicitation(state *codexTurnState, cl
 		_ = client.Respond(id, map[string]any{"action": "decline"})
 		return
 	}
+	content := encodeMCPElicitationAnswers(questions, otherFields, resp.Answers)
+	appendAgyAttachmentNote(content, resp.Attachments)
 	_ = client.Respond(id, map[string]any{
 		"action":  "accept",
-		"content": encodeMCPElicitationAnswers(questions, otherFields, resp.Answers),
+		"content": content,
 	})
+}
+
+// appendAgyAttachmentNote exposes attached files to elicitation consumers without dropping them.
+func appendAgyAttachmentNote(content map[string]any, atts []model.QuestionAttachment) {
+	if content == nil || len(atts) == 0 {
+		return
+	}
+	content["attachments"] = model.FormatQuestionAttachmentsNote(atts)
 }
 
 func parseMCPElicitationSchema(props map[string]json.RawMessage) ([]model.QuestionItem, map[string]string) {
@@ -2041,6 +2056,14 @@ func (c *CodexAppServerAdapter) handleCodexUserInput(state *codexTurnState, clie
 		if len(cleaned) > 0 {
 			answers[q.ID] = map[string]any{"answers": cleaned}
 		}
+	}
+	if note := model.FormatQuestionAttachmentsNote(resp.Attachments); note != "" && len(items) > 0 {
+		first := items[0].ID
+		var existing []string
+		if m, ok := answers[first].(map[string]any); ok {
+			existing, _ = m["answers"].([]string)
+		}
+		answers[first] = map[string]any{"answers": append(existing, note)}
 	}
 	_ = client.Respond(id, map[string]any{"answers": answers})
 }
@@ -2629,13 +2652,33 @@ func buildCodexItemBlock(item map[string]any, defaultStatus string) *model.TurnB
 		toolKind := model.ToolKindOther
 		toolProvider := ""
 		if serverName == PluginsServerName {
-			if toolName != "" {
+			args, _ := item["arguments"].(map[string]any)
+			pluginTool, effArgs, _ := unwrapMorphPluginCall("mcp__"+PluginsServerName+"__"+toolName, "", args)
+			if pluginTool == "" {
+				pluginTool = toolName
+			}
+			pLabel, pKind, pProv := describeMorphPluginTool(pluginTool, effArgs)
+			if pLabel != "" {
+				title = pLabel
+			} else if toolName != "" {
 				title = humanizeRawToolLabel(toolName, toolName)
+			}
+			if pKind != "" {
+				toolKind = pKind
+			}
+			if pProv != "" {
+				toolProvider = pProv
 			}
 		} else if isBrowserTool(serverName, toolName) {
 			toolKind = model.ToolKindBrowser
 		} else if isAgentTool(serverName, toolName) {
 			toolKind = model.ToolKindAgent
+		}
+		rawOut := extractToolOutputText(item["result"], nil)
+		args, _ := item["arguments"].(map[string]any)
+		fullToolName := toolName
+		if serverName != "" {
+			fullToolName = "mcp__" + serverName + "__" + toolName
 		}
 		return &model.TurnBlock{
 			ID:           "blk-" + sanitizeIdentifier(itemID),
@@ -2644,8 +2687,9 @@ func buildCodexItemBlock(item map[string]any, defaultStatus string) *model.TurnB
 			ToolName:     toolName,
 			ToolKind:     toolKind,
 			ToolProvider: toolProvider,
+			ToolPreview:  extractToolPreview(fullToolName, title, args, rawOut, status),
 			Title:        title,
-			Content:      truncateStr(extractToolOutputText(item["result"], nil), 4000),
+			Content:      truncateStr(rawOut, 4000),
 			Status:       status,
 		}
 	case "collabAgentToolCall":
@@ -2866,6 +2910,168 @@ type Orchestrator struct {
 	Providers         *router.ProviderStore
 	Adapters          map[model.Provider]Adapter
 	NativeCLIAdapters map[model.Provider]Adapter
+	AutoClassifier    AutoClassifier
+}
+
+// NativeCLIAvailabilityGen returns a monotonic counter bumped whenever native CLI detection refreshes.
+func NativeCLIAvailabilityGen() uint64 {
+	return nativeCLIGen.Load()
+}
+
+var nativeCLIGen atomic.Uint64
+
+// NativeCLIAvailable reports whether the official native CLI adapter for provider is available on disk.
+func (o *Orchestrator) NativeCLIAvailable(provider model.Provider) bool {
+	if o == nil {
+		return false
+	}
+	if provider == model.ProviderAgy {
+		a, ok := o.selectAdapter(provider, TurnRequest{})
+		return ok && a != nil && DetectNativeCLIAvailability()[string(provider)]
+	}
+	a := o.NativeCLIAdapters[provider]
+	return a != nil && DetectNativeCLIAvailability()[string(provider)]
+}
+
+func (o *Orchestrator) canRunProvider(provider model.Provider, req TurnRequest) bool {
+	if o == nil {
+		return false
+	}
+	adapter, ok := o.selectAdapter(provider, req)
+	if !ok || adapter == nil {
+		return false
+	}
+	cliAvail := DetectNativeCLIAvailability()
+	if provider == model.ProviderAgy {
+		return cliAvail[string(provider)]
+	}
+	if o.Providers != nil && o.Providers.HasAPIKey(provider) {
+		return true
+	}
+	if provider == model.ProviderClaude || provider == model.ProviderCodex {
+		return cliAvail[string(provider)]
+	}
+	return false
+}
+
+// UsesSameNativeSession reports whether switching from prevProvider to nextProvider keeps the
+// thread inside the same built-in Go NativeAdapter session.
+func (o *Orchestrator) UsesSameNativeSession(prevProvider, nextProvider model.Provider, req TurnRequest) bool {
+	if o == nil || prevProvider == "" || nextProvider == "" {
+		return false
+	}
+	prevAdapter, ok1 := o.selectAdapter(prevProvider, req)
+	nextAdapter, ok2 := o.selectAdapter(nextProvider, req)
+	if !ok1 || !ok2 || prevAdapter == nil || prevAdapter != nextAdapter {
+		return false
+	}
+	_, isNative := prevAdapter.(*NativeAdapter)
+	return isNative
+}
+
+// CheckModelAvailability validates whether targetModel can run locally before interrupting an active turn.
+func (o *Orchestrator) CheckModelAvailability(ctx context.Context, req TurnRequest, targetModel string) error {
+	if o == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(targetModel)
+	if trimmed == "" {
+		return nil
+	}
+	low := strings.ToLower(trimmed)
+	if low == "auto" || low == "combo/auto" {
+		for _, p := range []model.Provider{model.ProviderAgy, model.ProviderClaude, model.ProviderCodex, model.ProviderDeepSeek} {
+			if o.canRunProvider(p, req) {
+				return nil
+			}
+		}
+		if o.Providers == nil && (len(o.Adapters) > 0 || len(o.NativeCLIAdapters) > 0) {
+			return nil
+		}
+		return fmt.Errorf("%s", i18n.T(ctx, "가용한 AI 엔진이 없습니다. CLI를 설치하거나 설정에서 API 키를 입력해 주세요", "No available AI engine. Install a CLI or configure an API key in Settings"))
+	}
+	if low == model.ModelOrchestrator {
+		resolved := o.resolveOrchestratorRequest(TurnRequest{
+			MemberID:          req.MemberID,
+			ModelID:           model.ModelOrchestrator,
+			OrchestratorModel: req.OrchestratorModel,
+			ProviderHarnesses: req.ProviderHarnesses,
+			IsOrchestrator:    true,
+		})
+		return o.CheckModelAvailability(ctx, resolved, resolved.ModelID)
+	}
+	if o.Providers != nil {
+		if _, _, matched := o.Providers.MatchModel(trimmed); matched {
+			if o.findNativeAdapter() == nil {
+				return fmt.Errorf("%s", i18n.T(ctx, "커스텀 프로바이더 어댑터를 사용할 수 없습니다", "Custom provider adapter is unavailable"))
+			}
+			return nil
+		}
+	}
+	provider, _ := router.ResolveModelProvider(trimmed, "")
+	adapter, ok := o.selectAdapter(provider, req)
+	if !ok || adapter == nil {
+		return fmt.Errorf("%s", i18n.Tf(ctx, "%s 모델 어댑터가 설정되어 있지 않습니다", "No adapter configured for %s", provider))
+	}
+	if o.Providers != nil && !o.canRunProvider(provider, req) {
+		return fmt.Errorf("%s", i18n.Tf(ctx, "%s 엔진이 설정되어 있지 않습니다", "%s engine is not configured", provider))
+	}
+	return nil
+}
+
+// ResolveAutoTurn selects the concrete provider, wire model, and effort for an "auto" TurnRequest.
+func (o *Orchestrator) ResolveAutoTurn(ctx context.Context, req TurnRequest) (AutoRouteSelection, error) {
+	canRun := func(p model.Provider) bool { return o.canRunProvider(p, req) }
+	if o.Providers == nil {
+		canRun = func(p model.Provider) bool {
+			a, ok := o.selectAdapter(p, req)
+			return ok && a != nil
+		}
+	}
+	sel, ok := SelectAutoRoute(ctx, AutoRouteInput{
+		MemberID:    req.MemberID,
+		ThreadID:    req.ThreadID,
+		Prompt:      req.Prompt,
+		ImagesCount: len(req.Images),
+		AccessMode:  req.AccessMode,
+		AutoContext: req.AutoContext,
+		CanRun:      canRun,
+		Classifier:  o.AutoClassifier,
+	})
+	if !ok {
+		return AutoRouteSelection{}, fmt.Errorf("%s", i18n.T(ctx, "가용한 AI 엔진이 없습니다. CLI를 설치하거나 설정에서 API 키를 입력해 주세요", "No available AI engine. Install a CLI or configure an API key in Settings"))
+	}
+	return sel, nil
+}
+
+// DeferredSnapshotAdapter is implemented by adapters that guarantee they call req.WaitPreTurnSnapshot()
+// before performing any workspace mutation, allowing the server to overlap git snapshotting with session
+// setup and first-token LLM latency.
+type DeferredSnapshotAdapter interface {
+	SupportsDeferredPreTurnSnapshot() bool
+}
+
+// SupportsDeferredPreTurnSnapshot reports whether the adapter selected for req guarantees calling
+// req.WaitPreTurnSnapshot() before any workspace mutation.
+func (o *Orchestrator) SupportsDeferredPreTurnSnapshot(req TurnRequest) bool {
+	if o == nil {
+		return false
+	}
+	req = o.resolveOrchestratorRequest(req)
+	if o.Providers != nil {
+		if _, _, matched := o.Providers.MatchModel(req.ModelID); matched {
+			return o.findNativeAdapter() != nil
+		}
+	}
+	provider, _ := router.ResolveModelProvider(req.ModelID, req.Prompt)
+	adapter, ok := o.selectAdapter(provider, req)
+	if !ok || adapter == nil {
+		return false
+	}
+	if d, ok := adapter.(DeferredSnapshotAdapter); ok {
+		return d.SupportsDeferredPreTurnSnapshot()
+	}
+	return false
 }
 
 func (o *Orchestrator) allUniqueAdapters() []Adapter {
@@ -2943,15 +3149,19 @@ func (o *Orchestrator) selectAdapter(provider model.Provider, req TurnRequest) (
 			return na, true
 		}
 	}
+	explicitHarness := ""
 	if req.ProviderHarnesses != nil {
-		if strings.EqualFold(strings.TrimSpace(req.ProviderHarnesses[string(provider)]), model.HarnessEngineNative) {
+		explicitHarness = strings.ToLower(strings.TrimSpace(req.ProviderHarnesses[string(provider)]))
+		if explicitHarness == model.HarnessEngineNative {
 			if a, ok := o.NativeCLIAdapters[provider]; ok && a != nil {
 				return a, true
 			}
 		}
 	}
-	// If no API key is configured for Claude/Codex, automatically prefer the user's local official CLI when available.
-	if (provider == model.ProviderClaude || provider == model.ProviderCodex) &&
+	// If no API key is configured for Claude/Codex (and the caller did not explicitly request Morph Code's built-in harness),
+	// automatically prefer the user's local official CLI when available.
+	if explicitHarness != model.HarnessEngineMorphcode &&
+		(provider == model.ProviderClaude || provider == model.ProviderCodex) &&
 		(o.Providers == nil || !o.Providers.HasAPIKey(provider)) {
 		if a, ok := o.NativeCLIAdapters[provider]; ok && a != nil {
 			return a, true
@@ -3015,6 +3225,14 @@ func (o *Orchestrator) applyEndpoint(req *TurnRequest, provider model.Provider, 
 }
 
 func (o *Orchestrator) Dispatch(ctx context.Context, req TurnRequest, emit EmitFunc) (*TurnResult, error) {
+	if req.IsInternalMemory {
+		req.AccessMode = model.AccessPlan
+		req.UseExclusiveMCP = true
+		req.ExclusiveMCPServers = nil
+		req.HookRunner = nil
+		req.ThreadID = ""
+		req.IsOrchestrator = false
+	}
 	req = o.resolveOrchestratorRequest(req)
 	if req.ResolveEndpoint == nil && o.Providers != nil {
 		req.ResolveEndpoint = o.Providers.ResolveEndpoint
@@ -3054,7 +3272,40 @@ func (o *Orchestrator) Dispatch(ctx context.Context, req TurnRequest, emit EmitF
 		}
 	}
 
-	provider, wireModel := router.ResolveModelProvider(req.ModelID, req.Prompt)
+	var provider model.Provider
+	var wireModel string
+	if isAutoModelID(req.ModelID) {
+		if req.AutoDecision != nil && req.Provider != "" && req.WireModel != "" && o.canRunProvider(req.Provider, req) {
+			provider = req.Provider
+			wireModel = req.WireModel
+			if req.AutoDecision.Effort.Valid() {
+				req.ReasoningEffort = req.AutoDecision.Effort
+			}
+		} else {
+			sel, selErr := o.ResolveAutoTurn(ctx, req)
+			if selErr != nil {
+				return nil, selErr
+			}
+			provider = sel.Provider
+			wireModel = sel.WireModel
+			if sel.Effort.Valid() {
+				req.ReasoningEffort = sel.Effort
+			}
+			dec := sel.Decision
+			req.AutoDecision = &dec
+		}
+		if emit != nil && req.AutoDecision != nil {
+			dec := *req.AutoDecision
+			emit(model.StreamEvent{
+				Type:         "auto_routed",
+				ThreadID:     req.ThreadID,
+				AutoDecision: &dec,
+				Timestamp:    time.Now().UTC().Format(time.RFC3339),
+			})
+		}
+	} else {
+		provider, wireModel = router.ResolveModelProvider(req.ModelID, req.Prompt)
+	}
 	req.Provider = provider
 	req.WireModel = wireModel
 	o.applyEndpoint(&req, provider, req.CustomProviderID)
@@ -3073,7 +3324,17 @@ func (o *Orchestrator) Dispatch(ctx context.Context, req TurnRequest, emit EmitF
 		req.ResumeSessionID = ""
 	}
 
-	return adapter.RunTurn(ctx, req, emit)
+	res, runErr := adapter.RunTurn(ctx, req, emit)
+	if res != nil {
+		if res.Provider == "" {
+			res.Provider = provider
+		}
+		if req.AutoDecision != nil && res.AutoDecision == nil {
+			dec := *req.AutoDecision
+			res.AutoDecision = &dec
+		}
+	}
+	return res, runErr
 }
 
 // Steer adds input to the thread's running turn through the adapter running it, when that adapter can take

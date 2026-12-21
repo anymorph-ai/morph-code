@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
@@ -546,7 +547,7 @@ func findCLISessionFile(home, provider, sessionID string) (string, error) {
 // memberCLIHome is the folder Morph runs provider's CLI with for the member: the CLAUDE_CONFIG_DIR or CODEX_HOME
 // its turns use, and so the folder that holds the sessions Morph resumes.
 func (s *Server) memberCLIHome(memberID, provider string) string {
-	return filepath.Join(s.memberStateRoot(memberID), provider)
+	return filepath.Join(harness.MemberStateRoot(s.opts.DataRoot, memberID), provider)
 }
 
 // claudeProjectDirName is the folder name Claude Code keeps a working folder's sessions under: the path with every
@@ -696,6 +697,9 @@ func (s *Server) handleImportCLISession(w http.ResponseWriter, r *http.Request) 
 			WorkspacePath: cwd,
 			DefaultTarget: model.TargetLocal,
 		}
+		if s.isLocalMacBridge() {
+			fresh.RepoURL = folderRepoURL(r.Context(), cwd)
+		}
 		proj, err = s.store.CreateProject(fresh)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -705,7 +709,7 @@ func (s *Server) handleImportCLISession(w http.ResponseWriter, r *http.Request) 
 	// The same session imported again opens the thread it was imported into. A side chat's session is the side chat's
 	// own, so importing it makes a thread of it.
 	for _, th := range s.store.ListThreads(memberID, proj.ID) {
-		if th.ProviderSessions[provider] == sessionID && th.ArchivedAt == "" && !th.IsSide() {
+		if th.ProviderSessions[provider] == sessionID && th.ArchivedAt == "" && !th.IsHiddenChild() {
 			writeJSON(w, http.StatusOK, map[string]any{"project": proj, "thread": th, "messages": s.store.ListMessages(th.ID), "existing": true})
 			return
 		}
@@ -730,7 +734,7 @@ func (s *Server) handleImportCLISession(w http.ResponseWriter, r *http.Request) 
 		TitleStyle:       model.TitleStyleRequest,
 	}, "")
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeThreadError(w, err)
 		return
 	}
 	turns := parsed.turns
@@ -807,11 +811,16 @@ func (s *Server) cliHandoff(ctx context.Context, th model.Thread, cwd, memberID 
 		if sessionID == "" {
 			continue
 		}
+		home := s.memberCLIHome(memberID, provider)
 		var command string
 		if provider == "claude" {
-			command = "cd " + shellQuote(cwd) + " && claude --resume " + shellQuote(sessionID)
+			prefix := "CLAUDE_CONFIG_DIR=" + shellQuote(home)
+			if base := strings.TrimRight(strings.TrimSpace(s.opts.ProxyBaseURL), "/"); base != "" {
+				prefix += " ANTHROPIC_BASE_URL=" + shellQuote(base+"/proxy/anthropic") + " ANTHROPIC_AUTH_TOKEN=morphcode-passthrough"
+			}
+			command = "cd " + shellQuote(cwd) + " && " + prefix + " claude --resume " + shellQuote(sessionID)
 		} else {
-			command = "cd " + shellQuote(cwd) + " && codex resume " + shellQuote(sessionID)
+			command = "cd " + shellQuote(cwd) + " && CODEX_HOME=" + shellQuote(home) + " codex resume " + shellQuote(sessionID)
 		}
 		return model.CLISessionHandoff{Provider: provider, SessionID: sessionID, Cwd: cwd, Command: command, Available: true}
 	}
@@ -820,12 +829,12 @@ func (s *Server) cliHandoff(ctx context.Context, th model.Thread, cwd, memberID 
 	case model.ProviderClaude:
 		handoff.Reason = i18n.T(ctx,
 			"아직 이 작업의 Claude 세션이 없습니다. 메시지를 한 번 보낸 뒤 다시 시도하세요.",
-			"No Claude session exists for this thread yet. Send a message first and try again.",
+			"This thread does not have a Claude session yet. Send a message first and try again.",
 		)
 	case model.ProviderCodex:
 		handoff.Reason = i18n.T(ctx,
 			"아직 이 작업의 Codex 세션이 없습니다. 메시지를 한 번 보낸 뒤 다시 시도하세요.",
-			"No Codex session exists for this thread yet. Send a message first and try again.",
+			"This thread does not have a Codex session yet. Send a message first and try again.",
 		)
 	default:
 		handoff.Reason = i18n.T(ctx,

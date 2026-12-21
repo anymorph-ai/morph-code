@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,13 +12,17 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 	"unicode"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
@@ -29,10 +34,10 @@ import (
 const (
 	// maxTreeEntries caps one folder listing.
 	maxTreeEntries = 2000
-	// maxSkillBytes caps a SKILL.md a member saves.
-	maxSkillBytes = 256 * 1024
 	// maxAgentsMDBytes caps an AGENTS.md a member saves.
 	maxAgentsMDBytes = 512 * 1024
+	// maxSkillBytes caps a single account SKILL.md a member saves.
+	maxSkillBytes = 256 * 1024
 	// maxExportBlockChars caps a command output or diff inside an exported transcript.
 	maxExportBlockChars = 4000
 )
@@ -45,16 +50,32 @@ var treeSkipDirs = map[string]bool{
 }
 
 var (
-	skillNameRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	mcpNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
-	envKeyRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	headerKeyRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
-	scriptKinds  = map[string]bool{"setup": true, "dev": true, "test": true, "lint": true, "custom": true}
-	reservedMCPs = map[string]bool{harness.PluginsServerName: true}
+	mcpNameRe          = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+	skillSlugRe        = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	teamMemberIDRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	envKeyRe           = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	headerKeyRe        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
+	reservedSkillSlugs = map[string]bool{
+		"sync": true,
+		"team": true,
+	}
+	scriptKinds = map[string]bool{
+		"setup": true, "dev": true, "run": true, "build": true, "test": true, "lint": true,
+		"format": true, "preview": true, "clean": true, "custom": true,
+	}
+	reservedMCPs = map[string]bool{
+		harness.PluginsServerName:   true,
+		harness.WorkerMCPServerName: true,
+		harness.MemoryMCPServerName: true,
+		harness.SwarmMCPServerName:  true,
+		harness.FigmaMCPServerName:  true,
+		"morph-web":                 true,
+		"morph-code":                true,
+	}
 )
 
 // listMessagesPaginated is the page of a thread's messages a client loads, see store.ListMessagesPaginated.
-func (s *Server) listMessagesPaginated(threadID, beforeID string, limit int) ([]model.Message, bool, int) {
+func (s *Server) listMessagesPaginated(threadID, beforeID string, limit int) ([]model.Message, bool, int, bool) {
 	return s.store.ListMessagesPaginated(threadID, beforeID, limit)
 }
 
@@ -106,18 +127,27 @@ func (s *Server) handleWorkspaceTree(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "path_outside_workspace"})
 		return
 	}
+	dirInfo, err := os.Stat(realDir)
+	if err != nil || !dirInfo.IsDir() {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "not_a_directory"})
+		return
+	}
 	dirEntries, err := os.ReadDir(realDir)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "not_a_directory"})
 		return
 	}
-	entries := []model.WorkspaceTreeEntry{}
+	type treeEntryMeta struct {
+		entry       model.WorkspaceTreeEntry
+		modTimeNano int64
+	}
+	items := make([]treeEntryMeta, 0, min(len(dirEntries), maxTreeEntries))
 	truncated := false
 	for _, de := range dirEntries {
 		if treeSkipDirs[de.Name()] {
 			continue
 		}
-		if len(entries) == maxTreeEntries {
+		if len(items) == maxTreeEntries {
 			truncated = true
 			break
 		}
@@ -134,14 +164,46 @@ func (s *Server) handleWorkspaceTree(w http.ResponseWriter, r *http.Request) {
 			entry.SizeBytes = info.Size()
 			entry.Ext = strings.TrimPrefix(strings.ToLower(filepath.Ext(de.Name())), ".")
 		}
-		entries = append(entries, entry)
+		items = append(items, treeEntryMeta{
+			entry:       entry,
+			modTimeNano: info.ModTime().UnixNano(),
+		})
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].IsDir != entries[j].IsDir {
-			return entries[i].IsDir
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].entry.IsDir != items[j].entry.IsDir {
+			return items[i].entry.IsDir
 		}
-		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+		return strings.ToLower(items[i].entry.Name) < strings.ToLower(items[j].entry.Name)
 	})
+	h := sha256.New()
+	_, _ = h.Write([]byte(realDir))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strconv.FormatInt(dirInfo.ModTime().UnixNano(), 10)))
+	if truncated {
+		_, _ = h.Write([]byte(":1"))
+	} else {
+		_, _ = h.Write([]byte(":0"))
+	}
+	entries := make([]model.WorkspaceTreeEntry, len(items))
+	for i, it := range items {
+		entries[i] = it.entry
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(it.entry.Name))
+		if it.entry.IsDir {
+			_, _ = h.Write([]byte("|d|"))
+		} else {
+			_, _ = h.Write([]byte("|f|"))
+		}
+		_, _ = h.Write([]byte(strconv.FormatInt(it.entry.SizeBytes, 10)))
+		_, _ = h.Write([]byte("|"))
+		_, _ = h.Write([]byte(strconv.FormatInt(it.modTimeNano, 10)))
+	}
+	etag := `W/"tree-` + hex.EncodeToString(h.Sum(nil)[:8]) + `"`
+	w.Header().Set("ETag", etag)
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"root":      target.workDir,
 		"path":      filepath.ToSlash(rel),
@@ -154,8 +216,18 @@ func (s *Server) handleWorkspaceTree(w http.ResponseWriter, r *http.Request) {
 type skillRoot struct {
 	dir    string
 	source string
-	// editable marks the member's own skills folder, whose skills are returned with their content.
-	editable bool
+	scope  string // project, account, local
+}
+
+func (s *Server) memberSkillsDir(memberID string) string {
+	return filepath.Join(s.memberRoot(memberID), "skills")
+}
+
+func validateSkillSlug(slug string) error {
+	if !skillSlugRe.MatchString(slug) || reservedSkillSlugs[slug] {
+		return fmt.Errorf("invalid_skill_slug")
+	}
+	return nil
 }
 
 // skillRoots lists the folders skills come from, most specific first: the project's, the member's own, then the
@@ -164,13 +236,13 @@ func (s *Server) skillRoots(memberID, workspace string) []skillRoot {
 	var roots []skillRoot
 	if workspace != "" {
 		for _, rel := range []string{".agents/skills", ".claude/skills", "skills"} {
-			roots = append(roots, skillRoot{dir: filepath.Join(workspace, rel), source: "project"})
+			roots = append(roots, skillRoot{dir: filepath.Join(workspace, rel), source: "project", scope: "project"})
 		}
 	}
-	roots = append(roots, skillRoot{dir: filepath.Join(s.memberRoot(memberID), "skills"), source: "global", editable: true})
+	roots = append(roots, skillRoot{dir: s.memberSkillsDir(memberID), source: "global", scope: "account"})
 	if home, err := os.UserHomeDir(); err == nil {
 		for _, rel := range []string{".codex/skills", ".claude/skills", ".agents/skills"} {
-			roots = append(roots, skillRoot{dir: filepath.Join(home, rel), source: "global"})
+			roots = append(roots, skillRoot{dir: filepath.Join(home, rel), source: "global", scope: "local"})
 		}
 	}
 	return roots
@@ -178,8 +250,8 @@ func (s *Server) skillRoots(memberID, workspace string) []skillRoot {
 
 // scanSkills reads the skills in root: each non-hidden folder holding a SKILL.md, one level down, or two for
 // grouped non-hidden skill folders. Hidden folders such as .trash and .system are skipped.
-func scanSkills(root skillRoot) []model.SkillItem {
-	var skills []model.SkillItem
+func scanSkills(root skillRoot, includeBody bool) []model.SkillItem {
+	skills := []model.SkillItem{}
 	var walk func(dir string, depth int)
 	walk = func(dir string, depth int) {
 		entries, err := os.ReadDir(dir)
@@ -196,20 +268,39 @@ func scanSkills(root skillRoot) []model.SkillItem {
 				continue
 			}
 			skillPath := filepath.Join(skillDir, "SKILL.md")
-			data, err := os.ReadFile(skillPath)
-			if err != nil {
+			fileInfo, err := os.Stat(skillPath)
+			if err != nil || fileInfo.IsDir() {
 				if depth == 1 {
 					walk(skillDir, depth+1)
 				}
 				continue
 			}
-			name, description := parseSkillFrontmatter(string(data))
+			data, err := os.ReadFile(skillPath)
+			if err != nil {
+				continue
+			}
+			raw := string(data)
+			name, description, shared, _, body := splitSkillDocument(raw)
 			if name == "" {
 				name = de.Name()
 			}
-			item := model.SkillItem{Name: name, Description: description, Source: root.source, Path: skillPath}
-			if root.editable {
-				item.Content = string(data)
+			slug := de.Name()
+			editable := root.scope == "account" && depth == 1 && validateSkillSlug(slug) == nil
+			item := model.SkillItem{
+				Slug:        slug,
+				Name:        name,
+				Description: description,
+				Source:      root.source,
+				Scope:       root.scope,
+				Editable:    editable,
+				Shared:      editable && shared,
+				AutoInvoke:  model.SkillAllowsAutoInvoke(raw, root.scope == "account"),
+				Path:        skillPath,
+				UpdatedAt:   fileInfo.ModTime().UTC().Format(time.RFC3339),
+			}
+			if includeBody {
+				item.Body = body
+				item.Content = raw
 			}
 			skills = append(skills, item)
 		}
@@ -218,43 +309,166 @@ func scanSkills(root skillRoot) []model.SkillItem {
 	return skills
 }
 
-// parseSkillFrontmatter reads name and description from a SKILL.md's YAML frontmatter, including a description
-// written as a folded (>) or literal (|) block.
-func parseSkillFrontmatter(content string) (name, description string) {
-	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+func unquoteFrontmatterScalar(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+		if unquoted, err := strconv.Unquote(value); err == nil {
+			return unquoted
+		}
+	}
+	return strings.Trim(value, "\"'")
+}
+
+// splitSkillDocument parses a SKILL.md into name, description, shared flag, preserved extra frontmatter lines, and markdown body.
+func splitSkillDocument(content string) (name, description string, shared bool, extraFrontmatter []string, body string) {
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
 	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
-		return "", ""
+		return "", "", false, nil, strings.TrimSpace(normalized)
 	}
 	isIndented := func(line string) bool { return strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") }
-	values := map[string]string{}
+	endIdx := -1
 	for i := 1; i < len(lines); i++ {
-		line := lines[i]
-		if strings.TrimSpace(line) == "---" {
+		if strings.TrimSpace(lines[i]) == "---" {
+			endIdx = i
 			break
 		}
+	}
+	if endIdx < 0 {
+		return "", "", false, nil, strings.TrimSpace(normalized)
+	}
+	values := map[string]string{}
+	for i := 1; i < endIdx; i++ {
+		line := lines[i]
 		key, value, ok := strings.Cut(line, ":")
 		if !ok || isIndented(line) {
+			if strings.TrimSpace(line) != "" {
+				extraFrontmatter = append(extraFrontmatter, line)
+			}
 			continue
 		}
-		key = strings.TrimSpace(key)
-		value = strings.TrimSpace(value)
-		if strings.HasPrefix(value, ">") || strings.HasPrefix(value, "|") {
+		keyTrimmed := strings.TrimSpace(key)
+		valueTrimmed := strings.TrimSpace(value)
+		blockStart := i
+		if strings.HasPrefix(valueTrimmed, ">") || strings.HasPrefix(valueTrimmed, "|") {
 			separator := " "
-			if strings.HasPrefix(value, "|") {
+			if strings.HasPrefix(valueTrimmed, "|") {
 				separator = "\n"
 			}
 			var block []string
-			for i+1 < len(lines) && (isIndented(lines[i+1]) || strings.TrimSpace(lines[i+1]) == "") {
+			for i+1 < endIdx && (isIndented(lines[i+1]) || strings.TrimSpace(lines[i+1]) == "") {
 				i++
 				if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
 					block = append(block, trimmed)
 				}
 			}
-			value = strings.Join(block, separator)
+			valueTrimmed = strings.Join(block, separator)
+		} else {
+			valueTrimmed = unquoteFrontmatterScalar(valueTrimmed)
 		}
-		values[key] = strings.Trim(value, "\"'")
+		lowerKey := strings.ToLower(keyTrimmed)
+		if lowerKey == "name" || lowerKey == "description" {
+			values[lowerKey] = valueTrimmed
+			continue
+		}
+		if lowerKey == "shared" {
+			shared = strings.EqualFold(strings.TrimSpace(valueTrimmed), "true")
+			continue
+		}
+		if lowerKey == "auto-invoke" || lowerKey == "auto_invoke" || lowerKey == "autoinvoke" ||
+			lowerKey == "disable-model-invocation" || lowerKey == "disable_model_invocation" || lowerKey == "disablemodelinvocation" {
+			continue
+		}
+		for j := blockStart; j <= i; j++ {
+			extraFrontmatter = append(extraFrontmatter, lines[j])
+		}
 	}
-	return values["name"], values["description"]
+	bodyLines := lines[endIdx+1:]
+	body = strings.TrimLeft(strings.Join(bodyLines, "\n"), "\n")
+	body = strings.TrimRight(body, "\n")
+	return values["name"], values["description"], shared, extraFrontmatter, body
+}
+
+// parseSkillFrontmatter reads name and description from a SKILL.md's YAML frontmatter, including a description
+// written as a folded (>) or literal (|) block.
+func parseSkillFrontmatter(content string) (name, description string) {
+	name, description, _, _, _ = splitSkillDocument(content)
+	return name, description
+}
+
+func formatYAMLScalar(value string) string {
+	collapsed := strings.Join(strings.Fields(strings.ReplaceAll(value, "\r\n", "\n")), " ")
+	if collapsed == "" {
+		return ""
+	}
+	needsQuote := strings.ContainsAny(collapsed, ":#\"'[]{}|>*&!%@`\\") ||
+		strings.HasPrefix(collapsed, "-") ||
+		strings.HasPrefix(collapsed, "?")
+	if needsQuote {
+		return strconv.Quote(collapsed)
+	}
+	return collapsed
+}
+
+func renderSkillDocument(slug, description, body string, shared, autoInvoke bool, extraFrontmatter []string) string {
+	var b strings.Builder
+	b.WriteString("---\n")
+	b.WriteString("name: ")
+	b.WriteString(slug)
+	b.WriteString("\n")
+	if formattedDesc := formatYAMLScalar(description); formattedDesc != "" {
+		b.WriteString("description: ")
+		b.WriteString(formattedDesc)
+		b.WriteString("\n")
+	}
+	if shared {
+		b.WriteString("shared: true\n")
+	}
+	if autoInvoke {
+		b.WriteString("auto-invoke: true\n")
+	} else {
+		b.WriteString("disable-model-invocation: true\n")
+	}
+	for _, line := range extraFrontmatter {
+		b.WriteString(line)
+		b.WriteString("\n")
+	}
+	b.WriteString("---\n\n")
+	normalizedBody := strings.ReplaceAll(body, "\r\n", "\n")
+	normalizedBody = strings.TrimRight(normalizedBody, "\n")
+	b.WriteString(normalizedBody)
+	b.WriteString("\n")
+	return b.String()
+}
+
+func skillDetailFromFile(slug, source, scope, skillPath string, editable bool) (model.SkillDetail, error) {
+	info, err := os.Stat(skillPath)
+	if err != nil {
+		return model.SkillDetail{}, err
+	}
+	data, err := os.ReadFile(skillPath)
+	if err != nil {
+		return model.SkillDetail{}, err
+	}
+	raw := string(data)
+	name, description, shared, _, body := splitSkillDocument(raw)
+	if name == "" {
+		name = slug
+	}
+	return model.SkillDetail{
+		Slug:        slug,
+		Name:        name,
+		Description: description,
+		Source:      source,
+		Scope:       scope,
+		Editable:    editable,
+		Shared:      scope == "account" && shared,
+		AutoInvoke:  model.SkillAllowsAutoInvoke(raw, scope == "account"),
+		Path:        skillPath,
+		UpdatedAt:   info.ModTime().UTC().Format(time.RFC3339),
+		Body:        body,
+		Content:     raw,
+	}, nil
 }
 
 func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
@@ -267,10 +481,22 @@ func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
 		}
 		workspace = proj.WorkspacePath
 	}
+	scopeFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
+	includeBody := r.URL.Query().Get("includeBody") == "1" || strings.EqualFold(r.URL.Query().Get("includeBody"), "true")
+	memberID := memberFromReq(r)
+
+	roots := s.skillRoots(memberID, workspace)
+	if scopeFilter == "account" {
+		roots = []skillRoot{{dir: s.memberSkillsDir(memberID), source: "global", scope: "account"}}
+	}
+
 	seen := map[string]bool{}
 	skills := []model.SkillItem{}
-	for _, root := range s.skillRoots(memberFromReq(r), workspace) {
-		for _, skill := range scanSkills(root) {
+	for _, root := range roots {
+		if scopeFilter != "" && root.scope != scopeFilter {
+			continue
+		}
+		for _, skill := range scanSkills(root, includeBody) {
 			if seen[skill.Name] {
 				continue
 			}
@@ -282,75 +508,254 @@ func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"skills": skills})
 }
 
-// skillName validates a skill name from the URL: lowercase letters, digits, - and _.
-func skillName(w http.ResponseWriter, r *http.Request) (string, bool) {
-	name := strings.ToLower(strings.TrimSpace(r.PathValue("name")))
-	if !skillNameRe.MatchString(name) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_skill_name"})
-		return "", false
+func (s *Server) handleGetSkill(w http.ResponseWriter, r *http.Request) {
+	slug := strings.TrimSpace(r.PathValue("slug"))
+	memberID := memberFromReq(r)
+	allowReadOnly := r.URL.Query().Get("allowReadOnly") == "1" || strings.EqualFold(r.URL.Query().Get("allowReadOnly"), "true")
+
+	if err := validateSkillSlug(slug); err == nil {
+		skillsRoot := s.memberSkillsDir(memberID)
+		skillPath := filepath.Join(skillsRoot, slug, "SKILL.md")
+		if pathWithinRoot(skillPath, skillsRoot) {
+			if detail, err := skillDetailFromFile(slug, "global", "account", skillPath, true); err == nil {
+				writeJSON(w, http.StatusOK, map[string]any{"skill": detail})
+				return
+			}
+		}
+	} else if !allowReadOnly {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_skill_slug"})
+		return
 	}
-	return name, true
+
+	if allowReadOnly {
+		workspace := ""
+		if projectID := strings.TrimSpace(r.URL.Query().Get("projectId")); projectID != "" {
+			if proj, ok := s.memberProject(r, projectID); ok {
+				workspace = proj.WorkspacePath
+			}
+		}
+		for _, root := range s.skillRoots(memberID, workspace) {
+			for _, item := range scanSkills(root, true) {
+				if item.Slug == slug || item.Name == slug {
+					detail := model.SkillDetail{
+						Slug:        item.Slug,
+						Name:        item.Name,
+						Description: item.Description,
+						Source:      item.Source,
+						Scope:       item.Scope,
+						Editable:    item.Editable,
+						Shared:      item.Shared,
+						AutoInvoke:  item.AutoInvoke,
+						Path:        item.Path,
+						UpdatedAt:   item.UpdatedAt,
+						Body:        item.Body,
+						Content:     item.Content,
+					}
+					writeJSON(w, http.StatusOK, map[string]any{"skill": detail})
+					return
+				}
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusNotFound, map[string]any{"error": "skill_not_found"})
 }
 
 func (s *Server) handlePutSkill(w http.ResponseWriter, r *http.Request) {
-	name, ok := skillName(w, r)
-	if !ok {
+	slug := strings.TrimSpace(r.PathValue("slug"))
+	if err := validateSkillSlug(slug); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_skill_slug"})
 		return
 	}
-	var body struct {
+	var req struct {
 		Description string `json:"description"`
-		// Content is the SKILL.md text. Without frontmatter, one is written from the name and description.
-		Content string `json:"content"`
+		Body        string `json:"body"`
+		Content     string `json:"content"`
+		Shared      *bool  `json:"shared,omitempty"`
+		AutoInvoke  *bool  `json:"autoInvoke,omitempty"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSkillBytes*2)).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSkillBytes*2)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json"})
 		return
 	}
-	content := body.Content
-	if !strings.HasPrefix(strings.TrimSpace(content), "---") {
-		description := strings.ReplaceAll(strings.TrimSpace(body.Description), "\n", " ")
-		if description == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "description_required"})
-			return
-		}
-		content = fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n\n%s", name, description, strings.TrimLeft(content, "\n"))
-	}
-	if len(content) > maxSkillBytes {
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "skill_too_large"})
+
+	memberID := memberFromReq(r)
+	skillsRoot := s.memberSkillsDir(memberID)
+	skillDir := filepath.Join(skillsRoot, slug)
+	skillPath := filepath.Join(skillDir, "SKILL.md")
+	if !pathWithinRoot(skillPath, skillsRoot) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_skill_slug"})
 		return
 	}
-	memberID := memberFromReq(r)
-	skillPath := filepath.Join(s.memberRoot(memberID), "skills", name, "SKILL.md")
-	if err := os.MkdirAll(filepath.Dir(skillPath), 0o700); err != nil {
+
+	var rendered string
+	if req.Content != "" {
+		if len(req.Content) > maxSkillBytes {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "skill_too_large"})
+			return
+		}
+		if strings.TrimSpace(req.Content) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "empty_skill_body"})
+			return
+		}
+		rendered = strings.ReplaceAll(req.Content, "\r\n", "\n")
+		if !strings.HasSuffix(rendered, "\n") {
+			rendered += "\n"
+		}
+		if req.Shared != nil || req.AutoInvoke != nil {
+			parsedName, parsedDesc, parsedShared, parsedExtra, parsedBody := splitSkillDocument(rendered)
+			if parsedName == "" {
+				parsedName = slug
+			}
+			shared := parsedShared
+			if req.Shared != nil {
+				shared = *req.Shared
+			}
+			autoInvoke := model.SkillAllowsAutoInvoke(rendered, true)
+			if req.AutoInvoke != nil {
+				autoInvoke = *req.AutoInvoke
+			}
+			rendered = renderSkillDocument(parsedName, parsedDesc, parsedBody, shared, autoInvoke, parsedExtra)
+			if len(rendered) > maxSkillBytes {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "skill_too_large"})
+				return
+			}
+		}
+	} else {
+		if strings.TrimSpace(req.Body) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "empty_skill_body"})
+			return
+		}
+		var existingShared bool
+		var existingAutoInvoke bool
+		var extra []string
+		if existing, err := os.ReadFile(skillPath); err == nil {
+			existingRaw := string(existing)
+			_, _, existingShared, extra, _ = splitSkillDocument(existingRaw)
+			existingAutoInvoke = model.SkillAllowsAutoInvoke(existingRaw, true)
+		}
+		shared := existingShared
+		if req.Shared != nil {
+			shared = *req.Shared
+		}
+		autoInvoke := existingAutoInvoke
+		if req.AutoInvoke != nil {
+			autoInvoke = *req.AutoInvoke
+		}
+		rendered = renderSkillDocument(slug, req.Description, req.Body, shared, autoInvoke, extra)
+		if len(rendered) > maxSkillBytes {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "skill_too_large"})
+			return
+		}
+	}
+
+	if err := os.MkdirAll(skillDir, 0o700); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := store.WriteFileAtomic(skillPath, []byte(content), 0o600); err != nil {
+	if err := store.WriteFileAtomic(skillPath, []byte(rendered), 0o600); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	if err := s.syncMemberHarness(memberID, nil); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "harness_sync_failed: " + err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	parsedName, description := parseSkillFrontmatter(content)
-	if parsedName == "" {
-		parsedName = name
+	detail, err := skillDetailFromFile(slug, "global", "account", skillPath, true)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"skill": model.SkillItem{
-		Name: parsedName, Description: description, Source: "global", Path: skillPath, Content: content,
-	}})
+	writeJSON(w, http.StatusOK, map[string]any{"skill": detail})
+}
+
+func (s *Server) handlePatchSkill(w http.ResponseWriter, r *http.Request) {
+	slug := strings.TrimSpace(r.PathValue("slug"))
+	if err := validateSkillSlug(slug); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_skill_slug"})
+		return
+	}
+	var req struct {
+		Shared     *bool `json:"shared,omitempty"`
+		AutoInvoke *bool `json:"autoInvoke,omitempty"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json"})
+		return
+	}
+	if req.Shared == nil && req.AutoInvoke == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing_patch_fields"})
+		return
+	}
+
+	memberID := memberFromReq(r)
+	skillsRoot := s.memberSkillsDir(memberID)
+	skillPath := filepath.Join(skillsRoot, slug, "SKILL.md")
+	if !pathWithinRoot(skillPath, skillsRoot) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_skill_slug"})
+		return
+	}
+	existing, err := os.ReadFile(skillPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "skill_not_found"})
+		return
+	} else if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	existingRaw := string(existing)
+	parsedName, description, shared, extra, body := splitSkillDocument(existingRaw)
+	if parsedName == "" {
+		parsedName = slug
+	}
+	if req.Shared != nil {
+		shared = *req.Shared
+	}
+	autoInvoke := model.SkillAllowsAutoInvoke(existingRaw, true)
+	if req.AutoInvoke != nil {
+		autoInvoke = *req.AutoInvoke
+	}
+	rendered := renderSkillDocument(parsedName, description, body, shared, autoInvoke, extra)
+	if len(rendered) > maxSkillBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "skill_too_large"})
+		return
+	}
+	if err := store.WriteFileAtomic(skillPath, []byte(rendered), 0o600); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if err := s.syncMemberHarness(memberID, nil); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	detail, err := skillDetailFromFile(slug, "global", "account", skillPath, true)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"skill": detail})
 }
 
 func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
-	name, ok := skillName(w, r)
-	if !ok {
+	slug := strings.TrimSpace(r.PathValue("slug"))
+	if err := validateSkillSlug(slug); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_skill_slug"})
 		return
 	}
 	memberID := memberFromReq(r)
-	skillDir := filepath.Join(s.memberRoot(memberID), "skills", name)
-	if _, err := os.Stat(filepath.Join(skillDir, "SKILL.md")); err != nil {
+	skillsRoot := s.memberSkillsDir(memberID)
+	skillDir := filepath.Join(skillsRoot, slug)
+	skillPath := filepath.Join(skillDir, "SKILL.md")
+	if !pathWithinRoot(skillDir, skillsRoot) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_skill_slug"})
+		return
+	}
+	if _, err := os.Stat(skillPath); errors.Is(err, fs.ErrNotExist) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "skill_not_found"})
+		return
+	} else if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	if err := os.RemoveAll(skillDir); err != nil {
@@ -358,10 +763,123 @@ func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.syncMemberHarness(memberID, nil); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "harness_sync_failed: " + err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "name": name})
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "slug": slug})
+}
+
+func (s *Server) handleSyncAccountSkills(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Skills []struct {
+			Slug        string `json:"slug"`
+			Description string `json:"description"`
+			Body        string `json:"body"`
+			Content     string `json:"content"`
+			Shared      *bool  `json:"shared,omitempty"`
+			AutoInvoke  *bool  `json:"autoInvoke,omitempty"`
+		} `json:"skills"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSkillBytes*64)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json"})
+		return
+	}
+	if req.Skills == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing_skills"})
+		return
+	}
+
+	type preparedSkill struct {
+		slug     string
+		rendered string
+	}
+	prepared := make([]preparedSkill, 0, len(req.Skills))
+	wanted := map[string]bool{}
+	for _, sk := range req.Skills {
+		slug := strings.TrimSpace(sk.Slug)
+		if err := validateSkillSlug(slug); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_skill_slug", "slug": slug})
+			return
+		}
+		if wanted[slug] {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "duplicate_skill_slug", "slug": slug})
+			return
+		}
+		wanted[slug] = true
+		var rendered string
+		if sk.Content != "" {
+			if len(sk.Content) > maxSkillBytes {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "skill_too_large", "slug": slug})
+				return
+			}
+			rendered = strings.ReplaceAll(sk.Content, "\r\n", "\n")
+			if !strings.HasSuffix(rendered, "\n") {
+				rendered += "\n"
+			}
+		} else {
+			if strings.TrimSpace(sk.Body) == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "empty_skill_body", "slug": slug})
+				return
+			}
+			shared := sk.Shared != nil && *sk.Shared
+			autoInvoke := sk.AutoInvoke != nil && *sk.AutoInvoke
+			rendered = renderSkillDocument(slug, sk.Description, sk.Body, shared, autoInvoke, nil)
+			if len(rendered) > maxSkillBytes {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "skill_too_large", "slug": slug})
+				return
+			}
+		}
+		prepared = append(prepared, preparedSkill{slug: slug, rendered: rendered})
+	}
+
+	memberID := memberFromReq(r)
+	skillsRoot := s.memberSkillsDir(memberID)
+	if err := os.MkdirAll(skillsRoot, 0o700); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	for _, ps := range prepared {
+		skillDir := filepath.Join(skillsRoot, ps.slug)
+		skillPath := filepath.Join(skillDir, "SKILL.md")
+		if existing, err := os.ReadFile(skillPath); err == nil && string(existing) == ps.rendered {
+			continue
+		}
+		if err := os.MkdirAll(skillDir, 0o700); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		if err := store.WriteFileAtomic(skillPath, []byte(ps.rendered), 0o600); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+
+	// Remove stale managed 1-level account skills not present in the authoritative snapshot.
+	if entries, err := os.ReadDir(skillsRoot); err == nil {
+		for _, de := range entries {
+			name := de.Name()
+			if strings.HasPrefix(name, ".") || !de.IsDir() || wanted[name] {
+				continue
+			}
+			if validateSkillSlug(name) != nil {
+				continue
+			}
+			skillDir := filepath.Join(skillsRoot, name)
+			if _, err := os.Stat(filepath.Join(skillDir, "SKILL.md")); err == nil && pathWithinRoot(skillDir, skillsRoot) {
+				_ = os.RemoveAll(skillDir)
+			}
+		}
+	}
+
+	if err := s.syncMemberHarness(memberID, nil); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	skills := scanSkills(skillRoot{dir: skillsRoot, source: "global", scope: "account"}, false)
+	sort.SliceStable(skills, func(i, j int) bool { return skills[i].Name < skills[j].Name })
+	writeJSON(w, http.StatusOK, map[string]any{"synced": len(prepared), "skills": skills})
 }
 
 // customMCPFile holds the member's own MCP servers, with their env values, in custom-mcp.json.
@@ -457,28 +975,40 @@ func (s *Server) syncMemberHarness(memberID string, previousCustom []model.MCPSe
 	return err
 }
 
-// projectAgentsPath is the project's instructions file: AGENTS.md, else an existing CLAUDE.md, else a new
-// AGENTS.md. A symlinked file resolves to its target, which must stay inside the workspace.
-func projectAgentsPath(workspace string) (string, error) {
-	candidate := filepath.Join(workspace, "AGENTS.md")
-	if _, err := os.Lstat(candidate); err != nil {
-		if _, claudeErr := os.Lstat(filepath.Join(workspace, "CLAUDE.md")); claudeErr != nil {
-			return candidate, nil
+// ensureIsolatedMemberSkills lazily reconciles CLI skill symlinks to `auto-skills` on the first turn.
+func (s *Server) ensureIsolatedMemberSkills(memberID string) {
+	if strings.TrimSpace(memberID) == "" {
+		return
+	}
+	srcDir := s.memberSkillsDir(memberID)
+	if info, err := os.Stat(srcDir); err != nil || !info.IsDir() {
+		return
+	}
+	stateRoot := s.memberRoot(memberID)
+	autoSkills := filepath.Join(stateRoot, "auto-skills")
+	needsSync := false
+	if info, err := os.Stat(autoSkills); err != nil || !info.IsDir() {
+		needsSync = true
+	}
+	if !needsSync {
+		for _, link := range []string{
+			filepath.Join(stateRoot, "agy", "config", "skills"),
+			filepath.Join(stateRoot, "claude", "skills"),
+			filepath.Join(stateRoot, "codex", "skills"),
+			filepath.Join(stateRoot, "pi", "skills"),
+		} {
+			if target, err := os.Readlink(link); err != nil || filepath.Clean(target) != filepath.Clean(autoSkills) {
+				needsSync = true
+				break
+			}
 		}
-		candidate = filepath.Join(workspace, "CLAUDE.md")
 	}
-	resolved, err := filepath.EvalSymlinks(candidate)
-	if err != nil {
-		return "", err
+	if !needsSync {
+		return
 	}
-	realWorkspace, err := filepath.EvalSymlinks(workspace)
-	if err != nil {
-		return "", err
+	if err := s.syncMemberHarness(memberID, nil); err != nil {
+		log.Printf("morphcode: ensureIsolatedMemberSkills(%s) failed: %v", memberID, err)
 	}
-	if !pathWithinRoot(resolved, realWorkspace) {
-		return "", errors.New("project instructions file points outside the workspace")
-	}
-	return resolved, nil
 }
 
 // publicMCPServers lists custom servers with their env/header keys and without their secret values.
@@ -505,8 +1035,27 @@ func publicMCPServers(servers []model.MCPServerConfig) []model.MCPServerConfig {
 	return out
 }
 
-// harnessConfig reads the member's AGENTS.md, custom MCP servers and harness settings, and the project's
-// instructions and settings for a project.
+// resolveGlobalInstructions returns the member's global AGENTS.md/GEMINI.md instructions.
+// On single-user local Mac bridges (LocalOnly), missing <memberRoot>/AGENTS.md falls back to ambient
+// ~/.agents/AGENTS.md, ~/.codex/AGENTS.md, ~/.claude/CLAUDE.md, or ~/.gemini/GEMINI.md.
+func (s *Server) resolveGlobalInstructions(memberID string) harness.GlobalInstructions {
+	return harness.ResolveGlobalInstructions(s.opts.DataRoot, memberID, s.opts.LocalOnly, "")
+}
+
+func (s *Server) attachGlobalInstructions(req *harness.TurnRequest) {
+	if req == nil || req.IsInternalMemory {
+		return
+	}
+	req.IncludeAmbientHomeSkills = s.opts.LocalOnly
+	if req.IsStaff {
+		return
+	}
+	gi := s.resolveGlobalInstructions(req.MemberID)
+	req.GlobalInstructions = gi.Content
+	req.GlobalInstructionsSource = gi.SourcePath
+}
+
+// harnessConfig reads the member's global AGENTS.md, custom MCP servers, and harness settings.
 func (s *Server) harnessConfig(memberID string, proj *model.Project) (model.HarnessConfig, error) {
 	projectID := ""
 	if proj != nil {
@@ -519,15 +1068,10 @@ func (s *Server) harnessConfig(memberID string, proj *model.Project) (model.Harn
 	cfg.AgentsMDPath = filepath.Join(s.memberRoot(memberID), "AGENTS.md")
 	if data, err := os.ReadFile(cfg.AgentsMDPath); err == nil {
 		cfg.AgentsMD = string(data)
-	}
-	if proj != nil && proj.WorkspacePath != "" {
-		path, err := projectAgentsPath(proj.WorkspacePath)
-		if err != nil {
-			return cfg, err
-		}
-		cfg.ProjectAgentsPath = path
-		if data, err := os.ReadFile(path); err == nil {
-			cfg.ProjectAgentsMD = string(data)
+	} else if os.IsNotExist(err) {
+		if gi := s.resolveGlobalInstructions(memberID); gi.SourcePath != "" {
+			cfg.AgentsMD = gi.Content
+			cfg.AgentsMDPath = gi.SourcePath
 		}
 	}
 	servers, err := s.readCustomMCP(memberID)
@@ -668,20 +1212,23 @@ func mergeMCPServers(incoming, saved []model.MCPServerConfig) ([]model.MCPServer
 
 func (s *Server) handlePutHarnessConfig(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ProjectID          string                         `json:"projectId"`
-		AgentsMD           *string                        `json:"agentsMd"`
-		ProjectAgentsMD    *string                        `json:"projectAgentsMd"`
-		MCPServers         *[]model.MCPServerConfig       `json:"mcpServers"`
-		Hooks              *[]model.HarnessHook           `json:"hooks"`
-		PermissionRules    *[]model.HarnessPermissionRule `json:"permissionRules"`
-		AutoCompactEnabled *bool                          `json:"autoCompactEnabled"`
-		AutoCompactTokens  *int64                         `json:"autoCompactTokens"`
-		NetworkSandbox     *string                        `json:"networkSandbox"`
-		ProviderHarnesses  *map[string]string             `json:"providerHarnesses"`
-		OrchestratorModel  *string                        `json:"orchestratorModel"`
-		WorkerDefaultModel *string                        `json:"workerDefaultModel"`
-		WorkerEffort       *string                        `json:"workerEffort"`
-		WorkerHarnesses    *map[string]string             `json:"workerHarnesses"`
+		ProjectID            string                         `json:"projectId"`
+		AgentsMD             *string                        `json:"agentsMd"`
+		MCPServers           *[]model.MCPServerConfig       `json:"mcpServers"`
+		Hooks                *[]model.HarnessHook           `json:"hooks"`
+		PermissionRules      *[]model.HarnessPermissionRule `json:"permissionRules"`
+		AutoCompactEnabled   *bool                          `json:"autoCompactEnabled"`
+		AutoCompactTokens    *int64                         `json:"autoCompactTokens"`
+		NetworkSandbox       *string                        `json:"networkSandbox"`
+		ProviderHarnesses    *map[string]string             `json:"providerHarnesses"`
+		OrchestratorModel    *string                        `json:"orchestratorModel"`
+		WorkerDefaultModel   *string                        `json:"workerDefaultModel"`
+		WorkerEffort         *string                        `json:"workerEffort"`
+		WorkerHarnesses      *map[string]string             `json:"workerHarnesses"`
+		DefaultModel         *string                        `json:"defaultModel"`
+		DefaultEffortByModel *map[string]string             `json:"defaultEffortByModel"`
+		TitleAutoRefresh     *bool                          `json:"titleAutoRefresh"`
+		LinearAutoClose      *bool                          `json:"linearAutoClose"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAgentsMDBytes*3)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json"})
@@ -691,15 +1238,9 @@ func (s *Server) handlePutHarnessConfig(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if body.ProjectAgentsMD != nil && proj == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "project_required"})
+	if body.AgentsMD != nil && len(*body.AgentsMD) > maxAgentsMDBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "instructions_too_large"})
 		return
-	}
-	for _, text := range []*string{body.AgentsMD, body.ProjectAgentsMD} {
-		if text != nil && len(*text) > maxAgentsMDBytes {
-			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "instructions_too_large"})
-			return
-		}
 	}
 	memberID := memberFromReq(r)
 	root := s.memberRoot(memberID)
@@ -715,19 +1256,14 @@ func (s *Server) handlePutHarnessConfig(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	projectPath := ""
-	if body.ProjectAgentsMD != nil {
-		if projectPath, err = projectAgentsPath(proj.WorkspacePath); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-	}
 	settings, status, err := s.prepareHarnessSettings(memberID, proj, harnessSettingsChange{
 		hooks: body.Hooks, rules: body.PermissionRules, autoCompactEnabled: body.AutoCompactEnabled,
 		autoCompactTokens: body.AutoCompactTokens, networkSandbox: body.NetworkSandbox,
 		providerHarnesses: body.ProviderHarnesses,
 		orchestratorModel: body.OrchestratorModel, workerDefaultModel: body.WorkerDefaultModel,
 		workerEffort: body.WorkerEffort, workerHarnesses: body.WorkerHarnesses,
+		defaultModel: body.DefaultModel, defaultEffortByModel: body.DefaultEffortByModel,
+		titleAutoRefresh: body.TitleAutoRefresh, linearAutoClose: body.LinearAutoClose,
 	})
 	if err != nil {
 		writeJSON(w, status, map[string]any{"error": err.Error()})
@@ -737,12 +1273,6 @@ func (s *Server) handlePutHarnessConfig(w http.ResponseWriter, r *http.Request) 
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
-	}
-	if body.ProjectAgentsMD != nil {
-		if err := store.WriteFileAtomic(projectPath, []byte(*body.ProjectAgentsMD), existingPerm(projectPath, 0o644)); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
-		}
 	}
 	if body.AgentsMD != nil {
 		if err := store.WriteFileAtomic(filepath.Join(root, "AGENTS.md"), []byte(*body.AgentsMD), 0o600); err != nil {
@@ -769,6 +1299,10 @@ func (s *Server) handlePutHarnessConfig(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
+		invalidateHarnessSettingsCache(file.path)
+	}
+	if len(settings) > 0 {
+		s.bumpMemberStateGen(memberID)
 	}
 	if err := s.syncMemberHarness(memberID, saved); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "harness_sync_failed: " + err.Error()})
@@ -780,14 +1314,6 @@ func (s *Server) handlePutHarnessConfig(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"config": cfg})
-}
-
-// existingPerm keeps a file's permissions when it is rewritten, or uses fallback for a new file.
-func existingPerm(path string, fallback os.FileMode) os.FileMode {
-	if info, err := os.Stat(path); err == nil {
-		return info.Mode().Perm()
-	}
-	return fallback
 }
 
 // --- Harness settings: hooks, permission rules, auto-compaction and the network mode ---
@@ -822,16 +1348,20 @@ const permissionRuleShellMetaChars = ";&|`$()<>\n\r"
 
 // harnessSettingsFile is a member's or a project's saved harness settings.
 type harnessSettingsFile struct {
-	Hooks              []model.HarnessHook           `json:"hooks,omitempty"`
-	PermissionRules    []model.HarnessPermissionRule `json:"permissionRules,omitempty"`
-	AutoCompactEnabled *bool                         `json:"autoCompactEnabled,omitempty"`
-	AutoCompactTokens  int64                         `json:"autoCompactTokens,omitempty"`
-	NetworkSandbox     string                        `json:"networkSandbox,omitempty"`
-	ProviderHarnesses  map[string]string             `json:"providerHarnesses,omitempty"`
-	OrchestratorModel  string                        `json:"orchestratorModel,omitempty"`
-	WorkerDefaultModel string                        `json:"workerDefaultModel,omitempty"`
-	WorkerEffort       string                        `json:"workerEffort,omitempty"`
-	WorkerHarnesses    map[string]string             `json:"workerHarnesses,omitempty"`
+	Hooks                []model.HarnessHook           `json:"hooks,omitempty"`
+	PermissionRules      []model.HarnessPermissionRule `json:"permissionRules,omitempty"`
+	AutoCompactEnabled   *bool                         `json:"autoCompactEnabled,omitempty"`
+	AutoCompactTokens    int64                         `json:"autoCompactTokens,omitempty"`
+	NetworkSandbox       string                        `json:"networkSandbox,omitempty"`
+	ProviderHarnesses    map[string]string             `json:"providerHarnesses,omitempty"`
+	OrchestratorModel    string                        `json:"orchestratorModel,omitempty"`
+	WorkerDefaultModel   string                        `json:"workerDefaultModel,omitempty"`
+	WorkerEffort         string                        `json:"workerEffort,omitempty"`
+	WorkerHarnesses      map[string]string             `json:"workerHarnesses,omitempty"`
+	DefaultModel         string                        `json:"defaultModel,omitempty"`
+	DefaultEffortByModel map[string]string             `json:"defaultEffortByModel,omitempty"`
+	TitleAutoRefresh     *bool                         `json:"titleAutoRefresh,omitempty"`
+	LinearAutoClose      *bool                         `json:"linearAutoClose,omitempty"`
 }
 
 func defaultProviderHarnesses() map[string]string {
@@ -854,11 +1384,14 @@ func normalizeProviderHarnesses(in map[string]string) (map[string]string, error)
 		if !allowedProviders[k] {
 			return nil, fmt.Errorf("invalid harness provider %q (expected claude, codex, or agy)", rawKey)
 		}
+		v := strings.ToLower(strings.TrimSpace(rawVal))
 		if k == string(model.ProviderAgy) {
+			if v != "" && v != model.HarnessEngineNative {
+				return nil, fmt.Errorf("agy cannot use %q harness; official agy CLI (native) is required", rawVal)
+			}
 			out[k] = model.HarnessEngineNative
 			continue
 		}
-		v := strings.ToLower(strings.TrimSpace(rawVal))
 		switch v {
 		case "", model.HarnessEngineMorphcode:
 			out[k] = model.HarnessEngineMorphcode
@@ -916,18 +1449,106 @@ func (s *Server) harnessSettingsPath(memberID, projectID string) string {
 	return filepath.Join(s.memberRoot(memberID), "projects", harnessIDRe.ReplaceAllString(projectID, "_"), "harness-settings.json")
 }
 
+type cachedHarnessSettings struct {
+	modTimeNano int64
+	size        int64
+	file        harnessSettingsFile
+}
+
+const maxHarnessSettingsCacheEntries = 512
+
+var harnessSettingsCache = struct {
+	mu      sync.RWMutex
+	entries map[string]cachedHarnessSettings
+}{entries: make(map[string]cachedHarnessSettings)}
+
+func cloneHarnessSettingsFile(in harnessSettingsFile) harnessSettingsFile {
+	out := in
+	if in.Hooks != nil {
+		out.Hooks = append([]model.HarnessHook(nil), in.Hooks...)
+	}
+	if in.PermissionRules != nil {
+		out.PermissionRules = append([]model.HarnessPermissionRule(nil), in.PermissionRules...)
+	}
+	if in.AutoCompactEnabled != nil {
+		v := *in.AutoCompactEnabled
+		out.AutoCompactEnabled = &v
+	}
+	if in.ProviderHarnesses != nil {
+		out.ProviderHarnesses = maps.Clone(in.ProviderHarnesses)
+	}
+	if in.WorkerHarnesses != nil {
+		out.WorkerHarnesses = maps.Clone(in.WorkerHarnesses)
+	}
+	if in.DefaultEffortByModel != nil {
+		out.DefaultEffortByModel = maps.Clone(in.DefaultEffortByModel)
+	}
+	if in.TitleAutoRefresh != nil {
+		v := *in.TitleAutoRefresh
+		out.TitleAutoRefresh = &v
+	}
+	if in.LinearAutoClose != nil {
+		v := *in.LinearAutoClose
+		out.LinearAutoClose = &v
+	}
+	return out
+}
+
+func invalidateHarnessSettingsCache(path string) {
+	harnessSettingsCache.mu.Lock()
+	delete(harnessSettingsCache.entries, filepath.Clean(path))
+	harnessSettingsCache.mu.Unlock()
+}
+
 func readHarnessSettings(path string) (harnessSettingsFile, error) {
 	var file harnessSettingsFile
-	data, err := os.ReadFile(path)
+	cleanPath := filepath.Clean(path)
+	info, statErr := os.Stat(cleanPath)
+	if errors.Is(statErr, fs.ErrNotExist) {
+		harnessSettingsCache.mu.RLock()
+		_, cached := harnessSettingsCache.entries[cleanPath]
+		harnessSettingsCache.mu.RUnlock()
+		if cached {
+			invalidateHarnessSettingsCache(cleanPath)
+		}
+		return file, nil
+	}
+	if statErr != nil {
+		return file, statErr
+	}
+	modNano := info.ModTime().UnixNano()
+	size := info.Size()
+
+	harnessSettingsCache.mu.RLock()
+	if entry, ok := harnessSettingsCache.entries[cleanPath]; ok && entry.modTimeNano == modNano && entry.size == size {
+		cached := cloneHarnessSettingsFile(entry.file)
+		harnessSettingsCache.mu.RUnlock()
+		return cached, nil
+	}
+	harnessSettingsCache.mu.RUnlock()
+
+	data, err := os.ReadFile(cleanPath)
 	if errors.Is(err, fs.ErrNotExist) {
+		invalidateHarnessSettingsCache(cleanPath)
 		return file, nil
 	}
 	if err != nil {
 		return file, err
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
-		return file, fmt.Errorf("read %s: %w", filepath.Base(path), err)
+		return file, fmt.Errorf("read %s: %w", filepath.Base(cleanPath), err)
 	}
+
+	harnessSettingsCache.mu.Lock()
+	if len(harnessSettingsCache.entries) >= maxHarnessSettingsCacheEntries {
+		clear(harnessSettingsCache.entries)
+	}
+	harnessSettingsCache.entries[cleanPath] = cachedHarnessSettings{
+		modTimeNano: modNano,
+		size:        size,
+		file:        cloneHarnessSettingsFile(file),
+	}
+	harnessSettingsCache.mu.Unlock()
 	return file, nil
 }
 
@@ -968,6 +1589,22 @@ func (s *Server) harnessSettings(memberID, projectID string) (model.HarnessConfi
 	if normalizedEffort, err := normalizeWorkerEffort(global.WorkerEffort); err == nil {
 		cfg.WorkerEffort = normalizedEffort
 	}
+	if dm := strings.TrimSpace(global.DefaultModel); dm != "" {
+		cfg.DefaultModel = dm
+	}
+	if len(global.DefaultEffortByModel) > 0 {
+		efforts := make(map[string]string, len(global.DefaultEffortByModel))
+		for k, v := range global.DefaultEffortByModel {
+			key := strings.ToLower(strings.TrimSpace(k))
+			ev := model.ReasoningEffort(strings.ToLower(strings.TrimSpace(v)))
+			if key != "" && ev.Valid() {
+				efforts[key] = string(ev)
+			}
+		}
+		if len(efforts) > 0 {
+			cfg.DefaultEffortByModel = efforts
+		}
+	}
 	for k, v := range global.ProviderHarnesses {
 		if k == string(model.ProviderAgy) {
 			cfg.ProviderHarnesses[k] = model.HarnessEngineNative
@@ -988,6 +1625,14 @@ func (s *Server) harnessSettings(memberID, projectID string) (model.HarnessConfi
 	}
 	if global.NetworkSandbox != "" {
 		cfg.NetworkSandbox = global.NetworkSandbox
+	}
+	if global.TitleAutoRefresh != nil {
+		on := *global.TitleAutoRefresh
+		cfg.TitleAutoRefresh = &on
+	}
+	if global.LinearAutoClose != nil {
+		on := *global.LinearAutoClose
+		cfg.LinearAutoClose = &on
 	}
 	if projectID != "" {
 		project, err := readHarnessSettings(s.harnessSettingsPath(memberID, projectID))
@@ -1330,16 +1975,20 @@ func claudeSettingsWithHarness(existing []byte, hooks []model.HarnessHook, rules
 // harnessSettingsChange is the part of a harness config request that changes the saved settings. A nil field
 // keeps the saved value.
 type harnessSettingsChange struct {
-	hooks              *[]model.HarnessHook
-	rules              *[]model.HarnessPermissionRule
-	autoCompactEnabled *bool
-	autoCompactTokens  *int64
-	networkSandbox     *string
-	providerHarnesses  *map[string]string
-	orchestratorModel  *string
-	workerDefaultModel *string
-	workerEffort       *string
-	workerHarnesses    *map[string]string
+	hooks                *[]model.HarnessHook
+	rules                *[]model.HarnessPermissionRule
+	autoCompactEnabled   *bool
+	autoCompactTokens    *int64
+	networkSandbox       *string
+	providerHarnesses    *map[string]string
+	orchestratorModel    *string
+	workerDefaultModel   *string
+	workerEffort         *string
+	workerHarnesses      *map[string]string
+	defaultModel         *string
+	defaultEffortByModel *map[string]string
+	titleAutoRefresh     *bool
+	linearAutoClose      *bool
 }
 
 // settingsWrite is a settings file a harness config request rewrites.
@@ -1457,6 +2106,45 @@ func (s *Server) prepareHarnessSettings(memberID string, proj *model.Project, ch
 			}
 		}
 	}
+	if change.defaultModel != nil {
+		dm := strings.TrimSpace(*change.defaultModel)
+		if len(dm) > 200 || strings.ContainsAny(dm, "\r\n\x00") {
+			return nil, http.StatusBadRequest, errors.New("invalid_default_model")
+		}
+		global.DefaultModel = dm
+	}
+	if change.defaultEffortByModel != nil {
+		if len(*change.defaultEffortByModel) > 200 {
+			return nil, http.StatusBadRequest, errors.New("too_many_default_efforts")
+		}
+		if global.DefaultEffortByModel == nil {
+			global.DefaultEffortByModel = make(map[string]string, len(*change.defaultEffortByModel))
+		}
+		for k, v := range *change.defaultEffortByModel {
+			key := strings.ToLower(strings.TrimSpace(k))
+			if key == "" || len(key) > 200 || strings.ContainsAny(key, "\r\n\x00") {
+				return nil, http.StatusBadRequest, errors.New("invalid_default_effort_model")
+			}
+			val := strings.ToLower(strings.TrimSpace(v))
+			if val == "" {
+				delete(global.DefaultEffortByModel, key)
+				continue
+			}
+			ev := model.ReasoningEffort(val)
+			if !ev.Valid() {
+				return nil, http.StatusBadRequest, errors.New("invalid_default_effort")
+			}
+			global.DefaultEffortByModel[key] = string(ev)
+		}
+	}
+	if change.titleAutoRefresh != nil {
+		on := *change.titleAutoRefresh
+		global.TitleAutoRefresh = &on
+	}
+	if change.linearAutoClose != nil {
+		on := *change.linearAutoClose
+		global.LinearAutoClose = &on
+	}
 
 	data, err := json.MarshalIndent(global, "", "  ")
 	if err != nil {
@@ -1490,11 +2178,11 @@ func (s *Server) handleListProjectScripts(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "project_not_found"})
 		return
 	}
-	scripts := proj.Scripts
-	if scripts == nil {
-		scripts = []model.ProjectScript{}
+	cfg := effectiveProjectConfig(proj)
+	if cfg.Scripts == nil {
+		cfg.Scripts = []model.ProjectScript{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"scripts": scripts})
+	writeJSON(w, http.StatusOK, map[string]any{"scripts": cfg.Scripts, "config": cfg})
 }
 
 // normalizeScripts validates the scripts a member saves and gives each one without an ID a new one.
@@ -1579,8 +2267,9 @@ func (s *Server) handleRunProjectScript(w http.ResponseWriter, r *http.Request) 
 		body.ThreadID = strings.TrimSpace(r.URL.Query().Get("threadId"))
 	}
 	var command string
-	for _, script := range proj.Scripts {
-		if script.ID == r.PathValue("scriptId") {
+	scriptID := r.PathValue("scriptId")
+	for _, script := range effectiveProjectConfig(proj).Scripts {
+		if script.ID == scriptID {
 			command = script.Command
 		}
 	}
@@ -1611,7 +2300,7 @@ func (s *Server) handleExportThread(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"filename": exportFilename(th.Title),
-		"markdown": threadMarkdown(r.Context(), th, s.store.ListMessages(th.ID)),
+		"markdown": threadMarkdownCtx(r.Context(), th, s.store.ListMessages(th.ID)),
 	})
 }
 
@@ -1660,7 +2349,11 @@ func truncateForExport(text string) string {
 
 // threadMarkdown writes a thread's transcript: its settings, then each message with the steps and file changes of
 // the turn. Thinking is left out.
-func threadMarkdown(ctx context.Context, th model.Thread, msgs []model.Message) string {
+func threadMarkdown(th model.Thread, msgs []model.Message) string {
+	return threadMarkdownCtx(context.Background(), th, msgs)
+}
+
+func threadMarkdownCtx(ctx context.Context, th model.Thread, msgs []model.Message) string {
 	var b strings.Builder
 	title := strings.TrimSpace(th.Title)
 	if title == "" {
@@ -1683,7 +2376,7 @@ func threadMarkdown(ctx context.Context, th model.Thread, msgs []model.Message) 
 	roles := map[string]string{"user": "User", "assistant": "Assistant", "system": "System"}
 	for _, m := range msgs {
 		if isCompactionMessage(m) {
-			fmt.Fprintf(&b, "\n---\n\n*%s · %s*\n", compactionExportLabel(ctx, m.Compaction), m.CreatedAt)
+			fmt.Fprintf(&b, "\n---\n\n*%s · %s*\n", compactionExportLabelCtx(ctx, m.Compaction), m.CreatedAt)
 			continue
 		}
 		role := roles[m.Role]
@@ -1695,10 +2388,11 @@ func threadMarkdown(ctx context.Context, th model.Thread, msgs []model.Message) 
 			heading += " · " + m.Model
 		}
 		fmt.Fprintf(&b, "\n---\n\n## %s · %s\n\n", heading, m.CreatedAt)
+		writeExportQuotes(&b, m.Blocks)
 		if content := strings.TrimSpace(m.Content); content != "" {
 			b.WriteString(content + "\n")
 		}
-		writeExportBlocks(ctx, &b, m)
+		writeExportBlocksCtx(ctx, &b, m)
 		if len(m.FileChanges) > 0 {
 			b.WriteString("\n**Changed files**\n\n")
 			for _, f := range m.FileChanges {
@@ -1709,22 +2403,22 @@ func threadMarkdown(ctx context.Context, th model.Thread, msgs []model.Message) 
 	return b.String()
 }
 
-func compactionExportLabel(ctx context.Context, meta *model.CompactionMeta) string {
-	label := i18n.T(ctx, compactMarkerContent, compactMarkerContentEN)
+func compactionExportLabelCtx(ctx context.Context, meta *model.CompactionMeta) string {
+	base := i18n.T(ctx, compactMarkerContent, compactMarkerContentEN)
 	if meta == nil {
-		return label
+		return base
 	}
 	if meta.PreTokens > 0 && meta.PostTokens > 0 {
-		return fmt.Sprintf("%s (%d → %d tokens)", label, meta.PreTokens, meta.PostTokens)
+		return fmt.Sprintf("%s (%d → %d tokens)", base, meta.PreTokens, meta.PostTokens)
 	}
 	if meta.PreTokens > 0 {
-		return fmt.Sprintf("%s (%d tokens)", label, meta.PreTokens)
+		return fmt.Sprintf("%s (%d tokens)", base, meta.PreTokens)
 	}
-	return label
+	return base
 }
 
-// writeExportBlocks writes a message's command output and diffs as code blocks and its other steps as a list.
-func writeExportBlocks(ctx context.Context, b *strings.Builder, m model.Message) {
+// writeExportBlocksCtx writes a message's command output and diffs as code blocks and its other steps as a list.
+func writeExportBlocksCtx(ctx context.Context, b *strings.Builder, m model.Message) {
 	var steps []string
 	for _, blk := range m.Blocks {
 		switch blk.Kind {
@@ -1733,7 +2427,7 @@ func writeExportBlocks(ctx context.Context, b *strings.Builder, m model.Message)
 				b.WriteString(strings.TrimSpace(blk.Content) + "\n")
 			}
 		case model.BlockCompaction:
-			b.WriteString("\n> " + compactionExportLabel(ctx, blk.Compaction) + "\n")
+			b.WriteString("\n> " + compactionExportLabelCtx(ctx, blk.Compaction) + "\n")
 		case model.BlockToolCall:
 			name := blk.ToolName
 			if name == "" {
@@ -1758,10 +2452,26 @@ func writeExportBlocks(ctx context.Context, b *strings.Builder, m model.Message)
 		case model.BlockLocalApproval:
 			steps = append(steps, fmt.Sprintf("- Approval: %s (%s)", blk.Title, blk.Status))
 		case model.BlockUserInput:
-			b.WriteString("\n> " + strings.ReplaceAll(strings.TrimSpace(blk.Content), "\n", "\n> ") + "\n")
+			// Input sent into the turn is a block quote, with the passages it quoted nested in front of it.
+			b.WriteString("\n")
+			for _, q := range blk.Quotes {
+				if text := strings.TrimSpace(q.Content); q.Kind == model.BlockQuote && text != "" {
+					b.WriteString("> " + strings.ReplaceAll(blockquoteLines(truncateForExport(text)), "\n", "\n> ") + "\n>\n")
+				}
+			}
+			b.WriteString("> " + strings.ReplaceAll(strings.TrimSpace(blk.Content), "\n", "\n> ") + "\n")
 		}
 	}
 	if len(steps) > 0 {
 		b.WriteString("\n**Steps**\n\n" + strings.Join(steps, "\n") + "\n")
+	}
+}
+
+// writeExportQuotes writes the passages a request quoted as block quotes, ahead of its text.
+func writeExportQuotes(b *strings.Builder, blocks []model.TurnBlock) {
+	for _, blk := range blocks {
+		if text := strings.TrimSpace(blk.Content); blk.Kind == model.BlockQuote && text != "" {
+			b.WriteString(blockquoteLines(truncateForExport(text)) + "\n\n")
+		}
 	}
 }

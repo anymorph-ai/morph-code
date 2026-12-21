@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Morph Figma Bridge</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --bg-subtle: #f7f7f8;
+    --border: #e5e5e7;
+    --fg: #111113;
+    --fg-muted: #6b6b73;
+    --ok: #15803d;
+    --ok-bg: #ecfdf3;
+    --warn: #b45309;
+    --warn-bg: #fffbeb;
+    --err: #b91c1c;
+    --err-bg: #fef2f2;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #18181b;
+      --bg-subtle: #232328;
+      --border: #32323a;
+      --fg: #f4f4f6;
+      --fg-muted: #9a9aa4;
+      --ok: #4ade80;
+      --ok-bg: rgba(74, 222, 128, 0.12);
+      --warn: #fbbf24;
+      --warn-bg: rgba(251, 191, 36, 0.12);
+      --err: #f87171;
+      --err-bg: rgba(248, 113, 113, 0.12);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 14px;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Pretendard", sans-serif;
+    font-size: 12px;
+    color: var(--fg);
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100vh;
+  }
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .title {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .pill {
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--fg-muted);
+    background: var(--bg-subtle);
+  }
+  .pill.connected { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
+  .pill.connecting { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
+  .pill.error { color: var(--err); background: var(--err-bg); border-color: transparent; }
+  .meta {
+    font-size: 11px;
+    color: var(--fg-muted);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    line-height: 1.45;
+  }
+  .meta strong { color: var(--fg); font-weight: 500; }
+  label {
+    display: block;
+    font-size: 11px;
+    color: var(--fg-muted);
+    margin-bottom: 4px;
+  }
+  input, select {
+    width: 100%;
+    padding: 7px 9px;
+    font-size: 12px;
+    color: var(--fg);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    outline: none;
+  }
+  input:focus, select:focus { border-color: var(--fg); }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .row > * { flex: 1; }
+  .row > button.icon { flex: 0 0 auto; width: auto; }
+  button {
+    padding: 7px 11px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--fg);
+    cursor: pointer;
+  }
+  button.primary {
+    background: var(--fg);
+    color: var(--bg);
+    border-color: var(--fg);
+  }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--fg-muted);
+    user-select: none;
+  }
+  .check input { width: auto; }
+  .log-box {
+    flex: 1;
+    min-height: 90px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-subtle);
+    padding: 6px 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px;
+    line-height: 1.45;
+  }
+  .log-entry { padding: 2px 0; border-bottom: 1px solid var(--border); word-break: break-word; }
+  .log-entry:last-child { border-bottom: none; }
+  .log-err { color: var(--err); }
+  .log-ok { color: var(--ok); }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">Morph Figma Bridge</div>
+    <div id="statusPill" class="pill">Disconnected</div>
+  </div>
+
+  <div id="fileMeta" class="meta">Loading file context...</div>
+
+  <div>
+    <label for="preset">Target Daemon</label>
+    <select id="preset">
+      <option value="ws://localhost:4411/v1/figma/bridge/ws">Local Mac (localhost:4411)</option>
+      <option value="ws://localhost:4419/v1/figma/bridge/ws">Local QA (localhost:4419)</option>
+      <option value="custom">Custom WebSocket URL</option>
+    </select>
+  </div>
+
+  <div id="customUrlWrap" style="display:none">
+    <label for="wsUrl">WebSocket URL</label>
+    <input id="wsUrl" type="text" placeholder="ws://localhost:4411/v1/figma/bridge/ws" />
+  </div>
+
+  <div>
+    <label for="token">Bridge Token</label>
+    <div class="row">
+      <input id="token" type="password" placeholder="mfb1_..." autocomplete="off" />
+      <button id="toggleToken" class="icon" type="button">Show</button>
+    </div>
+  </div>
+
+  <div id="memberWrap" style="display:none">
+    <label for="memberId">Member ID (Cloud only)</label>
+    <input id="memberId" type="text" placeholder="aaron" />
+  </div>
+
+  <div class="row">
+    <label class="check"><input id="autoConnect" type="checkbox" checked /> Auto-connect</label>
+    <button id="connectBtn" class="primary" type="button">Connect</button>
+  </div>
+
+  <div id="logs" class="log-box"></div>
+
+<script>
+  const presetEl = document.getElementById("preset");
+  const customUrlWrap = document.getElementById("customUrlWrap");
+  const wsUrlEl = document.getElementById("wsUrl");
+  const tokenEl = document.getElementById("token");
+  const toggleTokenEl = document.getElementById("toggleToken");
+  const memberWrap = document.getElementById("memberWrap");
+  const memberIdEl = document.getElementById("memberId");
+  const autoConnectEl = document.getElementById("autoConnect");
+  const connectBtn = document.getElementById("connectBtn");
+  const statusPill = document.getElementById("statusPill");
+  const fileMeta = document.getElementById("fileMeta");
+  const logsEl = document.getElementById("logs");
+
+  let ws = null;
+  let manualDisconnect = false;
+  let reconnectTimer = null;
+  let reconnectDelayMs = 1500;
+  let latestState = null;
+  let sessionId = "";
+
+  function addLog(text, kind) {
+    const row = document.createElement("div");
+    row.className = "log-entry" + (kind === "err" ? " log-err" : kind === "ok" ? " log-ok" : "");
+    const ts = new Date().toTimeString().slice(0, 8);
+    row.textContent = `[${ts}] ${text}`;
+    logsEl.prepend(row);
+    while (logsEl.children.length > 40) {
+      logsEl.removeChild(logsEl.lastChild);
+    }
+  }
+
+  function setStatus(label, cls) {
+    statusPill.textContent = label;
+    statusPill.className = "pill" + (cls ? " " + cls : "");
+  }
+
+  function renderMeta() {
+    if (!latestState) return;
+    const pageName = latestState.currentPage ? latestState.currentPage.name : "";
+    const pagesCount = Array.isArray(latestState.pages) ? latestState.pages.length : 0;
+    fileMeta.innerHTML =
+      `<strong>${escapeHtml(latestState.fileName || "Untitled")}</strong><br>` +
+      `Page: ${escapeHtml(pageName)} (${pagesCount} pages, ${latestState.selectionCount || 0} selected)` +
+      (sessionId ? `<br>Session: ${escapeHtml(sessionId)}` : "");
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function activeWsUrl() {
+    return presetEl.value === "custom" ? wsUrlEl.value.trim() : presetEl.value;
+  }
+
+  function syncFormVisibility() {
+    const isCustom = presetEl.value === "custom";
+    customUrlWrap.style.display = isCustom ? "block" : "none";
+    const url = activeWsUrl();
+    memberWrap.style.display = url.startsWith("wss://") ? "block" : "none";
+  }
+
+  function saveConfig() {
+    parent.postMessage({
+      pluginMessage: {
+        type: "save_config",
+        config: {
+          preset: presetEl.value,
+          wsUrl: wsUrlEl.value.trim(),
+          token: tokenEl.value.trim(),
+          memberId: memberIdEl.value.trim(),
+          autoConnect: autoConnectEl.checked,
+        },
+      },
+    }, "*");
+  }
+
+  function disconnect(manual) {
+    manualDisconnect = manual;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (ws) {
+      try { ws.close(1000, "user_disconnect"); } catch (_) {}
+      ws = null;
+    }
+    sessionId = "";
+    renderMeta();
+    setStatus("Disconnected", "");
+    connectBtn.textContent = "Connect";
+  }
+
+  function connect() {
+    const url = activeWsUrl();
+    const token = tokenEl.value.trim();
+    if (!url) {
+      addLog("WebSocket URL is required", "err");
+      return;
+    }
+    if (!token) {
+      addLog("Bridge token is required", "err");
+      return;
+    }
+    saveConfig();
+    disconnect(false);
+    setStatus("Connecting...", "connecting");
+    connectBtn.textContent = "Disconnect";
+    addLog("Connecting to " + url);
+
+    try {
+      ws = new WebSocket(url);
+    } catch (err) {
+      setStatus("Error", "error");
+      addLog("WebSocket init failed: " + err.message, "err");
+      scheduleReconnect();
+      return;
+    }
+
+    ws.onopen = () => {
+      reconnectDelayMs = 1500;
+      const st = latestState || {};
+      ws.send(JSON.stringify({
+        type: "hello",
+        token,
+        memberId: memberIdEl.value.trim(),
+        fileKey: st.fileKey || "",
+        fileName: st.fileName || "Untitled",
+        editorType: st.editorType || "figma",
+        pluginVersion: st.pluginVersion || "0.1.0",
+        currentPage: st.currentPage || { id: "", name: "" },
+        pages: st.pages || [],
+        selectionCount: st.selectionCount || 0,
+      }));
+    };
+
+    ws.onmessage = (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (_) { return; }
+
+      if (msg.type === "welcome") {
+        sessionId = msg.sessionId || "";
+        setStatus("Connected", "connected");
+        renderMeta();
+        addLog(`Connected (${sessionId})`, "ok");
+        return;
+      }
+      if (msg.type === "error") {
+        setStatus("Auth error", "error");
+        addLog("Server error: " + (msg.error || "unknown"), "err");
+        return;
+      }
+      if (msg.type === "request") {
+        addLog(`→ ${msg.method}`);
+        parent.postMessage({
+          pluginMessage: {
+            type: "rpc",
+            id: msg.id,
+            method: msg.method,
+            params: msg.params || {},
+          },
+        }, "*");
+      }
+    };
+
+    ws.onerror = () => {
+      setStatus("Error", "error");
+      addLog("WebSocket error on " + url, "err");
+    };
+
+    ws.onclose = (ev) => {
+      ws = null;
+      sessionId = "";
+      renderMeta();
+      if (manualDisconnect) {
+        setStatus("Disconnected", "");
+        connectBtn.textContent = "Connect";
+        addLog("Disconnected");
+        return;
+      }
+      if (ev.code === 4001) {
+        setStatus("Unauthorized", "error");
+        connectBtn.textContent = "Connect";
+        addLog("Unauthorized token — check Bridge Token", "err");
+        return;
+      }
+      setStatus("Reconnecting...", "connecting");
+      addLog(`Closed (${ev.code}), retrying in ${Math.round(reconnectDelayMs / 1000)}s`);
+      scheduleReconnect();
+    };
+  }
+
+  function scheduleReconnect() {
+    if (manualDisconnect || reconnectTimer) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      reconnectDelayMs = Math.min(reconnectDelayMs * 1.8, 10000);
+      connect();
+    }, reconnectDelayMs);
+  }
+
+  presetEl.addEventListener("change", () => { syncFormVisibility(); saveConfig(); });
+  wsUrlEl.addEventListener("change", () => { syncFormVisibility(); saveConfig(); });
+  tokenEl.addEventListener("change", saveConfig);
+  memberIdEl.addEventListener("change", saveConfig);
+  autoConnectEl.addEventListener("change", saveConfig);
+
+  toggleTokenEl.addEventListener("click", () => {
+    const show = tokenEl.type === "password";
+    tokenEl.type = show ? "text" : "password";
+    toggleTokenEl.textContent = show ? "Hide" : "Show";
+  });
+
+  connectBtn.addEventListener("click", () => {
+    if (ws || reconnectTimer) {
+      disconnect(true);
+    } else {
+      connect();
+    }
+  });
+
+  window.onmessage = (event) => {
+    const msg = event.data && event.data.pluginMessage;
+    if (!msg) return;
+
+    if (msg.type === "init") {
+      latestState = msg.state;
+      renderMeta();
+      const cfg = msg.config || {};
+      if (cfg.preset) presetEl.value = cfg.preset;
+      if (cfg.wsUrl) wsUrlEl.value = cfg.wsUrl;
+      if (cfg.token) tokenEl.value = cfg.token;
+      if (cfg.memberId) memberIdEl.value = cfg.memberId;
+      if (typeof cfg.autoConnect === "boolean") autoConnectEl.checked = cfg.autoConnect;
+      syncFormVisibility();
+      if (autoConnectEl.checked && tokenEl.value.trim()) {
+        connect();
+      }
+      return;
+    }
+
+    if (msg.type === "state") {
+      latestState = msg.state;
+      renderMeta();
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: "state",
+          fileKey: latestState.fileKey,
+          fileName: latestState.fileName,
+          currentPage: latestState.currentPage,
+          pages: latestState.pages,
+          selectionCount: latestState.selectionCount,
+        }));
+      }
+      return;
+    }
+
+    if (msg.type === "rpc_result") {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: "response",
+          id: msg.id,
+          ok: !!msg.ok,
+          result: msg.result,
+          error: msg.error,
+        }));
+      }
+      addLog(msg.ok ? `✓ done (${msg.id.slice(-6)})` : `✕ ${msg.error}`, msg.ok ? "ok" : "err");
+    }
+  };
+
+  parent.postMessage({ pluginMessage: { type: "ui_ready" } }, "*");
+</script>
+</body>
+</html>

@@ -1385,6 +1385,16 @@ func (a *NativeAdapter) runSubagentTurn(ctx context.Context, parentReq TurnReque
 			subCustomProto = ""
 			targetModelID = canonical
 		}
+	} else if readOnly && parentReq.AutoDecision != nil {
+		subProvider, subWire, autoFastEffort = ResolveAutoSubagentModel(subProvider, subWire)
+		subCustomID = ""
+		subCustomProto = ""
+		if strings.Contains(subWire, "/") {
+			targetModelID = subWire
+		} else {
+			targetModelID = string(subProvider) + "/" + subWire
+		}
+		usedAutoFast = true
 	}
 	subEffort, err := resolveSubagentEffort(subReq, parentReq, subProvider, subWire, explicitModel)
 	if err != nil {

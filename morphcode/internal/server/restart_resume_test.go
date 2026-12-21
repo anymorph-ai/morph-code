@@ -153,7 +153,10 @@ func restartTestServer(t *testing.T, dir string, adapter harness.Adapter) (*Serv
 		DataRoot: dir,
 		Orchestrator: &harness.Orchestrator{
 			Providers: providers,
-			Adapters:  map[model.Provider]harness.Adapter{model.ProviderClaude: adapter},
+			Adapters: map[model.Provider]harness.Adapter{
+				model.ProviderClaude: adapter,
+				model.ProviderAgy:    adapter,
+			},
 		},
 	})
 	return srv, st

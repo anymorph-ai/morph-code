@@ -15,15 +15,14 @@ import (
 	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
-	"github.com/anymorph-ai/morph-code/morphcode/internal/router"
 )
 
 // A side chat lets a member ask about a thread's work while it keeps running, as Codex's side chat and
-// Antigravity's side question do. It is a hidden child thread on the parent's model, folder and branch. Its first
-// request copies the parent's provider session, so it starts from the whole conversation natively where the provider
-// can fork one (Codex, Claude Code, agy, Morph Harness), and from the conversation as text where it cannot. It runs
-// read-only, and nothing of it reaches the parent's messages or provider session. The member closes it, deletes
-// it, or continues it as a thread of its own.
+// Antigravity's side question do. It is a hidden child thread on the parent's model, permission mode, folder
+// and branch. Its first request copies the parent's provider session, so it starts from the whole conversation
+// natively where the provider can fork one (Codex, Claude Code, agy, Morph Harness), and from the conversation
+// as text where it cannot. Nothing of it reaches the parent's messages or provider session. The member closes
+// it, deletes it, or continues it as a thread of its own.
 
 const (
 	sideChatTitleKO = "사이드 챗"
@@ -40,13 +39,13 @@ const (
 	sideChatBoundaryKO = `[사이드 챗]
 메인 작업에서 연 사이드 챗입니다. 이전 대화는 메인 작업의 것이고, 메인 작업은 이 대화와 상관없이 따로 계속 진행됩니다. 참고용으로만 쓰세요.
 - 여기서는 사용자의 질문에만 답하세요. 메인 작업을 이어서 하거나, 다시 하거나, 마무리하지 마세요.
-- 읽기 전용으로 동작하세요. 파일을 읽거나 아무것도 바꾸지 않는 명령은 괜찮지만, 파일 수정, git 상태 변경, 패키지 설치, 오래 도는 프로세스 실행은 하지 마세요. 메인 작업이 지금 같은 폴더에서 작업 중일 수 있습니다.
+- 사용자가 명시적으로 요청하지 않는 한 파일 수정, git 상태 변경, 패키지 설치, 오래 도는 프로세스 실행은 하지 마세요. 메인 작업이 지금 같은 폴더에서 작업 중일 수 있습니다.
 - 계획을 작성하거나 제출하지 말고, plan 모드를 끝내자고 요청하지도 말고, 채팅으로 바로 답하세요.
 - 답은 핵심만 간결하게 하세요.`
 	sideChatBoundaryEN = `[Side chat]
 This is a side chat opened from the main thread. The conversation before it belongs to the main thread, which keeps going on its own regardless of this chat. Use it only as context.
 - Answer the member's questions here. Do not continue, redo, or finish the main thread's task.
-- Stay read-only. Reading files and running commands that change nothing is fine, but never edit files, change git state, install packages, or start long-running processes. The main thread may be working in the same folder right now.
+- Unless the member explicitly asks, do not edit files, change git state, install packages, or start long-running processes. The main thread may be working in the same folder right now.
 - Do not write or submit a plan, and do not ask to leave plan mode; answer in chat directly.
 - Keep answers focused and concise.`
 
@@ -60,15 +59,15 @@ func isSideChatDefaultTitle(title string) bool {
 	return title == sideChatTitleKO || title == sideChatTitleEN
 }
 
-// handleCreateSideChat opens a side chat on a thread. The body may pick the model and effort; the side chat takes the
-// parent's otherwise, which lets its first request fork the parent's provider session.
+// handleCreateSideChat opens a side chat on a thread. The body may pick the model, effort, and access mode;
+// the side chat inherits the parent's otherwise, which lets its first request fork the parent's provider session.
 func (s *Server) handleCreateSideChat(w http.ResponseWriter, r *http.Request) {
 	parent, ok := s.memberThread(r, r.PathValue("id"))
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "thread_not_found"})
 		return
 	}
-	if parent.IsSide() {
+	if parent.IsHiddenChild() {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "side_chat_nested"})
 		return
 	}
@@ -107,7 +106,7 @@ func (s *Server) handleCreateSideChat(w http.ResponseWriter, r *http.Request) {
 	}
 	if m := strings.TrimSpace(body.Model); m != "" && m != parent.Model {
 		side.Model = m
-		side.Provider, _ = router.ResolveModelProvider(m, "")
+		side.Provider, _ = s.resolveModelProvider(m, "")
 	}
 	if body.ReasoningEffort != "" {
 		side.ReasoningEffort = body.ReasoningEffort
@@ -121,8 +120,9 @@ func (s *Server) handleCreateSideChat(w http.ResponseWriter, r *http.Request) {
 }
 
 // handlePromoteSideChat continues a side chat as a thread of its own: a child of the thread it came from, listed with
-// the others, which runs with the parent's permission mode again in the same folder. The parent's conversation the
-// side chat knew goes in front of its messages, so the thread reads whole, and its provider session carries on.
+// the others, keeping its permission mode (or falling back to its parent's) in the same folder. The parent's
+// conversation the side chat knew goes in front of its messages, so the thread reads whole, and its provider session
+// carries on.
 func (s *Server) handlePromoteSideChat(w http.ResponseWriter, r *http.Request) {
 	side, ok := s.memberThread(r, r.PathValue("id"))
 	if !ok {
@@ -157,7 +157,7 @@ func (s *Server) handlePromoteSideChat(w http.ResponseWriter, r *http.Request) {
 		if isSideChatDefaultTitle(t.Title) {
 			base := parentTitle
 			if base == "" {
-				base = i18n.T(r.Context(), "새 작업", "New Thread")
+				base = i18n.T(r.Context(), "새 스레드", "New Thread")
 			}
 			t.Title = i18n.Tf(r.Context(), "%s (사이드 챗)", "%s (Side Chat)", base)
 		}
@@ -186,7 +186,7 @@ func sideKnownParentMessages(parentMsgs []model.Message, upTo string) []model.Me
 
 // deleteSideChats deletes the side chats of a thread being deleted, stopping any that is answering.
 func (s *Server) deleteSideChats(memberID, parentID string) {
-	for _, th := range s.store.ListThreads(memberID, "") {
+	for _, th := range s.listMemberThreads(memberID, "") {
 		if !th.IsSide() || th.ParentThreadID != parentID {
 			continue
 		}
@@ -203,17 +203,27 @@ func (s *Server) isSideChat(threadID string) bool {
 	return err == nil && th.IsSide()
 }
 
+// sideChatParentRetired reports whether a side chat's parent no longer holds its folder: the parent is retiringID,
+// the thread whose worktree is being cleaned up, or it was archived, settled, or deleted.
+func (s *Server) sideChatParentRetired(side model.Thread, retiringID string) bool {
+	if side.ParentThreadID == "" || side.ParentThreadID == retiringID {
+		return true
+	}
+	parent, err := s.store.GetThread(side.ParentThreadID)
+	return err != nil || parent.ArchivedAt != "" || parent.SettledAt != ""
+}
+
 // sideChatContext prepares a side chat request. The first one forks the parent's provider session and records how
 // far the side chat knows the parent's conversation; a later one catches up on the parent's messages since. It
 // returns the side chat as it now is, the text that goes in front of the request, and the conversation an agent
 // session that starts over gets: the parent's part the side chat knows, then the side chat's own messages before
 // the notes from notesFrom on, which reach the agent with the request.
-func (s *Server) sideChatContext(ctx context.Context, side model.Thread, modelID string, earlier []model.Message, notesFrom int) (model.Thread, string, string) {
+func (s *Server) sideChatContext(ctx context.Context, side model.Thread, modelID string, earlier []model.Message, notesFrom int) (model.Thread, string, string, []model.ImageInput) {
 	own := compactedHistory(earlier, notesFrom)
 	parts := []string{i18n.T(ctx, sideChatBoundaryKO, sideChatBoundaryEN)}
 	parent, err := s.store.GetThread(side.ParentThreadID)
 	if err != nil {
-		return side, strings.Join(parts, "\n\n"), historySummary(ctx, own)
+		return side, strings.Join(parts, "\n\n"), historySummaryCtx(ctx, own), s.collectMessageImages(own, maxHistoryImages)
 	}
 	parentMsgs := s.store.ListMessages(parent.ID)
 	lastParentID := ""
@@ -247,8 +257,9 @@ func (s *Server) sideChatContext(ctx context.Context, side model.Thread, modelID
 		parts = append(parts, progress)
 	}
 	knownMsgs := sideKnownParentMessages(parentMsgs, side.SideParentMessageID)
-	history := historySummary(ctx, slices.Concat(compactedHistory(knownMsgs, len(knownMsgs)), own))
-	return side, strings.Join(parts, "\n\n"), history
+	combined := slices.Concat(compactedHistory(knownMsgs, len(knownMsgs)), own)
+	history := historySummaryCtx(ctx, combined)
+	return side, strings.Join(parts, "\n\n"), history, s.collectMessageImages(combined, maxHistoryImages)
 }
 
 // sideChatRequest is a side chat request as the agent gets it: the side chat's context, then the member's question.
@@ -265,7 +276,7 @@ func sideChatRequest(ctx context.Context, sideContext, prompt string) string {
 func (s *Server) forkSideSession(ctx context.Context, side, parent model.Thread, modelID string) {
 	provider := parent.Provider
 	if modelID != parent.Model || provider == "" {
-		provider, _ = router.ResolveModelProvider(modelID, "")
+		provider, _ = s.resolveModelProvider(modelID, "")
 	}
 	key := string(provider)
 	source := strings.TrimSpace(parent.ProviderSessions[key])
@@ -287,7 +298,7 @@ func (s *Server) forkSideSession(ctx context.Context, side, parent model.Thread,
 
 // sideParentUpdate tells a side chat what the parent said since it last looked.
 func sideParentUpdate(ctx context.Context, since []model.Message) string {
-	text := historySummary(ctx, since)
+	text := historySummaryCtx(ctx, since)
 	if strings.TrimSpace(text) == "" {
 		return ""
 	}
@@ -372,11 +383,4 @@ func sideStepLine(blk model.TurnBlock) string {
 		return fmt.Sprintf("%s (%s)", label, status)
 	}
 	return label
-}
-
-func clipRunes(s string, n int) string {
-	if runes := []rune(s); len(runes) > n {
-		return string(runes[:n]) + "…"
-	}
-	return s
 }

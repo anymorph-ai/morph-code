@@ -513,3 +513,22 @@ func (s *Server) handleCloseTerminalSession(w http.ResponseWriter, r *http.Reque
 	s.termMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
+
+func (s *Server) stopThreadTerminals(threadID string) {
+	threadID = strings.TrimSpace(threadID)
+	if threadID == "" {
+		return
+	}
+	s.termMu.Lock()
+	var toClose []*ptySession
+	for id, sess := range s.termSessions {
+		if sess.threadID == threadID {
+			toClose = append(toClose, sess)
+			delete(s.termSessions, id)
+		}
+	}
+	s.termMu.Unlock()
+	for _, sess := range toClose {
+		sess.close()
+	}
+}

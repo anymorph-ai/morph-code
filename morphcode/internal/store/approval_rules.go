@@ -152,6 +152,7 @@ func (s *Store) CreateApprovalRule(rule model.ApprovalRule) (model.ApprovalRule,
 		set.rules = set.rules[:len(set.rules)-1]
 		return model.ApprovalRule{}, err
 	}
+	s.bumpMemberGen(rule.MemberID)
 	return rule, nil
 }
 
@@ -172,6 +173,7 @@ func (s *Store) DeleteApprovalRule(memberID, id string) error {
 			set.rules = prev
 			return err
 		}
+		s.bumpMemberGen(r.MemberID)
 		return nil
 	}
 	return ErrNotFound
@@ -230,38 +232,5 @@ func CommandMatchesPrefix(prefix, command string) bool {
 // DecideApprovalWithReason decides an approval like DecideApproval and keeps the member's reason, such as the
 // feedback on a denial, which the waiting agent then reads.
 func (s *Store) DecideApprovalWithReason(id string, decision model.ApprovalDecision, decidedBy, reason string) (model.Approval, error) {
-	if decision == model.ApprovalAllowPrefix {
-		s.mu.RLock()
-		a, ok := s.state.Approvals[id]
-		kind := ""
-		if ok {
-			kind = a.ActionKind
-		}
-		s.mu.RUnlock()
-		if !ok {
-			return model.Approval{}, ErrNotFound
-		}
-		if !model.AllowsPrefixApproval(kind) {
-			return model.Approval{}, fmt.Errorf("%w: %s", ErrPrefixApprovalBlock, kind)
-		}
-	}
-	decided, err := s.DecideApproval(id, decision, decidedBy)
-	if err != nil {
-		return decided, err
-	}
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return decided, nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if a, ok := s.state.Approvals[id]; ok {
-		a.DecisionReason = reason
-		decided = *a
-		if err := s.upsertApprovalDirect(decided); err != nil {
-			return model.Approval{}, err
-		}
-		s.signalChangedLocked()
-	}
-	return decided, nil
+	return s.DecideApprovalWithOptions(id, decision, decidedBy, DecideApprovalOptions{Reason: reason})
 }
