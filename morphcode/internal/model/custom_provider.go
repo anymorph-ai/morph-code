@@ -20,7 +20,7 @@ type CustomModelSpec struct {
 }
 
 // CustomProvider defines any user-configured OpenAI- or Anthropic-compatible LLM endpoint
-// (OpenRouter, Venice, Groq, xAI, Together, Ollama, vLLM, Z.AI, Kimi, Mistral, corporate gateways).
+// (OpenRouter, Groq, xAI, Together, Ollama, vLLM, Z.AI, Kimi, Mistral, self-hosted gateways).
 type CustomProvider struct {
 	ID        string                 `json:"id"`
 	Name      string                 `json:"name"`
@@ -60,14 +60,6 @@ func BuiltinCustomProviderPresetsForLang(lang i18n.Lang) []ProviderPreset {
 				{ID: "anthropic/claude-sonnet-4", Name: "OpenRouter · Claude Sonnet 4", ContextWindow: 200_000},
 				{ID: "google/gemini-2.5-pro", Name: "OpenRouter · Gemini 2.5 Pro", ContextWindow: 1_000_000},
 				{ID: "deepseek/deepseek-chat-v3-0324", Name: "OpenRouter · DeepSeek V3", ContextWindow: 128_000},
-			},
-		},
-		{
-			ID: "venice", Name: "Venice AI", Protocol: ProtocolOpenAIChat,
-			BaseURL: "https://api.venice.ai/api/v1", RequiresKey: true,
-			DefaultModels: []CustomModelSpec{
-				{ID: "qwen3-coder-480b-a35b-instruct", Name: "Venice · Qwen3 Coder", ContextWindow: 262_144},
-				{ID: "llama-3.3-70b", Name: "Venice · Llama 3.3 70B", ContextWindow: 128_000},
 			},
 		},
 		{

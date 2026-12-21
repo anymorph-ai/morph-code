@@ -38,21 +38,21 @@ func TestExtractToolPreviewWebSearchMarkdownAndBounds(t *testing.T) {
 }
 
 func TestExtractToolPreviewWebScrapeMarkdownAndJSON(t *testing.T) {
-	md := "# Pricing Guide\nURL: https://querying.ai/pricing\nSite: querying.ai\n\n" + strings.Repeat("Plan details. ", 300)
+	md := "# Pricing Guide\nURL: https://example.com/pricing\nSite: example.com\n\n" + strings.Repeat("Plan details. ", 300)
 	got := extractToolPreview("mcp_morph-web_web_scrape", "Run mcp_morph-web_web_scrape", nil, md, "ok")
 	if len(got) != 1 {
 		t.Fatalf("expected 1 item, got %d", len(got))
 	}
-	if got[0].Title != "Pricing Guide" || got[0].URL != "https://querying.ai/pricing" {
+	if got[0].Title != "Pricing Guide" || got[0].URL != "https://example.com/pricing" {
 		t.Fatalf("unexpected item: %+v", got[0])
 	}
 	if len([]rune(got[0].Text)) == 0 || len([]rune(got[0].Text)) > toolPreviewMaxTotalBodyChars {
 		t.Fatalf("unexpected text length: %d", len([]rune(got[0].Text)))
 	}
 
-	rawJSON := `{"url":"https://querying.ai/docs","title":"Docs","markdown":"Intro paragraph\nSecond line"}`
-	gotJSON := extractToolPreview("mcp__morph-plugins__querying_web_scrape", "", nil, rawJSON, "ok")
-	if len(gotJSON) != 1 || gotJSON[0].Title != "Docs" || gotJSON[0].URL != "https://querying.ai/docs" || !strings.Contains(gotJSON[0].Text, "Intro paragraph") {
+	rawJSON := `{"url":"https://example.com/docs","title":"Docs","markdown":"Intro paragraph\nSecond line"}`
+	gotJSON := extractToolPreview("mcp__morph-web__web_scrape", "", nil, rawJSON, "ok")
+	if len(gotJSON) != 1 || gotJSON[0].Title != "Docs" || gotJSON[0].URL != "https://example.com/docs" || !strings.Contains(gotJSON[0].Text, "Intro paragraph") {
 		t.Fatalf("unexpected JSON scrape preview: %+v", gotJSON)
 	}
 }
@@ -77,7 +77,7 @@ func TestExtractToolPreviewCodeToolsMarkdownAndJSON(t *testing.T) {
 	}
 
 	codeDocsJSON := `{"docs":[{"title":"Routing","repoId":"honojs/hono","sourceUrl":"https://hono.dev/docs/api/routing","markdown":"App routing guide"}]}`
-	gotDocs := extractToolPreview("mcp__morph-plugins__querying_code_docs", "", nil, codeDocsJSON, "ok")
+	gotDocs := extractToolPreview("mcp__morph-code__code_docs", "", nil, codeDocsJSON, "ok")
 	if len(gotDocs) != 1 || gotDocs[0].Title != "Routing" || gotDocs[0].URL != "https://hono.dev/docs/api/routing" {
 		t.Fatalf("unexpected code_docs JSON preview: %+v", gotDocs)
 	}
@@ -158,7 +158,7 @@ func TestExtractToolPreviewSafetyAndURLAllowlist(t *testing.T) {
 		{"title":"Good HTTP","url":"https://example.com/ok","text":"ok"},
 		{"title":"Good Space","url":"morph://space/Core/Guide.md","text":"guide"}
 	]}`
-	got := extractToolPreview("mcp__morph-plugins__querying_web_search", "", nil, raw, "ok")
+	got := extractToolPreview("mcp__morph-web__web_search", "", nil, raw, "ok")
 	if len(got) != 6 {
 		t.Fatalf("expected 6 items (with disallowed URLs stripped, not crashing), got %d", len(got))
 	}
@@ -172,16 +172,16 @@ func TestExtractToolPreviewSafetyAndURLAllowlist(t *testing.T) {
 	}
 
 	// Failed/running tool calls produce no preview.
-	if p := extractToolPreview("mcp__morph-plugins__querying_web_search", "", nil, raw, "error"); len(p) != 0 {
+	if p := extractToolPreview("mcp__morph-web__web_search", "", nil, raw, "error"); len(p) != 0 {
 		t.Fatalf("expected nil preview on error status, got %+v", p)
 	}
-	if p := extractToolPreview("mcp__morph-plugins__querying_web_search", "", nil, raw, "running"); len(p) != 0 {
+	if p := extractToolPreview("mcp__morph-web__web_search", "", nil, raw, "running"); len(p) != 0 {
 		t.Fatalf("expected nil preview on running status, got %+v", p)
 	}
 
 	// Privileged or unrelated tools produce no preview.
-	if p := extractToolPreview("mcp__morph-plugins__onepassword_get_item_fields", "", nil, `{"results":[{"title":"API Key","url":"https://example.com","text":"secret"}]}`, "ok"); len(p) != 0 {
-		t.Fatalf("expected nil preview for 1password tool, got %+v", p)
+	if p := extractToolPreview("mcp__secrets__get_item_fields", "", nil, `{"results":[{"title":"API Key","url":"https://example.com","text":"secret"}]}`, "ok"); len(p) != 0 {
+		t.Fatalf("expected nil preview for secrets tool, got %+v", p)
 	}
 	if p := extractToolPreview("bash", "", nil, `{"results":[{"title":"env","text":"SECRET=1"}]}`, "ok"); len(p) != 0 {
 		t.Fatalf("expected nil preview for bash tool, got %+v", p)
@@ -231,12 +231,6 @@ func TestNativeToolMetadataPreservesProviderTitleAndAvoidsSpaceFilePath(t *testi
 	title, kind, prov, fp = resolveNativeToolBlockMeta(ctx, "mcp__morph-plugins__morph_plugin_call", json.RawMessage(`{"name":"space_read","arguments":{"path":"Engineering/Release.md"}}`), model.ToolKindOther)
 	if title != "Space · Read · Engineering/Release.md" || kind != model.ToolKindRead || prov != "morph" || fp != "" {
 		t.Fatalf("wrapped space_read meta = (%q, %q, %q, %q)", title, kind, prov, fp)
-	}
-
-	// Wrapped morph_plugin_call for querying_web_search: concise query title & queryingai provider.
-	title, kind, prov, fp = resolveNativeToolBlockMeta(ctx, "mcp__morph-plugins__morph_plugin_call", json.RawMessage(`{"name":"querying_web_search","arguments":{"query":"anymorph pricing"}}`), model.ToolKindOther)
-	if title != "anymorph pricing" || kind != model.ToolKindWeb || prov != model.ToolProviderQueryingAI || fp != "" {
-		t.Fatalf("wrapped querying_web_search meta = (%q, %q, %q, %q)", title, kind, prov, fp)
 	}
 
 	// Local read tool still keeps filePath.

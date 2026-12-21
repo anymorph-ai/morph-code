@@ -197,7 +197,7 @@ func TestHandleGetArtifactContent_PreviewOriginalSnapshotAndETag(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	blocks := srv.collectTurnImages("proj-1", "thr-1", "aaron", workDir, "![Screen](screen.png)", time.Now().Add(-time.Second), nil)
+	blocks := srv.collectTurnImages("proj-1", "thr-1", "dev", workDir, "![Screen](screen.png)", time.Now().Add(-time.Second), nil)
 	if len(blocks) != 1 {
 		t.Fatalf("expected 1 block, got %+v", blocks)
 	}
@@ -215,7 +215,7 @@ func TestHandleGetArtifactContent_PreviewOriginalSnapshotAndETag(t *testing.T) {
 	// 1. Default request returns lightweight preview + immutable Cache-Control + ETag.
 	req := httptest.NewRequest(http.MethodGet, blk.ImageURL, nil)
 	req.SetPathValue("id", blk.ArtifactID)
-	req.Header.Set("X-Morph-Member", "aaron")
+	req.Header.Set("X-Morph-Member", "dev")
 	rec := httptest.NewRecorder()
 	srv.handleGetArtifactContent(rec, req)
 	if rec.Code != http.StatusOK {
@@ -238,7 +238,7 @@ func TestHandleGetArtifactContent_PreviewOriginalSnapshotAndETag(t *testing.T) {
 	// 2. Conditional GET with matching ETag returns 304 Not Modified.
 	req304 := httptest.NewRequest(http.MethodGet, blk.ImageURL, nil)
 	req304.SetPathValue("id", blk.ArtifactID)
-	req304.Header.Set("X-Morph-Member", "aaron")
+	req304.Header.Set("X-Morph-Member", "dev")
 	req304.Header.Set("If-None-Match", etag)
 	rec304 := httptest.NewRecorder()
 	srv.handleGetArtifactContent(rec304, req304)
@@ -249,7 +249,7 @@ func TestHandleGetArtifactContent_PreviewOriginalSnapshotAndETag(t *testing.T) {
 	// 3. `?full=1` returns exact original bytes from snapshot.
 	reqFull := httptest.NewRequest(http.MethodGet, blk.ImageURL+"&full=1", nil)
 	reqFull.SetPathValue("id", blk.ArtifactID)
-	reqFull.Header.Set("X-Morph-Member", "aaron")
+	reqFull.Header.Set("X-Morph-Member", "dev")
 	recFull := httptest.NewRecorder()
 	srv.handleGetArtifactContent(recFull, reqFull)
 	if recFull.Code != http.StatusOK {
@@ -274,7 +274,7 @@ func TestHandleReadRawFile_GitHubRepoURLFallbackAndPreview(t *testing.T) {
 	}
 	repoDir := t.TempDir()
 	runTestGit(t, repoDir, "init")
-	runTestGit(t, repoDir, "remote", "add", "origin", "https://github.com/anymorph-ai/sneaky.git")
+	runTestGit(t, repoDir, "remote", "add", "origin", "https://github.com/example-org/sample-app.git")
 	imgPath := filepath.Join(repoDir, "apps", "macos", "Preview", "after.png")
 	if err := os.MkdirAll(filepath.Dir(imgPath), 0o755); err != nil {
 		t.Fatal(err)
@@ -292,8 +292,8 @@ func TestHandleReadRawFile_GitHubRepoURLFallbackAndPreview(t *testing.T) {
 	sha := strings.TrimSpace(string(shaOut))
 
 	proj, err := st.CreateProject(model.Project{
-		MemberID:      "aaron",
-		Name:          "sneaky",
+		MemberID:      "dev",
+		Name:          "sample-app",
 		WorkspacePath: repoDir,
 	})
 	if err != nil {
@@ -301,10 +301,10 @@ func TestHandleReadRawFile_GitHubRepoURLFallbackAndPreview(t *testing.T) {
 	}
 	srv := &Server{store: st, opts: Options{DataRoot: dataRoot}}
 
-	ghURL := "https://github.com/anymorph-ai/sneaky/blob/" + sha + "/apps/macos/Preview/after.png?raw=true"
+	ghURL := "https://github.com/example-org/sample-app/blob/" + sha + "/apps/macos/Preview/after.png?raw=true"
 
 	// 1. collectTurnImages discovers and snapshots the GitHub URL image.
-	blocks := srv.collectTurnImages(proj.ID, "thr-1", "aaron", repoDir, "![After]("+ghURL+")", time.Now().Add(-time.Second), nil)
+	blocks := srv.collectTurnImages(proj.ID, "thr-1", "dev", repoDir, "![After]("+ghURL+")", time.Now().Add(-time.Second), nil)
 	if len(blocks) != 1 || blocks[0].SourceURL != ghURL || blocks[0].ImageWidth != 2200 {
 		t.Fatalf("expected GitHub URL image collected with dimensions, got %+v", blocks)
 	}
@@ -315,7 +315,7 @@ func TestHandleReadRawFile_GitHubRepoURLFallbackAndPreview(t *testing.T) {
 	q.Set("path", ghURL)
 	q.Set("w", "1200")
 	req := httptest.NewRequest(http.MethodGet, "/v1/code/files/raw?"+q.Encode(), nil)
-	req.Header.Set("X-Morph-Member", "aaron")
+	req.Header.Set("X-Morph-Member", "dev")
 	rec := httptest.NewRecorder()
 	srv.handleReadRawFile(rec, req)
 	if rec.Code != http.StatusOK {

@@ -1,17 +1,32 @@
+#if os(macOS)
 import SwiftUI
 import MorphCore
 
-/// The inspector's Side Chat tab: one of the open thread's side chats, with a bar to pick another, start a new one,
-/// continue it as a thread or delete it. The conversation below is the thread view bound to the side chat, with its
-/// own composer, so it streams, asks for approvals and queues follow-ups like any thread while the thread beside it
-/// keeps running.
+/// A Side Chat tab of the inspector: one of the open thread's side chats, with a bar to show another in this tab,
+/// start a new one in a new tab, continue it as a thread or delete it. The conversation below is the thread view bound
+/// to the side chat, with its own composer, so it streams, asks for approvals and queues follow-ups like any thread
+/// while the thread beside it keeps running. Several Side Chat tabs show several side chats side by side.
 struct MorphCodeSideChatPane: View {
     @Bindable var state: MorphAppState
     let parent: CodeThread?
+    let tab: CodeInspectorTab
+    @Environment(\.morphTabPaneVisibility) private var paneVisibility
     @State private var pendingDeletion: CodeThread?
 
     private var openSide: CodeThread? {
-        parent.flatMap { state.openCodeSideChat(for: $0.id) }
+        guard let parent, let id = tab.sideChatId else { return nil }
+        return state.codeSideChats(of: parent.id).first { $0.id == id }
+    }
+
+    private var isTabShowing: Bool {
+        state.isCodeInspectorPresented
+            && state.codeInspectorTabs.activeId == tab.id
+            && (paneVisibility?.isVisible ?? true)
+    }
+
+    private var isParentReachable: Bool {
+        guard parent != nil else { return false }
+        return state.localBridgeOnline
     }
 
     var body: some View {
@@ -19,8 +34,7 @@ struct MorphCodeSideChatPane: View {
             if let parent, !parent.isSideChat {
                 sideChatBar(parent: parent)
                 if let side = openSide {
-                    MorphCodeWorkspaceView(state: state, boundThreadId: side.id)
-                        .id(side.id)
+                    MorphCodeWorkspaceView(state: state, boundThreadId: side.id, isActive: isTabShowing)
                         .overlay {
                             if isEmpty(side) {
                                 introduction
@@ -37,27 +51,30 @@ struct MorphCodeSideChatPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AnymorphColor.bgBase)
-        // A side chat is made only while the panel shows, so looking at other threads leaves no empty ones behind.
-        .task(id: "\(parent?.id ?? "")|\(state.isCodeSideChatShown)|\(state.localBridgeOnline)|\(openSide == nil)") {
-            guard state.isCodeSideChatShown, state.localBridgeOnline,
+        // A side chat is made only while its tab shows, so looking at other threads leaves no empty ones behind.
+        .task(id: "\(parent?.id ?? "")|\(tab.id)|\(isTabShowing)|\(isParentReachable)|\(openSide == nil)") {
+            guard isTabShowing, isParentReachable,
                   let parent, !parent.isSideChat, openSide == nil else { return }
-            await state.ensureCodeSideChat(parent: parent, fresh: false)
+            await state.bindCodeSideChatTab(tab.id, parent: parent)
         }
         .morphDialog(item: $pendingDeletion) { side in
             MorphDialogContent(
                 title: L("Delete Side Chat?"),
                 message: L("The side chat “%@” will be deleted. The thread is not affected.", side.title),
                 confirmTitle: L("Remove"),
-                isDestructive: true
-            ) { _ in
-                await state.deleteCodeSideChat(side)
-            }
+                isDestructive: true,
+                perform: { _ in
+                    await state.deleteCodeSideChat(side)
+                }
+            )
         }
     }
 
     private func isEmpty(_ side: CodeThread) -> Bool {
-        state.codeLiveRuns[side.id] == nil
-            && (state.codeMessagesByThread[side.id]?.isEmpty ?? true)
+        let box = state.codeThreadBox(for: side.id)
+        _ = box.messagesRevision
+        return !box.hasLiveRun
+            && (!box.isHydrated || state.unobservedCodeMessages(for: side.id).isEmpty)
             && MorphAppState.isUnaskedSideChat(side)
     }
 
@@ -67,16 +84,23 @@ struct MorphCodeSideChatPane: View {
         let sides = state.codeSideChats(of: parent.id)
         let open = openSide
         return HStack(spacing: 6) {
-            MorphDropdown(placement: .belowLeading, width: 280, name: "side-chats") {
+            barButton(symbol: "list.bullet.rectangle.portrait", help: L("Overview (⌥⌘O)")) {
+                state.toggleCodeOverview()
+            }
+
+            Menu {
                 ForEach(sides) { side in
-                    MorphMenuItem(
-                        MorphAppState.isUnaskedSideChat(side) ? L("New Side Chat") : side.title,
-                        subtitle: MorphPalette.timeLabel(side.updatedAt),
-                        icon: .symbol(state.codeLiveRuns[side.id] != nil ? "ellipsis.bubble" : "bubble.left"),
-                        isSelected: side.id == open?.id,
-                        id: side.id
-                    ) {
-                        state.selectCodeSideChat(side)
+                    Toggle(isOn: Binding(
+                        get: { side.id == open?.id },
+                        set: { isOn in
+                            if isOn { state.selectCodeSideChat(side, inTab: tab.id) }
+                        }
+                    )) {
+                        Label(
+                            MorphAppState.isUnaskedSideChat(side) ? L("New Side Chat") : morphMenuLine(side.title, limit: 60),
+                            systemImage: state.codeThreadBox(for: side.id).hasLiveRun ? "ellipsis.bubble" : "bubble.left"
+                        )
+                        Text(MorphPalette.timeLabel(side.updatedAt))
                     }
                 }
             } label: {
@@ -93,6 +117,7 @@ struct MorphCodeSideChatPane: View {
                 .frame(height: 24)
                 .contentShape(Rectangle())
             }
+            .morphNativeMenuButton(name: "side-chats")
             .disabled(sides.count < 2)
             .help(L("Side Chats of This Thread"))
 
@@ -108,7 +133,7 @@ struct MorphCodeSideChatPane: View {
                     Task { await state.continueCodeSideChatAsThread(open) }
                 }
             }
-            .disabled(open == nil || open.map(MorphAppState.isUnaskedSideChat) == true || open.map { state.codeLiveRuns[$0.id] != nil } == true)
+            .disabled(open == nil || open.map(MorphAppState.isUnaskedSideChat) == true || open.map { state.codeThreadBox(for: $0.id).hasLiveRun } == true)
 
             barButton(symbol: "trash", help: L("Delete Side Chat")) {
                 pendingDeletion = open
@@ -142,7 +167,7 @@ struct MorphCodeSideChatPane: View {
                 .foregroundStyle(AnymorphColor.fgTertiary)
             Text(L("Ask about this thread"))
                 .anymorphText(.body, weight: .emphasis, color: AnymorphColor.fgPrimary)
-            Text(L("Side chats know the thread’s conversation and what it is doing now, but nothing here reaches it. They only read and never change files."))
+            Text(L("Side chats know the thread’s conversation and what it is doing now, but nothing here reaches it."))
                 .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -161,3 +186,4 @@ struct MorphCodeSideChatPane: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
+#endif

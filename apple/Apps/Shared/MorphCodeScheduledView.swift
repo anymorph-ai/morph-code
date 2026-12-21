@@ -9,9 +9,12 @@ struct MorphCodeScheduledView: View {
 
     var body: some View {
         Group {
-            if let schedule = state.selectedCodeSchedule {
+            if let workflow = state.selectedCodeWorkflow {
+                CodeWorkflowDetail(state: state, workflow: workflow, topInset: topInset)
+            } else if let schedule = state.selectedCodeSchedule {
                 CodeScheduleDetail(state: state, schedule: schedule, topInset: topInset)
-                    .id(schedule.id)
+            } else if let firstWorkflow = state.codeWorkflows.first {
+                CodeWorkflowDetail(state: state, workflow: firstWorkflow, topInset: topInset)
             } else {
                 emptyState
             }
@@ -22,19 +25,22 @@ struct MorphCodeScheduledView: View {
 
     private var emptyState: some View {
         VStack(spacing: 12) {
-            MorphTileIcon("clock", size: 44)
-            Text(L("No Scheduled Tasks"))
-                .anymorphText(.headline, weight: .strong, color: AnymorphColor.fgPrimary)
-            Text(L("Set recurring instructions like daily checks or weekly cleanups, and the agent will run them on schedule."))
-                .anymorphText(.callout, weight: .base, color: AnymorphColor.fgTertiary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 380)
-            Button {
-                state.editCodeSchedule()
-            } label: {
-                Label(L("New Thread__v3"), systemImage: "plus")
+            MorphEmptyState(symbol: "clock", title: L("No Scheduled Tasks"),
+                            detail: L("Set recurring instructions like daily checks or weekly cleanups, and the agent will run them on schedule."))
+            HStack(spacing: 8) {
+                Button {
+                    state.editCodeSchedule()
+                } label: {
+                    Label(L("New Schedule"), systemImage: "plus")
+                }
+                .morphPill(.primary)
+                Button {
+                    state.editCodeWorkflow()
+                } label: {
+                    Label(L("New Workflow"), systemImage: "bolt")
+                }
+                .morphPill(.secondary)
             }
-            .morphPill(.primary)
             .padding(.top, 4)
         }
         .padding(.top, topInset)
@@ -62,7 +68,6 @@ private struct CodeScheduleDetail: View {
     @State private var showsAllRuns = false
     /// The task waiting for the member to confirm its deletion.
     @State private var schedulePendingDelete: CodeSchedule?
-    @State private var isStartingRun = false
 
     /// Runs the list shows before 더 보기.
     private static let shownRuns = 5
@@ -97,25 +102,24 @@ private struct CodeScheduleDetail: View {
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity)
         }
-        .morphDialog(item: $schedulePendingDelete) { schedule in
-            MorphDialogContent(
-                title: L("Delete Scheduled Task?"),
-                message: L("“%@” will no longer run. Threads from previous runs will remain in your project list.", schedule.title),
-                confirmTitle: L("Remove"),
-                isDestructive: true
-            ) { _ in
-                await state.deleteCodeSchedule(schedule)
-            }
+        .contentMargins(.top, topInset, for: .scrollIndicators)
+        .onChange(of: schedule.id) { _, _ in
+            showsFullPrompt = false
+            showsAllRuns = false
         }
+        .codeScheduleDeleteDialog(state: state, item: $schedulePendingDelete)
     }
 
     /// The task's prompt as the member's request, folded after ten lines.
     private var prompt: some View {
-        let isLong = schedule.prompt.count > 400 || schedule.prompt.split(separator: "\n").count > 10
+        let summary = LongTextPreview.summarize(schedule.prompt, maxLines: 10, maxCharacters: 400)
         return VStack(alignment: .trailing, spacing: 6) {
-            CodeRequestBubble(text: schedule.prompt)
-                .lineLimit(isLong && !showsFullPrompt ? 10 : nil)
-            if isLong {
+            CodeRequestBubble(
+                text: showsFullPrompt || !summary.isTruncated ? schedule.prompt : summary.previewText,
+                collapsible: false
+            )
+            .equatable()
+            if summary.isTruncated {
                 Button(showsFullPrompt ? L("Collapse") : L("Show More")) {
                     withAnimation(AnymorphMotion.fast) {
                         showsFullPrompt.toggle()
@@ -154,32 +158,26 @@ private struct CodeScheduleDetail: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
+                if let threadId = schedule.threadId,
+                   let boundThread = state.codeCatalogIndex.thread(id: threadId) {
+                    Button(L("Open Thread")) {
+                        Task { await state.selectCodeThread(boundThread) }
+                    }
+                    .morphPill(.plain)
+                }
                 Button(L("Edit")) {
                     state.editCodeSchedule(schedule)
                 }
                 .morphPill(.secondary)
-                MorphDropdown(placement: .belowTrailing, width: 180) {
-                    MorphMenuItem(L("Run Now"), icon: .symbol("play"), isEnabled: !isStartingRun) {
-                        isStartingRun = true
-                        Task {
-                            await state.runCodeScheduleNow(schedule)
-                            isStartingRun = false
-                        }
-                    }
-                    MorphMenuItem(schedule.enabled ? L("Turn Off") : L("Turn On"), icon: .symbol(schedule.enabled ? "pause" : "play.circle")) {
-                        Task { await state.setCodeScheduleEnabled(schedule, !schedule.enabled) }
-                    }
-                    MorphMenuDivider()
-                    MorphMenuItem(L("Remove"), icon: .symbol("trash")) {
+                Menu {
+                    CodeScheduleMenuItems(state: state, schedule: schedule) {
                         schedulePendingDelete = schedule
                     }
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(AnymorphColor.fgSecondary)
-                        .frame(width: 28, height: 28)
-                        .modifier(MorphComposerHoverPlate(cornerRadius: AnymorphRadius.xxl))
+                    MorphMoreMenuLabel()
                 }
+                .morphNativeMenuButton(name: "code-schedule-actions")
+                .fixedSize()
                 .accessibilityLabel(L("Task Menu"))
             }
             .padding(14)
@@ -188,9 +186,9 @@ private struct CodeScheduleDetail: View {
 
     /// How often the task runs and where its runs go: its project or the thread it runs in.
     private var cardDetail: String {
-        let when = CodeScheduleCadence.label(for: schedule.rrule, timezone: schedule.timezone)
-        let place = schedule.threadId.flatMap { id in state.codeThreads.first { $0.id == id }?.title }.map { L("Thread %@", $0) }
-            ?? state.codeProjects.first { $0.id == schedule.projectId }?.name
+        let when = CodeScheduleCadence.label(for: schedule)
+        let place = schedule.threadId.flatMap { state.codeCatalogIndex.thread(id: $0)?.title }.map { L("Thread %@", $0) }
+            ?? state.codeCatalogIndex.projectName(for: schedule.projectId)
         let local = state.isLocalCodeSchedule(schedule.id) ? state.localDeviceDisplayName : nil
         return [when, place, local].compactMap { $0 }.joined(separator: " · ")
     }
@@ -198,8 +196,9 @@ private struct CodeScheduleDetail: View {
     /// The task's runs, newest first. A started run whose thread was archived or deleted stays out.
     private var runRows: [RunRow] {
         var seenThreads = Set<String>()
+        let catalog = state.codeCatalogIndex
         return schedule.runs.compactMap { run in
-            let thread = run.threadId.flatMap { id in state.codeThreads.first { $0.id == id } }
+            let thread = run.threadId.flatMap { catalog.thread(id: $0) }
             guard run.status == "started" else {
                 return RunRow(run: run, thread: thread, isNewestInThread: false)
             }
@@ -332,6 +331,8 @@ struct CodeScheduleEditorSheet: View {
     @State private var model: String
     @State private var effort: CodeReasoningEffort
     @State private var accessMode: CodeAccessMode
+    @State private var reviewOnRun: Bool
+    @State private var snoozeThreadUntilRun: Bool
     @State private var isSaving = false
 
     init(state: MorphAppState, draft: CodeScheduleDraft) {
@@ -339,20 +340,22 @@ struct CodeScheduleEditorSheet: View {
         self.draft = draft
         let schedule = draft.schedule
         let threadId = schedule?.threadId ?? draft.threadId
-        let thread = state.codeThreads.first { $0.id == threadId }
+        let thread = state.codeCatalogIndex.thread(id: threadId)
         _title = State(initialValue: schedule?.title ?? "")
         _prompt = State(initialValue: schedule?.prompt ?? "")
         _projectId = State(initialValue: schedule?.projectId ?? thread?.projectId ?? state.selectedCodeThread?.projectId ?? state.codeFolderProjects.first?.id ?? "")
         _runsInThread = State(initialValue: threadId != nil)
-        _cadence = State(initialValue: schedule.map { CodeScheduleCadence(rrule: $0.rrule) } ?? CodeScheduleCadence())
+        _cadence = State(initialValue: schedule.map { CodeScheduleCadence(schedule: $0) } ?? CodeScheduleCadence())
         _model = State(initialValue: schedule?.model ?? thread?.model ?? state.selectedCodeModel)
         _effort = State(initialValue: schedule?.reasoningEffort.flatMap(CodeReasoningEffort.init(rawValue:)) ?? thread?.reasoningEffort ?? state.selectedCodeEffort)
-        _accessMode = State(initialValue: schedule?.accessMode.flatMap(CodeAccessMode.init(rawValue:)) ?? thread?.accessMode ?? .defaultPermissions)
+        _accessMode = State(initialValue: schedule?.accessMode.flatMap(CodeAccessMode.init(rawValue:)) ?? thread?.accessMode ?? state.codeDefaultAccessMode)
+        _reviewOnRun = State(initialValue: schedule?.effectiveReviewOnRun ?? true)
+        _snoozeThreadUntilRun = State(initialValue: false)
     }
 
     /// The thread the task runs in, or was made from.
     private var thread: CodeThread? {
-        state.codeThreads.first { $0.id == (draft.schedule?.threadId ?? draft.threadId) }
+        state.codeCatalogIndex.thread(id: draft.schedule?.threadId ?? draft.threadId)
     }
 
     private var isLocalProject: Bool {
@@ -360,7 +363,7 @@ struct CodeScheduleEditorSheet: View {
     }
 
     private var projectName: String {
-        state.codeProjects.first { $0.id == projectId }?.name ?? L("No Project")
+        state.codeCatalogIndex.projectName(for: projectId) ?? L("No Project")
     }
 
     /// A new task runs on this device's wall clock; a saved one keeps its own.
@@ -369,7 +372,10 @@ struct CodeScheduleEditorSheet: View {
     }
 
     private var canSave: Bool {
-        !isSaving && !projectId.isEmpty && !cadence.rrule.isEmpty
+        let hasValidTiming = cadence.kind == .once
+            ? cadence.oneShotDate > Date().addingTimeInterval(15)
+            : !cadence.rrule.isEmpty
+        return !isSaving && !projectId.isEmpty && hasValidTiming
             && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -377,11 +383,12 @@ struct CodeScheduleEditorSheet: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text(draft.schedule == nil ? L("New Thread__v3") : L("Edit Schedule"))
+                    Text(draft.schedule == nil ? L("New Schedule") : L("Edit Schedule"))
                         .anymorphText(.headline, weight: .strong, color: AnymorphColor.fgPrimary)
                     taskFields
                     placeGroup
                     cadenceGroup
+                    reviewBehaviorGroup
                     agentGroup
                 }
                 .padding(20)
@@ -399,9 +406,7 @@ struct CodeScheduleEditorSheet: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
         }
-        #if os(macOS)
         .frame(width: 560, height: 680)
-        #endif
         .background(AnymorphColor.bgBase)
     }
 
@@ -462,8 +467,18 @@ struct CodeScheduleEditorSheet: View {
         }
     }
 
+    private var cadenceFootnote: String {
+        if cadence.kind == .once {
+            if let when = MorphCodeScheduledView.runTime(cadence.oneShotISO) {
+                return L("Runs once at %@.", when)
+            }
+            return L("Runs once.")
+        }
+        return L("Runs %@.", CodeScheduleCadence.label(for: cadence.rrule, timezone: timezone))
+    }
+
     private var cadenceGroup: some View {
-        MorphSettingsGroup(L("Repeat"), footnote: L("Runs %@.", CodeScheduleCadence.label(for: cadence.rrule, timezone: timezone))) {
+        MorphSettingsGroup(L("Repeat"), footnote: cadenceFootnote) {
             MorphSettingsRow(L("Frequency")) {
                 EmptyView()
             } trailing: {
@@ -477,7 +492,19 @@ struct CodeScheduleEditorSheet: View {
             }
             switch cadence.kind {
             case .once:
-                timeRow
+                MorphSettingsRow(L("Run Time")) {
+                    EmptyView()
+                } trailing: {
+                    DatePicker(
+                        L("Run Time"),
+                        selection: $cadence.oneShotDate,
+                        in: Date().addingTimeInterval(60)...,
+                        displayedComponents: [.date, .hourAndMinute]
+                    )
+                    .labelsHidden()
+                    .fixedSize()
+                    .tint(AnymorphColor.fgPrimary)
+                }
             case .everyMinutes:
                 MorphSettingsRow(L("Interval")) {
                     EmptyView()
@@ -520,10 +547,37 @@ struct CodeScheduleEditorSheet: View {
         }
     }
 
-    /// Picks the task's model, moving an effort the model does not run at to its nearest level.
+    private var reviewBehaviorGroup: some View {
+        MorphSettingsGroup(L("When It Runs")) {
+            MorphSettingsRow(
+                L("Surface in Review"),
+                detail: L("Automatically adds the run thread to Review at the top of the sidebar.")
+            ) {
+                EmptyView()
+            } trailing: {
+                Toggle("", isOn: $reviewOnRun)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+            if draft.schedule == nil, runsInThread, thread != nil {
+                MorphSettingsRow(
+                    L("Snooze Thread Until Run"),
+                    detail: L("Hides this thread in Snoozed until the schedule runs and brings it back.")
+                ) {
+                    EmptyView()
+                } trailing: {
+                    Toggle("", isOn: $snoozeThreadUntilRun)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+            }
+        }
+    }
+
+    /// Picks the task's model, restoring that engine's last-used effort clamped to its supported levels.
     private func selectModel(_ id: String) {
         model = id
-        effort = effort.nearest(in: CodeModelMenu.efforts(of: id, in: state.availableCodeModels))
+        effort = state.preferredCodeEffort(for: id, in: state.availableCodeModels)
     }
 
     private var agentGroup: some View {
@@ -665,15 +719,20 @@ struct CodeScheduleEditorSheet: View {
         var input = CodeScheduleInput(
             title: title.trimmingCharacters(in: .whitespacesAndNewlines),
             prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
-            rrule: cadence.rrule,
+            rrule: cadence.kind == .once ? nil : cadence.rrule,
             model: model,
             reasoningEffort: effort,
-            accessMode: accessMode
+            accessMode: accessMode,
+            reviewOnRun: reviewOnRun,
+            runAt: cadence.kind == .once ? cadence.oneShotISO : nil
         )
         if draft.schedule == nil {
             input.projectId = projectId
             input.threadId = runsInThread ? thread?.id : nil
             input.timezone = timezone
+            if runsInThread && snoozeThreadUntilRun {
+                input.snoozeThread = true
+            }
         }
         isSaving = true
         Task {
@@ -686,3 +745,55 @@ struct CodeScheduleEditorSheet: View {
     }
 }
 
+
+// MARK: - Task menu
+
+/// A scheduled task's commands, for the … on its card and a right-click on its sidebar row: edit it (the card has its
+/// own Edit button), run it now, turn it off or on, and remove it after `onRemove` asks.
+struct CodeScheduleMenuItems: View {
+    @Bindable var state: MorphAppState
+    let schedule: CodeSchedule
+    var showsEdit = false
+    let onRemove: () -> Void
+
+    var body: some View {
+        if showsEdit {
+            Button {
+                state.editCodeSchedule(schedule)
+            } label: {
+                Label(L("Edit…"), systemImage: "pencil")
+            }
+        }
+        Button {
+            Task { await state.runCodeScheduleNow(schedule) }
+        } label: {
+            Label(L("Run Now"), systemImage: "play")
+        }
+        .disabled(state.codeSchedulesStartingRun.contains(schedule.id))
+        Button {
+            Task { await state.setCodeScheduleEnabled(schedule, !schedule.enabled) }
+        } label: {
+            Label(schedule.enabled ? L("Turn Off") : L("Turn On"), systemImage: schedule.enabled ? "pause" : "play.circle")
+        }
+        Divider()
+        Button(role: .destructive, action: onRemove) {
+            Label(L("Remove"), systemImage: "trash")
+        }
+    }
+}
+
+extension View {
+    /// Asks before a scheduled task is removed; the threads its runs made stay.
+    func codeScheduleDeleteDialog(state: MorphAppState, item: Binding<CodeSchedule?>) -> some View {
+        morphDialog(item: item) { schedule in
+            MorphDialogContent(
+                title: L("Delete Scheduled Task?"),
+                message: L("“%@” will no longer run. Threads from previous runs will remain in your project list.", schedule.title),
+                confirmTitle: L("Remove"),
+                isDestructive: true
+            ) { _ in
+                await state.deleteCodeSchedule(schedule)
+            }
+        }
+    }
+}

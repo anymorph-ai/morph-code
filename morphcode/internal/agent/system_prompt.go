@@ -131,13 +131,13 @@ func BuildSystemPromptParts(opts SystemPromptOptions) (staticPrompt string, dyna
 			b.WriteString(strings.TrimSpace(opts.StaffSystemPrompt))
 			b.WriteString("\n")
 		} else {
-			b.WriteString("You are Morph Staff, a dedicated personal work assistant.\n")
+			b.WriteString("You are a dedicated personal work assistant.\n")
 		}
 		if skillsIndex := buildMergedSkillsIndex(collectSkillDirs(opts)); skillsIndex != "" {
 			fmt.Fprintf(&b, "\n## Available Skills (read SKILL.md when relevant)\n%s\n", skillsIndex)
 		}
 		if opts.RoleOverride != "" {
-			fmt.Fprintf(&b, "\n## Active Role\nYou are a focused read-only %s research subagent assisting Morph Staff. Return concise, factual findings.\n", opts.RoleOverride)
+			fmt.Fprintf(&b, "\n## Active Role\nYou are a focused read-only %s research subagent. Return concise, factual findings.\n", opts.RoleOverride)
 		}
 		return b.String(), BuildDynamicContext(opts)
 	}

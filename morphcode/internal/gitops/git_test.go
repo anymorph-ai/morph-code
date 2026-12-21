@@ -15,7 +15,7 @@ func initTestRepo(t *testing.T) string {
 	if _, err := runGit(ctx, dir, "init", "-q"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runGit(ctx, dir, "config", "user.email", "test@anymorph.ai"); err != nil {
+	if _, err := runGit(ctx, dir, "config", "user.email", "test@example.com"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := runGit(ctx, dir, "config", "user.name", "Morph Test"); err != nil {
@@ -164,7 +164,7 @@ func BenchmarkGitStatusClean(b *testing.B) {
 	ctx := context.Background()
 	for _, args := range [][]string{
 		{"init", "-q"},
-		{"config", "user.email", "test@anymorph.ai"},
+		{"config", "user.email", "test@example.com"},
 		{"config", "user.name", "Morph Bench"},
 	} {
 		if _, err := runGit(ctx, dir, args...); err != nil {
@@ -194,7 +194,7 @@ func BenchmarkGitStatusDirty(b *testing.B) {
 	ctx := context.Background()
 	for _, args := range [][]string{
 		{"init", "-q"},
-		{"config", "user.email", "test@anymorph.ai"},
+		{"config", "user.email", "test@example.com"},
 		{"config", "user.name", "Morph Bench"},
 	} {
 		if _, err := runGit(ctx, dir, args...); err != nil {

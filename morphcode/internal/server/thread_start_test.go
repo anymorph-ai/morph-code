@@ -25,14 +25,14 @@ func TestStartThreadInAnotherProject(t *testing.T) {
 		}
 		return p
 	}
-	source, dest := create("aaron", "Sneaky"), create("aaron", "Morph")
+	source, dest := create("dev", "DemoApp"), create("dev", "Morph")
 	other := create("other", "Morph")
-	th, err := h.st.CreateThread(model.Thread{MemberID: "aaron", ProjectID: source.ID, Model: "agy/gemini-4-neon-high", ReasoningEffort: model.EffortHigh})
+	th, err := h.st.CreateThread(model.Thread{MemberID: "dev", ProjectID: source.ID, Model: "agy/gemini-4-neon-high", ReasoningEffort: model.EffortHigh})
 	if err != nil {
 		t.Fatal(err)
 	}
-	lt, _ := s.reserveTurnForMember(th.ID, "aaron")
-	started, err := s.startTurn(lt, th, "aaron", model.PromptInput{Prompt: "source-only", AccessMode: model.AccessFullAccess})
+	lt, _ := s.reserveTurnForMember(th.ID, "dev")
+	started, err := s.startTurn(lt, th, "dev", model.PromptInput{Prompt: "source-only", AccessMode: model.AccessFullAccess})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestStartThreadInAnotherProject(t *testing.T) {
 		}
 		h.waitIdle(reply.ThreadID)
 		got, err := h.st.GetThread(reply.ThreadID)
-		if err != nil || got.ProjectID != dest.ID || got.MemberID != "aaron" || got.ParentThreadID != "" || got.ExecutionTarget != model.TargetLocal || got.AccessMode != model.AccessFullAccess || (reply.Status != model.ThreadRunning && reply.Status != model.ThreadAwaitingApproval) {
+		if err != nil || got.ProjectID != dest.ID || got.MemberID != "dev" || got.ParentThreadID != "" || got.ExecutionTarget != model.TargetLocal || got.AccessMode != model.AccessFullAccess || (reply.Status != model.ThreadRunning && reply.Status != model.ThreadAwaitingApproval) {
 			t.Fatalf("bad thread: %s %+v", out, got)
 		}
 		t.Log(out)
@@ -72,7 +72,7 @@ func TestStartThreadInAnotherProject(t *testing.T) {
 	if child.Model != parent.ModelID || call.ReasoningEffort != model.EffortHigh || call.WorkspacePath != dest.WorkspacePath || call.ThreadID != child.ID || !strings.Contains(call.Prompt, "fix ENG-42") || strings.Contains(call.Prompt+call.HistorySummary, "source-only") {
 		t.Fatalf("wrong inherited turn: %s %s %s", child.Model, call.ReasoningEffort, call.Prompt)
 	}
-	create("aaron", "MORPH")
+	create("dev", "MORPH")
 	for _, raw := range []string{`{"project":"Morph","prompt":"x"}`, `{"project":"` + other.ID + `","prompt":"x"}`, `{"project":"missing","prompt":"x"}`, `{"project":"` + dest.ID + `","prompt":"x","model":"unknown"}`, `{"project":"` + dest.ID + `","prompt":"x","harness":"morphcode"}`} {
 		if _, err := parent.StartThread.Call(ctx, json.RawMessage(raw)); err == nil {
 			t.Fatalf("accepted %s", raw)
@@ -88,10 +88,10 @@ func TestStartThreadInAnotherProject(t *testing.T) {
 	}
 	nativeChild := launch(`{"project":"` + dest.ID + `","prompt":"check ENG-44","model":"Claude Sonnet 5.5","harness":"native"}`)
 	nativeCall := native.call(t, 1)
-	if nativeCall.ThreadID != nativeChild.ID || nativeCall.ReasoningEffort != parent.ReasoningEffort || s.threadHarnessSettings("aaron", nativeChild).ProviderHarnesses["claude"] != "native" || s.LoadHarnessSettings("aaron", dest.ID).ProviderHarnesses["claude"] != "morphcode" {
+	if nativeCall.ThreadID != nativeChild.ID || nativeCall.ReasoningEffort != parent.ReasoningEffort || s.threadHarnessSettings("dev", nativeChild).ProviderHarnesses["claude"] != "native" || s.LoadHarnessSettings("dev", dest.ID).ProviderHarnesses["claude"] != "morphcode" {
 		t.Fatal("native override was not scoped to the new thread")
 	}
-	out, err := nativeCall.StartThread.Call(ctx, json.RawMessage(`{"project":"Sneaky","prompt":"check ENG-45","effort":"low"}`))
+	out, err := nativeCall.StartThread.Call(ctx, json.RawMessage(`{"project":"DemoApp","prompt":"check ENG-45","effort":"low"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,20 +105,20 @@ func TestStartThreadInAnotherProject(t *testing.T) {
 func TestStartThreadRestrictionsAndAuto(t *testing.T) {
 	h := newInProcessSnoozeHarness(t)
 	for _, req := range []harness.TurnRequest{{AccessMode: model.AccessPlan}, {Unattended: true}, {IsStaff: true}, {IsInternalMemory: true}} {
-		req.MemberID, req.ThreadID = "aaron", "cth-parent"
+		req.MemberID, req.ThreadID = "dev", "cth-parent"
 		if h.srv.newThreadStarter(req) != nil {
 			t.Fatal("restricted turn can start work")
 		}
 	}
-	p, err := h.st.CreateProject(model.Project{Name: "Morph", MemberID: "aaron", WorkspacePath: t.TempDir()})
+	p, err := h.st.CreateProject(model.Project{Name: "Morph", MemberID: "dev", WorkspacePath: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := h.srv.newThreadStarter(harness.TurnRequest{MemberID: "aaron", ThreadID: "cth-parent", ModelID: "auto", ReasoningEffort: model.EffortXHigh, AutoDecision: &model.AutoRoutingDecision{ModelID: "agy/gemini-4-neon-xhigh"}})
-	if _, err := start.Call(context.Background(), json.RawMessage(`{"project":"Morph","prompt":"홈택스"}`)); err != nil {
+	start := h.srv.newThreadStarter(harness.TurnRequest{MemberID: "dev", ThreadID: "cth-parent", ModelID: "auto", ReasoningEffort: model.EffortXHigh, AutoDecision: &model.AutoRoutingDecision{ModelID: "agy/gemini-4-neon-xhigh"}})
+	if _, err := start.Call(context.Background(), json.RawMessage(`{"project":"Morph","prompt":"빌드 확인"}`)); err != nil {
 		t.Fatal(err)
 	}
-	threads := h.st.ListThreads("aaron", p.ID)
+	threads := h.st.ListThreads("dev", p.ID)
 	if len(threads) != 1 || threads[0].AccessMode != model.AccessDefaultPermissions || threads[0].Model != "agy/gemini-4-neon-xhigh" || threads[0].ReasoningEffort != model.EffortXHigh {
 		t.Fatalf("did not inherit effective auto model: %+v", threads)
 	}

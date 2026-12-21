@@ -1,28 +1,6 @@
 import SwiftUI
 import MorphCore
-#if os(macOS)
 import AppKit
-#endif
-
-public enum CodeInspectorSection: String, CaseIterable, Identifiable, Hashable, Sendable {
-    case changes
-    case artifacts
-    case terminal
-    case preview
-    case sideChat
-
-    public var id: String { rawValue }
-
-    public var title: String {
-        switch self {
-        case .changes: return L("Changes")
-        case .artifacts: return L("Files")
-        case .terminal: return L("Terminal")
-        case .preview: return L("Preview")
-        case .sideChat: return L("Side Chat")
-        }
-    }
-}
 
 /// Which changes the `변경사항` tab lists: the working tree, the branch against its base branch, or recent commits.
 enum InspectorDiffScope: String, CaseIterable, Identifiable, Hashable {
@@ -34,8 +12,8 @@ enum InspectorDiffScope: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .workingTree: return L("Working Tree")
-        case .branch: return L("Branch Diff")
-        case .commits: return L("Commits")
+        case .branch: return L("Branch Diff__v2")
+        case .commits: return L("Commit History")
         }
     }
 }
@@ -82,257 +60,217 @@ struct InspectorPendingMerge: Identifiable {
     }
 }
 
-/// Right-hand inspector pane (macOS) / sheet (iPhone) for Morph Code:
-/// 1) `변경사항`: working tree or branch diff and commit history, Fetch/Pull/Push/Stash, PR & CI status with failing
-///    CI logs and review threads, syntax-highlighted unified or side-by-side diff with inline review comments,
-///    stage/unstage/discard, AI commit message & amend, AI code review, worktrees.
-/// 2) `파일`: Workspace file tree explorer and project artifacts.
-/// 3) `터미널`: Multi-tab interactive ANSI PTY terminal with search, links, split panes, send-to-agent, clear, restart
-///    and saved scripts.
-/// 4) `프리뷰`: The project's dev server in a built-in web view.
+/// Right-hand inspector pane (macOS) / sheet (iPhone) for Morph Code. It holds tabs per thread, the way Codex's and
+/// Antigravity's side panels do (`MorphCodeInspectorTabStrip`):
+/// - Changes: working tree or branch diff and commit history, Fetch/Pull/Push/Stash, PR & CI status with failing
+///   CI logs and review threads, syntax-highlighted unified or side-by-side diff with inline review comments,
+///   stage/unstage/discard, AI commit message & amend, AI code review, worktrees.
+/// - Files: workspace file tree explorer and project artifacts.
+/// - Terminal (any number): an interactive ANSI PTY shell each, with search, links, split panes, send-to-agent,
+///   clear, restart and saved scripts.
+/// - Browser (any number): the project's dev server or any page in a built-in web view.
+/// - Side Chat (any number, Mac) and files opened beside the thread.
+private struct InspectorDeckContextKey: Equatable, Sendable {
+    let projectId: String?
+    let threadId: String?
+    let showDeveloperInspector: Bool
+    let isWide: Bool
+}
+
 public struct MorphCodeInspectorView: View {
     @Bindable var state: MorphAppState
+    /// Room the window's traffic lights take at the top bar's leading edge, in full view with the sidebar hidden.
+    var titlebarLeadingInset: CGFloat = 0
     @Environment(\.openURL) private var openURL
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    #endif
-    @AppStorage("morph.code.developerInspector") private var showDeveloperInspector = false
+    @Environment(\.morphTabPaneVisibility) private var paneVisibility
+    @AppStorage(MorphAppState.developerInspectorDefaultsKey) private var showDeveloperInspector = false
     @State private var lightboxImage: MorphLightboxImageItem?
     @State private var openedFile: MorphFileItem?
-    @State private var inspectorWidth: CGFloat = 360
+    /// Boolean threshold replacing continuous per-pixel `inspectorWidth` so dragging the divider never invalidates tabs.
+    @State private var isCompactInspectorWidth = true
 
-    // Changes
-    @State private var showDetailedDiffs = false
-    @State private var diffScope: InspectorDiffScope = .workingTree
-    @State private var diffLayout: InspectorDiffLayout = .unified
-    @State private var branchDiffBase: String?
-    @State private var branchHunks: [String: [InspectorDiffHunk]] = [:]
-    @State private var expandedFileKeys: Set<String> = []
-    @State private var commitMessage = ""
-    @State private var isCommitting = false
-    @State private var amendCommit = false
-    @State private var isGeneratingCommitMessage = false
-
-    // Worktrees
-    @State private var showWorktreePanel = false
-    @State private var worktreeBranchDraft = ""
-    @State private var worktreeBaseBranch: String?
-    @State private var worktreePendingRemoval: String?
-    @State private var removeBranchToo = false
-
-    // PR, Review Guide & Watch
-    @State private var showPRForm = false
-    @State private var prTitleDraft = ""
-    @State private var prBodyDraft = ""
-    @State private var prBaseDraft: String?
-    @State private var prIsDraft = false
-    @State private var showAllChecks = false
-    @State private var pendingMerge: InspectorPendingMerge?
-    @State private var expandedCheckLogs: Set<String> = []
-    @State private var loadingCheckLogs: Set<String> = []
-    @State private var showReviewThreads = true
-    @State private var resolvingReviewThreads: Set<String> = []
-    @State private var prGuideByThread: [String: CodePRGuide] = [:]
-    @State private var isLoadingPRGuide = false
-    @State private var showPRGuideDetails = true
-    @State private var prWatchOverrideByKey: [String: Bool] = [:]
-    @State private var isUpdatingPRWatch = false
-
-    // Commit history & AI review
-    @State private var expandedCommits: Set<String> = []
-    @State private var commitHunks: [String: [String: [InspectorDiffHunk]]] = [:]
-    @State private var showReviewResult = true
-
-    // Files
-    @State private var filesMode: InspectorFilesMode = .artifacts
-    @State private var expandedTreeKeys: Set<String> = []
-
-    // Terminal
-    @State private var showAgentLog = false
-    @State private var showTerminalSearch = false
-    @State private var terminalSearchQuery = ""
-    @State private var terminalSearchIndex = 0
-
-    public init(state: MorphAppState) {
+    public init(state: MorphAppState, titlebarLeadingInset: CGFloat = 0) {
         self.state = state
+        self.titlebarLeadingInset = titlebarLeadingInset
+    }
+
+    private var isInspectorVisible: Bool {
+        state.isCodeInspectorPresented && state.appMode == .code && (paneVisibility?.isVisible ?? true)
     }
 
     private var activeThread: CodeThread? { state.selectedCodeThread }
     /// The open thread's project, or on the new-thread screen the folder project picked there.
     private var activeProject: CodeProject? {
         let projectId = activeThread?.projectId ?? state.codeNewThreadDraft?.projectId
-        return state.codeProjects.first { $0.id == projectId }
+        return state.codeCatalogIndex.project(id: projectId)
     }
-    private var activeGit: CodeGitStatus? {
-        guard let pid = activeProject?.id else { return nil }
-        return state.codeGitStatus(projectId: pid, threadId: activeThread?.id)
-    }
-    private var activeWorkDir: String? {
-        if let wt = activeThread?.worktreePath, !wt.isEmpty { return wt }
-        return activeProject?.workspacePath
-    }
-    private var isWide: Bool { inspectorWidth >= 540 }
-    private var effectiveDiffLayout: InspectorDiffLayout { isWide ? diffLayout : .unified }
-
-    private var visibleSections: [CodeInspectorSection] {
-        showDeveloperInspector
-            ? [.changes, .artifacts, .terminal, .preview, .sideChat]
-            : [.preview, .artifacts, .changes, .sideChat]
-    }
-
-    private func sectionLabel(_ section: CodeInspectorSection) -> String {
-        if showDeveloperInspector {
-            return section.title
-        }
-        switch section {
-        case .preview: return L("Preview")
-        case .artifacts: return L("Artifacts")
-        case .changes: return L("Changes")
-        case .terminal, .sideChat: return section.title
-        }
-    }
-
-    private var showsHeaderCloseButton: Bool {
-        #if os(macOS)
-        return true
-        #else
-        return horizontalSizeClass == .regular
-        #endif
-    }
+    private var isWide: Bool { !isCompactInspectorWidth }
+    private var activeTab: CodeInspectorTab? { state.codeInspectorTabs.active }
 
     public var body: some View {
+        let visible = isInspectorVisible
+        let currentProject = activeProject
+        let currentThread = activeThread
+        let currentTabs = state.codeInspectorTabs
+        let contextKey = InspectorDeckContextKey(
+            projectId: currentProject?.id,
+            threadId: currentThread?.id,
+            showDeveloperInspector: showDeveloperInspector,
+            isWide: isWide
+        )
+
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                AnymorphSegmentControl(
-                    items: visibleSections,
-                    selection: $state.codeInspectorSection,
-                    label: { sectionLabel($0) }
+            MorphCodeInspectorTabStrip(
+                state: state,
+                showDeveloperInspector: $showDeveloperInspector,
+                leadingInset: titlebarLeadingInset
+            )
+
+            if currentTabs.isEmpty {
+                // No tab yet: the New Tab launcher, as Codex and Antigravity show an empty panel.
+                MorphCodeInspectorLauncher(
+                    state: state,
+                    project: currentProject,
+                    thread: currentThread,
+                    onOpenArtifact: openArtifact
                 )
-                Spacer(minLength: 4)
-                Button {
-                    withAnimation(AnymorphMotion.fast) {
-                        showDeveloperInspector.toggle()
-                    }
-                } label: {
-                    Image(systemName: "chevron.left.forwardslash.chevron.right")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(showDeveloperInspector ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary)
-                }
-                .anymorphButton(size: .inline, appearance: showDeveloperInspector ? .light : .ghost, iconOnly: true)
-                .help(showDeveloperInspector ? L("Hide Developer View") : L("Show Developer View"))
-                .accessibilityLabel(L("Developer View"))
-                .accessibilityAddTraits(showDeveloperInspector ? .isSelected : [])
-
-                if showsHeaderCloseButton {
-                    Button {
-                        state.isCodeInspectorPresented = false
-                    } label: {
-                        MorphLucideIcon(.x, size: 13)
-                    }
-                    .morphRound(diameter: 26)
-                }
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 52)
-            .background {
-                AnymorphColor.bgBase
-                    .morphWindowTitlebar()
-            }
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(AnymorphColor.strokeLight).frame(height: 1)
-            }
-
-            MorphKeepAliveStack(
-                active: state.codeInspectorSection,
-                items: CodeInspectorSection.allCases
-            ) { section in
-                switch section {
-                case .changes:
-                    ScrollView {
-                        changesPane
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 14)
-                    }
-                    .id("\(activeProject?.id ?? "")|\(activeThread?.id ?? "")|\(diffScope.rawValue)")
-                    .scrollIndicators(.never)
-                case .artifacts:
-                    filesPane
-                case .terminal:
-                    terminalPane
-                case .preview:
-                    MorphWebPreviewView(state: state, project: activeProject, thread: activeThread)
-                case .sideChat:
-                    MorphCodeSideChatPane(state: state, parent: activeThread)
+            } else {
+                MorphCodeInspectorTabDeck(
+                    activeId: currentTabs.activeId,
+                    isContainerVisible: visible,
+                    contextKey: contextKey,
+                    tabs: currentTabs.tabs
+                ) { tab, isTabActive in
+                    tabContent(
+                        tab,
+                        isActive: isTabActive,
+                        project: currentProject,
+                        thread: currentThread
+                    )
                 }
             }
         }
         .background(AnymorphColor.bgBase)
-        #if os(macOS)
-        .onChange(of: state.codeInspectorSection) { _, _ in
-            NSApp.keyWindow?.makeFirstResponder(nil)
-        }
-        #endif
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { inspectorWidth = $0 }
-        .onAppear {
-            if !showDeveloperInspector && state.codeInspectorSection == .terminal {
+        .onChange(of: currentTabs.activeId) { _, _ in
+            if activeTab?.kind == .terminal, !showDeveloperInspector {
                 showDeveloperInspector = true
             }
-        }
-        .onChange(of: showDeveloperInspector) { _, isDev in
-            if !isDev {
-                if state.codeInspectorSection == .terminal {
-                    state.codeInspectorSection = .preview
-                }
-                filesMode = .artifacts
+            // The tab showing takes the keys from a field of the tab before.
+            if let window = NSApp.keyWindow, window.firstResponder is NSText {
+                window.makeFirstResponder(nil)
             }
+        }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 540 } action: { isCompact in
+            if isCompactInspectorWidth != isCompact {
+                isCompactInspectorWidth = isCompact
+            }
+        }
+        .onChange(of: state.codeInspectorFileTreeRequest) { _, _ in
+            // ⇧⌘E asks for the project's tree, which the developer view shows.
+            showDeveloperInspector = true
         }
         .morphImagePreview($lightboxImage)
-        .morphFilePreview($openedFile, load: fileLoader) { message in
+        .morphFilePreview($openedFile, load: fileLoader, openInPanel: filePanelOpener) { message in
             state.showError(message)
         }
-        #if os(iOS)
-        .sheet(item: $state.codePendingFileViewer) { request in
-            inspectorFileReader(request)
-        }
-        .morphNotices(state)
-        #endif
-        .morphDialog(item: $pendingMerge) { merge in
-            MorphDialogContent(
-                title: L("Merge PR #%@?", merge.number),
-                message: L("Merge %2$@ into %3$@ using %1$@ and delete the remote branch.", merge.methodLabel, merge.head, merge.base),
-                confirmTitle: L("Merge__v2")
-            ) { _ in
-                guard let pid = activeProject?.id else { return }
-                _ = await state.mergeCodeGitPR(projectId: pid, threadId: activeThread?.id, number: merge.number, method: merge.method, deleteBranch: true)
+        .sheet(isPresented: Binding(
+            get: { state.multiRepoSheetProjectId != nil },
+            set: { if !$0 { state.multiRepoSheetProjectId = nil } }
+        )) {
+            if let pid = state.multiRepoSheetProjectId,
+               let project = state.codeCatalogIndex.project(id: pid) ?? state.codeProjects.first(where: { $0.id == pid }) {
+                MorphCodeManageReposSheet(state: state, project: project) {
+                    state.multiRepoSheetProjectId = nil
+                }
             }
         }
-        .task(id: "\(activeProject?.id ?? "")|\(activeThread?.id ?? "")|\(state.codeInspectorSection.rawValue)|\(state.localBridgeOnline)") {
-            guard let pid = activeProject?.id else { return }
-            let tid = activeThread?.id
-            switch state.codeInspectorSection {
+        .task(id: "\(visible)|\(currentProject?.id ?? "")|\(currentThread?.id ?? "")|\(activeTab?.kind.rawValue ?? "")|\(state.localBridgeOnline)") {
+            guard visible, let pid = currentProject?.id, let kind = activeTab?.kind else { return }
+            let tid = currentThread?.id
+            // Brief debounce so rapid thread switching cancels intermediate inspector git/PR/tree fetches.
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, isInspectorVisible else { return }
+            switch kind {
             case .changes:
-                await state.refreshCodeGitStatus(projectId: pid, threadId: tid)
-                if state.codeGitStatus(projectId: pid, threadId: tid)?.isRepo == true {
-                    await state.refreshCodeGitPR(projectId: pid, threadId: tid)
-                    await refreshOpenPRDetails(projectId: pid, threadId: tid)
+                if state.selectedCodeRepoId(for: pid) == nil {
+                    async let gitTask: Void = state.refreshCodeGitStatus(projectId: pid, threadId: tid)
+                    async let prTask: Void = state.refreshCodeGitPR(projectId: pid, threadId: tid)
+                    _ = await (gitTask, prTask)
+                    if !Task.isCancelled, isInspectorVisible, state.selectedCodeRepoId(for: pid) == nil,
+                       state.codeGitStatus(projectId: pid, threadId: tid)?.isRepo == true {
+                        await Self.refreshOpenPRDetails(state: state, projectId: pid, threadId: tid)
+                    }
+                } else {
+                    await state.refreshCodeGitStatus(projectId: pid, threadId: tid)
                 }
-            case .terminal:
-                if state.codeProjectScriptsByProject[pid] == nil {
-                    await state.refreshCodeProjectScripts(projectId: pid)
-                }
-            case .artifacts:
+            case .files:
                 let rootKey = state.workspaceTreeKey(projectId: pid, threadId: tid, path: "")
                 if state.codeWorkspaceTreeByKey[rootKey] == nil,
                    !state.codeWorkspaceTreeLoadingKeys.contains(rootKey) {
                     await state.loadCodeWorkspaceTree(projectId: pid, threadId: tid, path: "")
                 }
-            case .preview:
+            case .browser:
                 if state.codeProjectScriptsByProject[pid] == nil {
                     await state.refreshCodeProjectScripts(projectId: pid)
                 }
-            case .sideChat:
+            case .terminal, .sideChat, .subagent, .file, .launcher:
                 break
             }
+        }
+    }
+
+    /// What a tab shows.
+    @ViewBuilder
+    private func tabContent(
+        _ tab: CodeInspectorTab,
+        isActive: Bool,
+        project: CodeProject?,
+        thread: CodeThread?
+    ) -> some View {
+        switch tab.kind {
+        case .changes:
+            MorphCodeInspectorChangesPane(
+                state: state,
+                activeProject: project,
+                activeThread: thread,
+                showDeveloperInspector: showDeveloperInspector,
+                isWide: isWide,
+                isActiveTab: isActive
+            )
+        case .files:
+            MorphCodeInspectorFilesPane(
+                state: state,
+                activeProject: project,
+                activeThread: thread,
+                showDeveloperInspector: showDeveloperInspector,
+                isActiveTab: isActive,
+                lightboxImage: $lightboxImage,
+                onOpenArtifact: openArtifact
+            )
+        case .terminal:
+            MorphCodeInspectorTerminalPane(
+                state: state,
+                tab: tab,
+                activeProject: project,
+                activeThread: thread,
+                isWide: isWide,
+                isActiveTab: isActive
+            )
+        case .browser:
+            MorphWebPreviewView(state: state, project: project, thread: thread, tab: tab)
+        case .sideChat:
+            MorphCodeSideChatPane(state: state, parent: thread, tab: tab)
+        case .subagent:
+            MorphCodeSubagentPane(state: state, parent: thread, tab: tab)
+        case .file:
+            MorphCodeFilePane(state: state, tab: tab)
+        case .launcher:
+            MorphCodeInspectorLauncher(
+                state: state,
+                project: project,
+                thread: thread,
+                onOpenArtifact: openArtifact
+            )
         }
     }
 
@@ -342,46 +280,49 @@ public struct MorphCodeInspectorView: View {
         let threadId = activeThread?.id
         let isLocal = projectId.map { state.isLocalCodeProject($0) } ?? false
         return { source in
-            await state.loadCodeFileData(source: source, projectId: projectId, threadId: threadId, isLocal: isLocal)
+            await state.loadCodeFileData(source: source, projectId: projectId, threadId: threadId, isLocal: isLocal, preferPreview: false)
         }
     }
 
-    #if os(iOS)
-    private func inspectorFileReader(_ request: CodeFileOpenRequest) -> some View {
-        let name = (request.path as NSString).lastPathComponent
+    /// Keep artifacts in this inspector instead of stacking another sheet on top.
+    private var filePanelOpener: ((MorphFileItem, @escaping (String) async -> Data?) -> Void)? {
         let state = state
-        return MorphFileReader(
-            file: MorphFileItem(
-                id: request.id.uuidString,
-                name: name.isEmpty ? request.path : name,
-                path: request.path,
-                mimeType: nil,
-                text: nil,
-                source: request.path
-            ),
-            load: { source in
-                await state.loadCodeFileData(
-                    source: source,
-                    projectId: request.projectId,
-                    threadId: request.threadId,
-                    isLocal: request.isLocal
-                )
-            },
-            initialLine: request.line
+        return { file, load in state.openCodeInspectorFile(file, load: load) }
+    }
+
+    func openArtifact(_ art: CodeArtifact) {
+        let localURL: URL?
+        if let pid = activeProject?.id, !art.filePath.isEmpty {
+            localURL = state.resolveLocalCodeFileURL(
+                source: art.filePath,
+                projectId: pid,
+                threadId: activeThread?.id,
+                isLocal: state.isLocalCodeProject(pid)
+            )
+        } else {
+            localURL = nil
+        }
+        openedFile = MorphFileItem(
+            id: art.id,
+            name: art.name,
+            path: art.filePath,
+            mimeType: art.mimeType,
+            text: art.previewText,
+            source: art.contentUrl ?? "/v1/code/artifacts/\(art.id)/content",
+            localURL: localURL
         )
     }
-    #endif
 
     // MARK: - Shared Controls
 
-    private func toolButton(_ title: String, icon: String, detail: String? = nil, action: @escaping () -> Void) -> some View {
+    static func toolButton(_ title: String, icon: String, detail: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             toolLabel(title, icon: icon, detail: detail)
         }
         .buttonStyle(.morphPlain)
     }
 
-    private func toolLabel(_ title: String, icon: String, detail: String? = nil, showsChevron: Bool = false) -> some View {
+    static func toolLabel(_ title: String, icon: String, detail: String? = nil, showsChevron: Bool = false) -> some View {
         HStack(spacing: 4) {
             Image(systemName: icon)
                 .font(.system(size: 10.5, weight: .medium))
@@ -410,7 +351,7 @@ public struct MorphCodeInspectorView: View {
         .contentShape(RoundedRectangle(cornerRadius: AnymorphRadius.md, style: .continuous))
     }
 
-    private func branchChip(_ title: String, prefix: String? = nil) -> some View {
+    static func branchChip(_ title: String, prefix: String? = nil) -> some View {
         HStack(spacing: 5) {
             MorphLucideIcon(.gitBranch, size: 11)
                 .foregroundStyle(AnymorphColor.fgSecondary)
@@ -430,18 +371,19 @@ public struct MorphCodeInspectorView: View {
         .background(RoundedRectangle(cornerRadius: AnymorphRadius.md, style: .continuous).fill(AnymorphColor.bgGrouped))
     }
 
-    private func sectionTitle(_ text: String) -> some View {
+    static func sectionTitle(_ text: String) -> some View {
         Text(text)
             .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary, tabular: true)
     }
 
     /// Loads review threads and comments when the branch has an open PR.
-    private func refreshOpenPRDetails(projectId: String, threadId: String?) async {
+    @MainActor
+    static func refreshOpenPRDetails(state: MorphAppState, projectId: String, threadId: String?) async {
         guard let pr = state.codeGitPR(projectId: projectId, threadId: threadId)?.pr, pr.state.uppercased() == "OPEN" else { return }
         await state.refreshCodeGitPRDetails(projectId: projectId, threadId: threadId, number: pr.number)
     }
 
-    private func groupedPanel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    static func groupedPanel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8, content: content)
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -451,22 +393,137 @@ public struct MorphCodeInspectorView: View {
 
 // MARK: - 1. Changes
 
-extension MorphCodeInspectorView {
+/// Isolated Changes inspector tab owning its own commit, worktree, PR, diff, and review drafts so typing never
+/// invalidates `MorphCodeInspectorView` or sibling mounted inspector tabs.
+private struct MorphCodeInspectorChangesPane: View {
+    @Bindable var state: MorphAppState
+    let activeProject: CodeProject?
+    let activeThread: CodeThread?
+    let showDeveloperInspector: Bool
+    let isWide: Bool
+    let isActiveTab: Bool
+    @Environment(\.openURL) private var openURL
+
+    @State private var showDetailedDiffs = false
+    @State private var diffScope: InspectorDiffScope = .workingTree
+    @State private var diffLayout: InspectorDiffLayout = .unified
+    @State private var branchDiffBase: String?
+    @State private var branchHunks: [String: [InspectorDiffHunk]] = [:]
+    @State private var branchDiffParseTask: Task<Void, Never>?
+    @State private var expandedFileKeys: Set<String> = []
+    @State private var commitMessage = ""
+    @State private var isCommitting = false
+    @State private var amendCommit = false
+    @State private var isGeneratingCommitMessage = false
+
+    // Worktrees
+    @State private var showWorktreePanel = false
+    @State private var worktreeBranchDraft = ""
+    @State private var worktreeBaseBranch: String?
+    @State private var worktreePendingRemoval: String?
+    @State private var removeBranchToo = false
+
+    // PR, Review Guide & Watch
+    @State private var showPRForm = false
+    @State private var prTitleDraft = ""
+    @State private var prBodyDraft = ""
+    @State private var prBaseDraft: String?
+    @State private var prIsDraft = false
+    @State private var showAllChecks = false
+    @State private var pendingMerge: InspectorPendingMerge?
+    @State private var expandedCheckLogs: Set<String> = []
+    @State private var showReviewThreads = true
+    @State private var resolvingReviewThreads: Set<String> = []
+    @State private var prGuideByThread: [String: CodePRGuide] = [:]
+    @State private var isLoadingPRGuide = false
+    @State private var showPRGuideDetails = true
+    @State private var prWatchOverrideByKey: [String: Bool] = [:]
+    @State private var isUpdatingPRWatch = false
+
+    // Commit history & AI review
+    @State private var expandedCommits: Set<String> = []
+    @State private var commitHunks: [String: [String: [InspectorDiffHunk]]] = [:]
+    @State private var showReviewResult = true
+
+    private var activeGit: CodeGitStatus? {
+        guard let pid = activeProject?.id else { return nil }
+        return state.codeGitStatus(projectId: pid, threadId: activeThread?.id)
+    }
+
+    private var activeWorkDir: String? {
+        if let wt = activeThread?.worktreePath, !wt.isEmpty { return wt }
+        return activeProject?.workspacePath
+    }
+
+    private var effectiveDiffLayout: InspectorDiffLayout { isWide ? diffLayout : .unified }
+
+    private func toolButton(_ title: String, icon: String, detail: String? = nil, action: @escaping () -> Void) -> some View {
+        MorphCodeInspectorView.toolButton(title, icon: icon, detail: detail, action: action)
+    }
+
+    private func toolLabel(_ title: String, icon: String, detail: String? = nil, showsChevron: Bool = false) -> some View {
+        MorphCodeInspectorView.toolLabel(title, icon: icon, detail: detail, showsChevron: showsChevron)
+    }
+
+    private func branchChip(_ title: String, prefix: String? = nil) -> some View {
+        MorphCodeInspectorView.branchChip(title, prefix: prefix)
+    }
+
+    private func sectionTitle(_ text: String) -> some View {
+        MorphCodeInspectorView.sectionTitle(text)
+    }
+
+    private func groupedPanel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        MorphCodeInspectorView.groupedPanel(content)
+    }
+
+    private func refreshOpenPRDetails(projectId: String, threadId: String?) async {
+        await MorphCodeInspectorView.refreshOpenPRDetails(state: state, projectId: projectId, threadId: threadId)
+    }
+
+    var body: some View {
+        ScrollView {
+            changesContent
+                .padding(.horizontal, 14)
+                .padding(.vertical, 14)
+        }
+        .scrollIndicators(.never)
+        .morphDialog(item: $pendingMerge) { merge in
+            MorphDialogContent(
+                title: L("Merge PR #%@?", merge.number),
+                message: L("Merge %2$@ into %3$@ using %1$@ and delete the remote branch.", merge.methodLabel, merge.head, merge.base),
+                confirmTitle: L("Merge__v2")
+            ) { _ in
+                guard let pid = activeProject?.id, state.selectedCodeRepoId(for: pid) == nil else { return }
+                _ = await state.mergeCodeGitPR(projectId: pid, threadId: activeThread?.id, number: merge.number, method: merge.method, deleteBranch: true)
+            }
+        }
+    }
+
     @ViewBuilder
-    private var changesPane: some View {
+    private var changesContent: some View {
         if let proj = activeProject {
             let git = activeGit
+            let isSibling = state.selectedCodeRepoId(for: proj.id) != nil
+            let activeBranchDiffText: String? = (isActiveTab && diffScope == .branch)
+                ? (state.codeGitBranchDiffs[.init(projectId: proj.id, threadId: activeThread?.id, base: branchDiffBase)]?.diff ?? "")
+                : nil
             VStack(alignment: .leading, spacing: 14) {
                 branchBar(proj: proj, git: git)
+                if isSibling || !(proj.additionalRepos ?? []).isEmpty {
+                    MorphCodeRepoSwitcherBar(state: state, project: proj, thread: activeThread)
+                }
 
-                #if os(macOS)
-                if state.isLocalCodeProject(proj.id), let dir = activeWorkDir {
+                if !isSibling, state.isLocalCodeProject(proj.id), let dir = activeWorkDir {
                     quickOpenBar(dir: dir)
                 }
-                #endif
 
                 if let git, git.isRepo {
-                    if showDeveloperInspector {
+                    if isSibling {
+                        Text(L("Attached repository changes are read-only."))
+                            .anymorphText(.caption, weight: .base, color: AnymorphColor.fgSecondary)
+                        workingTreeChanges(projectId: proj.id, git: git)
+                    } else if showDeveloperInspector {
                         remoteToolbar(projectId: proj.id, git: git)
                         if showWorktreePanel {
                             worktreePanel(projectId: proj.id, git: git)
@@ -489,9 +546,12 @@ extension MorphCodeInspectorView {
                         prSection(projectId: proj.id, git: git)
                         detailedDiffDisclosure(projectId: proj.id, git: git)
                     }
+                    if !isSibling, let thread = activeThread {
+                        MorphCodeSnapshotsView(state: state, threadId: thread.id)
+                    }
                 } else if state.isLoadingCodeGit && git == nil {
                     HStack(spacing: 8) {
-                        MorphRunningDots(dotSize: 2.2, spacing: 2.0)
+                        MorphAntigravityDots(dotSize: 2.2, spacing: 2.0)
                         Text(L("Checking Git status…"))
                             .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                     }
@@ -500,8 +560,15 @@ extension MorphCodeInspectorView {
                         .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 }
             }
-            .task(id: "\(proj.id)|\(activeThread?.id ?? "")|\(diffScope.rawValue)|\(branchDiffBase ?? "")") {
-                guard activeGit?.isRepo == true else { return }
+            #if DEBUG
+            .onChange(of: MorphInspectorQA.shared.showsWorktreePanel, initial: true) { _, shows in
+                if shows { showWorktreePanel = true }
+            }
+            #endif
+            .task(id: "\(isActiveTab)|\(proj.id)|\(activeThread?.id ?? "")|\(isSibling)|\(git?.isRepo == true)|\(diffScope.rawValue)|\(branchDiffBase ?? "")") {
+                guard isActiveTab, !isSibling, activeGit?.isRepo == true else { return }
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled, isActiveTab, state.selectedCodeRepoId(for: proj.id) == nil else { return }
                 switch diffScope {
                 case .workingTree:
                     break
@@ -511,8 +578,26 @@ extension MorphCodeInspectorView {
                     await state.refreshCodeGitLog(projectId: proj.id, threadId: activeThread?.id)
                 }
             }
-            .onChange(of: state.codeGitBranchDiffByProject[proj.id]?.diff ?? "", initial: true) { _, diff in
-                branchHunks = InspectorDiffParser.parseFiles(diff: diff)
+            .onChange(of: activeBranchDiffText, initial: true) { _, diff in
+                branchDiffParseTask?.cancel()
+                guard let diff else { return }
+                if diff.isEmpty {
+                    branchHunks = [:]
+                    return
+                }
+                let cacheScope = "branch|\(proj.id)|\(activeThread?.id ?? "")|\(branchDiffBase ?? "")"
+                if let cached = InspectorParsedDiffCache.shared.get(scope: cacheScope, diff: diff) {
+                    branchHunks = cached
+                    return
+                }
+                branchDiffParseTask = Task {
+                    let parsed = await Task.detached(priority: .userInitiated) {
+                        InspectorDiffParser.parseFiles(diff: diff)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    InspectorParsedDiffCache.shared.set(parsed, scope: cacheScope, diff: diff)
+                    branchHunks = parsed
+                }
             }
         } else {
             Text(L("Select a project to view changes."))
@@ -532,7 +617,7 @@ extension MorphCodeInspectorView {
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(AnymorphColor.fgQuaternary)
                         .frame(width: 10)
-                    Text(L("Changed files"))
+                    Text(L("View Changed Files"))
                         .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                     if changedCount > 0 {
                         AnymorphBadge("\(changedCount)")
@@ -570,20 +655,22 @@ extension MorphCodeInspectorView {
     }
 
     private func branchBar(proj: CodeProject, git: CodeGitStatus?) -> some View {
-        HStack(spacing: 6) {
+        let isSibling = state.selectedCodeRepoId(for: proj.id) != nil
+        let tid = activeThread?.id
+        return HStack(spacing: 6) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    if let git, git.isRepo {
-                        MorphDropdown(placement: .belowLeading, width: 280, name: "code-branch") {
-                            MorphMenuSectionHeader(L("Branch"))
-                            ForEach(git.branches, id: \.self) { br in
-                                MorphMenuItem(br, isSelected: br == git.branch, id: "branch-\(br)") {
-                                    Task { await state.checkoutCodeBranch(projectId: proj.id, threadId: activeThread?.id, branch: br) }
-                                }
+                    if isSibling, let git, git.isRepo {
+                        branchChip(git.branch.isEmpty ? "HEAD" : git.branch)
+                    } else if let git, git.isRepo {
+                        Menu {
+                            InspectorBranchMenuItems(title: L("Branch"), branches: git.branches, selected: git.branch) { br in
+                                Task { await state.checkoutCodeBranch(projectId: proj.id, threadId: tid, branch: br) }
                             }
                         } label: {
                             branchChip(git.branch.isEmpty ? "HEAD" : git.branch)
                         }
+                        .morphNativeMenuButton(name: "code-branch")
                         .fixedSize()
                         .accessibilityLabel(L("Branch %@", git.branch.isEmpty ? "HEAD" : git.branch))
                     } else {
@@ -592,28 +679,45 @@ extension MorphCodeInspectorView {
                             .lineLimit(1)
                     }
 
-                    if git?.isRepo == true {
-                        Button(showWorktreePanel ? L("Close Worktree") : L("Worktree")) {
+                    if !isSibling, git?.isRepo == true {
+                        Button(showWorktreePanel ? L("Close Worktree__v2") : L("Worktree__v2")) {
                             withAnimation(AnymorphMotion.fast) { showWorktreePanel.toggle() }
                         }
                         .morphPill(.plain)
                         .fixedSize()
+                    }
+                    if !isSibling, (proj.additionalRepos ?? []).isEmpty {
+                        Button {
+                            state.multiRepoSheetProjectId = proj.id
+                        } label: {
+                            Image(systemName: "plus.rectangle.on.folder")
+                        }
+                        .buttonStyle(AnymorphButtonStyle(size: .inline, appearance: .ghost, iconOnly: true))
+                        .help(L("Manage Repositories…"))
+                        .accessibilityLabel(L("Manage Repositories…"))
                     }
                 }
             }
 
             Button {
                 Task {
-                    await state.refreshCodeGitStatus(projectId: proj.id, threadId: activeThread?.id)
-                    await state.refreshCodeGitPR(projectId: proj.id, threadId: activeThread?.id)
-                    await refreshOpenPRDetails(projectId: proj.id, threadId: activeThread?.id)
-                    switch diffScope {
-                    case .workingTree:
-                        break
-                    case .branch:
-                        await state.refreshCodeGitBranchDiff(projectId: proj.id, threadId: activeThread?.id, base: branchDiffBase)
-                    case .commits:
-                        await state.refreshCodeGitLog(projectId: proj.id, threadId: activeThread?.id)
+                    if !isSibling, state.selectedCodeRepoId(for: proj.id) == nil {
+                        async let gitTask: Void = state.refreshCodeGitStatus(projectId: proj.id, threadId: tid)
+                        async let prTask: Void = state.refreshCodeGitPR(projectId: proj.id, threadId: tid)
+                        _ = await (gitTask, prTask)
+                        guard !isSibling, state.selectedCodeRepoId(for: proj.id) == nil else { return }
+                        await refreshOpenPRDetails(projectId: proj.id, threadId: tid)
+                        guard activeThread?.id == tid, activeProject?.id == proj.id else { return }
+                        switch diffScope {
+                        case .workingTree:
+                            break
+                        case .branch:
+                            await state.refreshCodeGitBranchDiff(projectId: proj.id, threadId: activeThread?.id, base: branchDiffBase)
+                        case .commits:
+                            await state.refreshCodeGitLog(projectId: proj.id, threadId: activeThread?.id)
+                        }
+                    } else {
+                        await state.refreshCodeGitStatus(projectId: proj.id, threadId: tid)
                     }
                 }
             } label: {
@@ -626,7 +730,6 @@ extension MorphCodeInspectorView {
         }
     }
 
-    #if os(macOS)
     private func quickOpenBar(dir: String) -> some View {
         HStack(spacing: 6) {
             toolButton("Finder", icon: "folder") {
@@ -635,7 +738,7 @@ extension MorphCodeInspectorView {
             toolButton("IDE", icon: "chevron.left.forwardslash.chevron.right") {
                 openInPreferredIDE(dir: dir)
             }
-            toolButton("External Terminal", icon: "terminal") {
+            toolButton(L("External Terminal"), icon: "terminal") {
                 openInExternalTerminal(dir: dir)
             }
         }
@@ -643,7 +746,7 @@ extension MorphCodeInspectorView {
 
     private func openInPreferredIDE(dir: String) {
         let dirURL = URL(fileURLWithPath: dir)
-        let bundleIDs = ["com.todesktop.230313mzl4w4u92", "com.microsoft.VSCode", "dev.zed.Zed"]
+        let bundleIDs = ["com.todesktop.230313mzl4w4u92", "com.microsoft.VSCode", "com.google.antigravity", "dev.zed.Zed"]
         for bid in bundleIDs {
             if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
                 NSWorkspace.shared.open([dirURL], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
@@ -663,7 +766,6 @@ extension MorphCodeInspectorView {
             }
         }
     }
-    #endif
 
     // MARK: Remote toolbar
 
@@ -701,21 +803,29 @@ extension MorphCodeInspectorView {
                 .help(hasRemote ? L("Push to remote (%1$@ ahead · %2$@ behind)", ahead, behind) : L("No remote repository"))
 
                 if busy {
-                    MorphRunningDots(dotSize: 2.0, spacing: 2.0)
+                    MorphAntigravityDots(dotSize: 2.0, spacing: 2.0)
                 }
 
-                MorphDropdown(placement: .belowTrailing, width: 240, name: "code-stash") {
-                    MorphMenuSectionHeader("Stash", status: stashCount > 0 ? "\(stashCount)" : nil)
-                    MorphMenuItem(L("Stash Changes"), subtitle: L("Include untracked files"), icon: .symbol("tray.and.arrow.down"), isEnabled: !git.files.isEmpty, id: "stash-push") {
+                Menu {
+                    Button {
                         Task { await state.gitStashCode(projectId: projectId, threadId: tid, action: "push") }
+                    } label: {
+                        Label(L("Stash Changes"), systemImage: "tray.and.arrow.down")
+                        Text(L("Include untracked files"))
                     }
-                    MorphMenuItem(L("Restore"), subtitle: L("Pop latest stash"), icon: .symbol("tray.and.arrow.up"), isEnabled: stashCount > 0, id: "stash-pop") {
+                    .disabled(git.files.isEmpty)
+                    Button {
                         Task { await state.gitStashCode(projectId: projectId, threadId: tid, action: "pop") }
+                    } label: {
+                        Label(L("Restore"), systemImage: "tray.and.arrow.up")
+                        Text(L("Pop latest stash"))
                     }
+                    .disabled(stashCount == 0)
                     if let stashes = state.codeGitStashesByProject[projectId], !stashes.isEmpty {
-                        MorphMenuDivider()
-                        ForEach(stashes.prefix(5)) { entry in
-                            MorphMenuNote("\(entry.ref) · \(entry.message)")
+                        Section(L("Recent Stashes")) {
+                            ForEach(stashes.prefix(5)) { entry in
+                                Text("\(entry.ref) · \(entry.message)")
+                            }
                         }
                     }
                 } label: {
@@ -726,6 +836,7 @@ extension MorphCodeInspectorView {
                         }
                     }
                 }
+                .morphNativeMenuButton(name: "code-stash")
                 .fixedSize()
                 .disabled(busy)
             }
@@ -749,16 +860,14 @@ extension MorphCodeInspectorView {
                 Text(L("New Worktree Branch"))
                     .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
                 Spacer(minLength: 4)
-                MorphDropdown(placement: .belowTrailing, width: 260, name: "code-worktree-base") {
-                    MorphMenuSectionHeader(L("Base Branch"))
-                    ForEach(git.branches, id: \.self) { br in
-                        MorphMenuItem(br, isSelected: br == base, id: "wt-base-\(br)") {
-                            worktreeBaseBranch = br
-                        }
+                Menu {
+                    InspectorBranchMenuItems(title: L("Base Branch"), branches: git.branches, selected: base) { br in
+                        worktreeBaseBranch = br
                     }
                 } label: {
                     branchChip(base.isEmpty ? "HEAD" : base, prefix: L("Base"))
                 }
+                .morphNativeMenuButton(name: "code-worktree-base")
                 .fixedSize()
             }
             HStack(spacing: 6) {
@@ -768,6 +877,23 @@ extension MorphCodeInspectorView {
                 Button(L("Create")) { createWorktree(projectId: projectId, base: base) }
                     .morphPill(.primary)
                     .disabled(worktreeBranchDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            AnymorphDivider().padding(.vertical, 2)
+
+            Toggle(L("Auto-clean worktree on settle"), isOn: Binding(
+                get: { state.codeProjectConfigByProject[projectId]?.autoCleanupWorktreeOnSettle ?? true },
+                set: { enabled in Task { await state.updateCodeProjectAutoCleanupWorktree(projectId: projectId, enabled: enabled) } }
+            ))
+            .toggleStyle(AnymorphSwitchStyle())
+            .anymorphText(.caption, weight: .base, color: AnymorphColor.fgSecondary)
+            HStack(spacing: 6) {
+                Spacer(minLength: 4)
+                Button(L("Clean settled worktrees")) {
+                    Task { await state.cleanupCodeProjectWorktrees(projectId: projectId) }
+                }
+                .morphPill(.secondary)
+                .disabled(state.isCleaningCodeWorktrees)
             }
         }
     }
@@ -791,20 +917,31 @@ extension MorphCodeInspectorView {
                 if isMain { AnymorphBadge(L("Main")) }
                 if isCurrent { AnymorphBadge(L("Current")) }
                 if !isMain {
-                    MorphDropdown(placement: .belowTrailing, width: 250, name: "code-worktree-apply") {
-                        MorphMenuSectionHeader(L("Apply to Main"))
-                        MorphMenuItem(L("Merge"), subtitle: L("Apply with a merge commit"), id: "wt-apply-merge") {
-                            applyWorktree(projectId: projectId, path: worktree.path, target: mainBranch, mode: "merge")
-                        }
-                        MorphMenuItem(L("Squash"), subtitle: L("Combine into a single commit"), id: "wt-apply-squash") {
-                            applyWorktree(projectId: projectId, path: worktree.path, target: mainBranch, mode: "squash")
-                        }
-                        MorphMenuItem(L("Patch"), subtitle: L("Apply changes without committing"), id: "wt-apply-patch") {
-                            applyWorktree(projectId: projectId, path: worktree.path, target: mainBranch, mode: "patch")
+                    Menu {
+                        Section(L("Apply to Main")) {
+                            Button {
+                                applyWorktree(projectId: projectId, path: worktree.path, target: mainBranch, mode: "merge")
+                            } label: {
+                                Text(L("Merge"))
+                                Text(L("Apply with a merge commit"))
+                            }
+                            Button {
+                                applyWorktree(projectId: projectId, path: worktree.path, target: mainBranch, mode: "squash")
+                            } label: {
+                                Text(L("Squash"))
+                                Text(L("Combine into a single commit"))
+                            }
+                            Button {
+                                applyWorktree(projectId: projectId, path: worktree.path, target: mainBranch, mode: "patch")
+                            } label: {
+                                Text(L("Patch"))
+                                Text(L("Apply changes without committing"))
+                            }
                         }
                     } label: {
                         toolLabel(L("Apply to Main"), icon: "arrow.triangle.merge", showsChevron: true)
                     }
+                    .morphNativeMenuButton(name: "code-worktree-apply")
                     .fixedSize()
                     .disabled(state.isBusyCodeGitOp)
 
@@ -970,16 +1107,26 @@ extension MorphCodeInspectorView {
                 }
                 Spacer(minLength: 4)
                 if prState == "OPEN" {
-                    MorphDropdown(placement: .belowTrailing, width: 240, name: "code-pr-merge") {
-                        MorphMenuSectionHeader(L("Merge Method"))
-                        MorphMenuItem(L("Squash and Merge"), subtitle: L("Combine commits into one"), id: "pr-merge-squash") {
-                            pendingMerge = InspectorPendingMerge(number: pr.number, method: "squash", head: pr.headBranch, base: pr.baseBranch)
-                        }
-                        MorphMenuItem(L("Merge Commit"), subtitle: L("Create a merge commit"), id: "pr-merge-merge") {
-                            pendingMerge = InspectorPendingMerge(number: pr.number, method: "merge", head: pr.headBranch, base: pr.baseBranch)
-                        }
-                        MorphMenuItem(L("Rebase and Merge"), subtitle: L("Rebase commits onto base"), id: "pr-merge-rebase") {
-                            pendingMerge = InspectorPendingMerge(number: pr.number, method: "rebase", head: pr.headBranch, base: pr.baseBranch)
+                    Menu {
+                        Section(L("Merge Method")) {
+                            Button {
+                                pendingMerge = InspectorPendingMerge(number: pr.number, method: "squash", head: pr.headBranch, base: pr.baseBranch)
+                            } label: {
+                                Text(L("Squash and Merge"))
+                                Text(L("Combine commits into one"))
+                            }
+                            Button {
+                                pendingMerge = InspectorPendingMerge(number: pr.number, method: "merge", head: pr.headBranch, base: pr.baseBranch)
+                            } label: {
+                                Text(L("Merge Commit"))
+                                Text(L("Create a merge commit"))
+                            }
+                            Button {
+                                pendingMerge = InspectorPendingMerge(number: pr.number, method: "rebase", head: pr.headBranch, base: pr.baseBranch)
+                            } label: {
+                                Text(L("Rebase and Merge"))
+                                Text(L("Rebase commits onto base"))
+                            }
                         }
                     } label: {
                         HStack(spacing: 5) {
@@ -993,6 +1140,7 @@ extension MorphCodeInspectorView {
                         .frame(height: 26)
                         .background(Capsule().fill(AnymorphColor.bgInverse))
                     }
+                    .morphNativeMenuButton(name: "code-pr-merge")
                     .fixedSize()
                     .disabled(state.isBusyCodeGitOp || pr.isDraft == true)
                 }
@@ -1020,7 +1168,7 @@ extension MorphCodeInspectorView {
                         .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                     Spacer(minLength: 4)
                     if isLoadingPRGuide {
-                        MorphRunningDots(dotSize: 1.8, spacing: 1.8)
+                        MorphAntigravityDots(dotSize: 1.8, spacing: 1.8)
                     } else if guide != nil {
                         Button(showPRGuideDetails ? L("Collapse") : L("Expand")) {
                             withAnimation(AnymorphMotion.fast) { showPRGuideDetails.toggle() }
@@ -1168,16 +1316,18 @@ extension MorphCodeInspectorView {
                 AnymorphTextField(L("PR title"), text: $prTitleDraft, appearance: .outlined)
                 AnymorphTextField(L("Description (optional)"), text: $prBodyDraft, appearance: .outlined)
                 HStack(spacing: 8) {
-                    MorphDropdown(placement: .belowLeading, width: 260, name: "code-pr-base") {
-                        MorphMenuSectionHeader(L("Base Branch__v2"))
-                        ForEach(git.branches.filter { $0 != git.branch }, id: \.self) { br in
-                            MorphMenuItem(br, isSelected: br == base, id: "pr-base-\(br)") {
-                                prBaseDraft = br
-                            }
+                    Menu {
+                        InspectorBranchMenuItems(
+                            title: L("Base Branch__v2"),
+                            branches: git.branches.filter { $0 != git.branch },
+                            selected: base
+                        ) { br in
+                            prBaseDraft = br
                         }
                     } label: {
                         branchChip(base, prefix: "base")
                     }
+                    .morphNativeMenuButton(name: "code-pr-base")
                     .fixedSize()
                     InspectorCheckbox(title: L("Draft"), isOn: $prIsDraft)
                     Spacer(minLength: 4)
@@ -1254,18 +1404,15 @@ extension MorphCodeInspectorView {
 
     // MARK: CI check logs
 
-    private func checkLogKey(projectId: String, number: Int, check: String) -> String {
-        "\(projectId)|\(number)|\(check)"
-    }
-
     private func checkRow(projectId: String, pr: CodeGitPullRequest, check: CodeGitCheckRun) -> some View {
-        let key = checkLogKey(projectId: projectId, number: pr.number, check: check.name)
+        let scope = CodeGitHistoryScope(projectId: projectId, threadId: activeThread?.id)
+        let key = "\(projectId)|\(scope.threadId ?? "")|\(pr.number)|\(check.name)"
         let expanded = expandedCheckLogs.contains(key)
         let failed = InspectorCheckSummary.outcome(check) == .failed
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Button {
-                    toggleCheckLog(projectId: projectId, pr: pr, check: check)
+                    if expanded { expandedCheckLogs.remove(key) } else { expandedCheckLogs.insert(key) }
                 } label: {
                     HStack(spacing: 6) {
                         InspectorCheckMark(outcome: InspectorCheckSummary.outcome(check))
@@ -1304,62 +1451,26 @@ extension MorphCodeInspectorView {
                 }
             }
             if expanded {
-                checkLogBlock(key: key)
+                InspectorCheckLog(state: state, scope: scope, number: pr.number, check: check)
+                    .id(state.codeGitPRRevision[scope])
             }
-        }
-    }
-
-    @ViewBuilder
-    private func checkLogBlock(key: String) -> some View {
-        if let response = state.codeGitCILogsByKey[key] {
-            let log = response.log.trimmingCharacters(in: .whitespacesAndNewlines)
-            ScrollView {
-                Text(log.isEmpty ? L("Log is empty.") : log)
-                    .font(AnymorphFonts.font(.caption, weight: .base, monospaced: true))
-                    .foregroundStyle(AnymorphColor.fgSecondary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-            }
-            .defaultScrollAnchor(.bottom)
-            .frame(maxHeight: 220)
-            .background(RoundedRectangle(cornerRadius: AnymorphRadius.md, style: .continuous).fill(AnymorphColor.bgGrouped))
-        } else if loadingCheckLogs.contains(key) {
-            HStack(spacing: 6) {
-                MorphRunningDots(dotSize: 2.0, spacing: 2.0)
-                Text(L("Loading CI log…"))
-                    .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
-            }
-        } else {
-            Text(L("Failed to load CI log."))
-                .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
-        }
-    }
-
-    private func toggleCheckLog(projectId: String, pr: CodeGitPullRequest, check: CodeGitCheckRun) {
-        let key = checkLogKey(projectId: projectId, number: pr.number, check: check.name)
-        if expandedCheckLogs.contains(key) {
-            expandedCheckLogs.remove(key)
-            return
-        }
-        expandedCheckLogs.insert(key)
-        guard state.codeGitCILogsByKey[key] == nil, !loadingCheckLogs.contains(key) else { return }
-        loadingCheckLogs.insert(key)
-        Task {
-            _ = await state.fetchCodeGitPRCILogs(projectId: projectId, threadId: activeThread?.id, number: pr.number, check: check.name)
-            loadingCheckLogs.remove(key)
         }
     }
 
     /// Puts the failed check and the end of its log into the composer as a fix request.
     private func instructCIFix(projectId: String, pr: CodeGitPullRequest, check: CodeGitCheckRun) {
-        let key = checkLogKey(projectId: projectId, number: pr.number, check: check.name)
+        let tid = activeThread?.id
+        let scope = CodeGitHistoryScope(projectId: projectId, threadId: tid)
+        let revision = state.codeGitPRRevision[scope]
         Task {
-            var log = state.codeGitCILogsByKey[key]?.log
-            if log == nil {
-                log = await state.fetchCodeGitPRCILogs(projectId: projectId, threadId: activeThread?.id, number: pr.number, check: check.name)?.log
+            guard let response = await state.fetchCodeGitPRCILogs(projectId: projectId, threadId: tid, number: pr.number, check: check.name),
+                  activeProject?.id == projectId, activeThread?.id == tid,
+                  state.selectedCodeRepoId(for: projectId) == nil else { return }
+            guard revision == state.codeGitPRRevision[scope], check.matchesLog(response) else {
+                state.showError(L("Failed to load CI log."))
+                return
             }
-            let tail = (log ?? "")
+            let tail = response.log
                 .split(separator: "\n", omittingEmptySubsequences: false)
                 .suffix(80)
                 .joined(separator: "\n")
@@ -1528,7 +1639,7 @@ extension MorphCodeInspectorView {
             } label: {
                 HStack(spacing: 4) {
                     if state.isRunningCodeReview {
-                        MorphRunningDots(dotSize: 2.0, spacing: 2.0)
+                        MorphAntigravityDots(dotSize: 2.0, spacing: 2.0)
                     } else {
                         Image(systemName: "sparkles")
                             .font(.system(size: 11, weight: .medium))
@@ -1556,6 +1667,8 @@ extension MorphCodeInspectorView {
 
     @ViewBuilder
     private func workingTreeChanges(projectId: String, git: CodeGitStatus) -> some View {
+        let tid = activeThread?.id
+        let isSibling = state.selectedCodeRepoId(for: projectId) != nil
         let stagedFiles = git.files.filter { $0.staged == true }
         let unstagedFiles = git.files.filter { $0.unstaged == true || $0.untracked == true || ($0.staged != true && $0.unstaged != true) }
 
@@ -1572,11 +1685,14 @@ extension MorphCodeInspectorView {
                     projectId: projectId,
                     bulkLabel: L("Unstage All")
                 ) {
-                    Task { await state.unstageCodeGit(projectId: projectId, threadId: activeThread?.id, all: true) }
+                    Task { await state.unstageCodeGit(projectId: projectId, threadId: tid, all: true) }
                 }
             }
 
-            commitBox(projectId: projectId, hasStaged: !stagedFiles.isEmpty)
+            if !isSibling {
+                commitBox(projectId: projectId, hasStaged: !stagedFiles.isEmpty)
+                    .disabled(state.codeGitPendingMutations[projectId] != nil)
+            }
 
             if !unstagedFiles.isEmpty {
                 gitFileGroup(
@@ -1586,7 +1702,7 @@ extension MorphCodeInspectorView {
                     projectId: projectId,
                     bulkLabel: L("Stage All")
                 ) {
-                    Task { await state.stageCodeGit(projectId: projectId, threadId: activeThread?.id, all: true) }
+                    Task { await state.stageCodeGit(projectId: projectId, threadId: tid, all: true) }
                 }
             }
         }
@@ -1605,7 +1721,7 @@ extension MorphCodeInspectorView {
                 } label: {
                     HStack(spacing: 4) {
                         if isGeneratingCommitMessage {
-                            MorphRunningDots(dotSize: 2.0, spacing: 2.0)
+                            MorphAntigravityDots(dotSize: 2.0, spacing: 2.0)
                         } else {
                             Image(systemName: "sparkles")
                                 .font(.system(size: 11, weight: .medium))
@@ -1667,20 +1783,22 @@ extension MorphCodeInspectorView {
     @ViewBuilder
     private func branchChanges(projectId: String) -> some View {
         let git = activeGit
-        if let diff = state.codeGitBranchDiffByProject[projectId] {
+        if let diff = state.codeGitBranchDiffs[.init(projectId: projectId, threadId: activeThread?.id, base: branchDiffBase)] {
             let base = branchDiffBase ?? diff.baseBranch
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
-                    MorphDropdown(placement: .belowLeading, width: 260, name: "code-branch-diff-base") {
-                        MorphMenuSectionHeader(L("Compare Base Branch"))
-                        ForEach((git?.branches ?? []).filter { $0 != diff.headBranch }, id: \.self) { br in
-                            MorphMenuItem(br, isSelected: br == base, id: "diff-base-\(br)") {
-                                branchDiffBase = br
-                            }
+                    Menu {
+                        InspectorBranchMenuItems(
+                            title: L("Compare Base Branch"),
+                            branches: (git?.branches ?? []).filter { $0 != diff.headBranch },
+                            selected: base
+                        ) { br in
+                            branchDiffBase = br
                         }
                     } label: {
                         branchChip(base, prefix: "base")
                     }
+                    .morphNativeMenuButton(name: "code-branch-diff-base")
                     .fixedSize()
                     Text("← \(diff.headBranch)")
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary, monospaced: true)
@@ -1705,7 +1823,7 @@ extension MorphCodeInspectorView {
             }
         } else {
             HStack(spacing: 8) {
-                MorphRunningDots(dotSize: 2.2, spacing: 2.0)
+                MorphAntigravityDots(dotSize: 2.2, spacing: 2.0)
                 Text(L("Loading branch comparison…"))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
             }
@@ -1716,11 +1834,12 @@ extension MorphCodeInspectorView {
 
     @ViewBuilder
     private func commitHistory(projectId: String) -> some View {
-        let commits = state.codeGitCommitLogByProject[projectId] ?? []
+        let scope = CodeGitHistoryScope(projectId: projectId, threadId: activeThread?.id)
+        let commits = state.codeGitCommitLogs[scope] ?? []
         if commits.isEmpty {
-            if state.isLoadingCodeCommitLog {
+            if state.codeGitCommitLogRequests[scope] != nil {
                 HStack(spacing: 8) {
-                    MorphRunningDots(dotSize: 2.2, spacing: 2.0)
+                    MorphAntigravityDots(dotSize: 2.2, spacing: 2.0)
                     Text(L("Loading commit history…"))
                         .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 }
@@ -1729,12 +1848,12 @@ extension MorphCodeInspectorView {
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
             }
         } else {
-            VStack(alignment: .leading, spacing: 6) {
+            LazyVStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     sectionTitle(L("Recent Commits (%@)", commits.count))
                     Spacer(minLength: 4)
-                    if state.isLoadingCodeCommitLog {
-                        MorphRunningDots(dotSize: 2.0, spacing: 2.0)
+                    if state.codeGitCommitLogRequests[scope] != nil {
+                        MorphAntigravityDots(dotSize: 2.0, spacing: 2.0)
                     }
                 }
                 ForEach(commits) { commit in
@@ -1815,7 +1934,7 @@ extension MorphCodeInspectorView {
             }
         } else {
             HStack(spacing: 6) {
-                MorphRunningDots(dotSize: 2.0, spacing: 2.0)
+                MorphAntigravityDots(dotSize: 2.0, spacing: 2.0)
                 Text(L("Loading commit diff…"))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
             }
@@ -1881,7 +2000,17 @@ extension MorphCodeInspectorView {
         guard commitHunks[sha] == nil else { return }
         Task {
             if let diff = await state.loadCodeGitCommitDiff(projectId: projectId, threadId: activeThread?.id, sha: sha) {
-                commitHunks[sha] = InspectorDiffParser.parseFiles(diff: diff.diff)
+                let cacheScope = "commit|\(projectId)|\(sha)"
+                if let cached = InspectorParsedDiffCache.shared.get(scope: cacheScope, diff: diff.diff) {
+                    commitHunks[sha] = cached
+                } else {
+                    let rawDiff = diff.diff
+                    let parsed = await Task.detached(priority: .userInitiated) {
+                        InspectorDiffParser.parseFiles(diff: rawDiff)
+                    }.value
+                    InspectorParsedDiffCache.shared.set(parsed, scope: cacheScope, diff: rawDiff)
+                    commitHunks[sha] = parsed
+                }
             } else {
                 expandedCommits.remove(sha)
             }
@@ -1905,7 +2034,7 @@ extension MorphCodeInspectorView {
             reviewCard(projectId: projectId, result: result)
         } else if state.isRunningCodeReview {
             HStack(spacing: 8) {
-                MorphRunningDots(dotSize: 2.2, spacing: 2.0)
+                MorphAntigravityDots(dotSize: 2.2, spacing: 2.0)
                 Text(L("AI is reviewing changes…"))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
             }
@@ -1931,7 +2060,7 @@ extension MorphCodeInspectorView {
                         AnymorphBadge(result.scope == "branch" ? L("Branch") : L("Working Tree"))
                         AnymorphBadge(findings.isEmpty ? L("No Issues") : L("%@ items", findings.count))
                         if state.isRunningCodeReview {
-                            MorphRunningDots(dotSize: 2.0, spacing: 2.0)
+                            MorphAntigravityDots(dotSize: 2.0, spacing: 2.0)
                         }
                         Spacer(minLength: 4)
                     }
@@ -2084,13 +2213,14 @@ extension MorphCodeInspectorView {
         bulkLabel: String?,
         bulkAction: (() -> Void)?
     ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        LazyVStack(alignment: .leading, spacing: 6) {
             HStack {
                 sectionTitle(title)
                 Spacer()
-                if let bulkLabel, let bulkAction {
+                if state.selectedCodeRepoId(for: projectId) == nil, let bulkLabel, let bulkAction {
                     Button(bulkLabel, action: bulkAction)
                         .buttonStyle(.morphPlain)
+                        .disabled(state.codeGitPendingMutations[projectId] != nil)
                         .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
                 }
             }
@@ -2105,10 +2235,11 @@ extension MorphCodeInspectorView {
         let key = "\(mode.keyPrefix):\(file.path)"
         let expanded = expandedFileKeys.contains(key)
         let tid = activeThread?.id
+        let isSibling = state.selectedCodeRepoId(for: projectId) != nil
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Button {
-                    toggleFileExpand(key: key, projectId: projectId, path: file.path, mode: mode)
+                    if expanded { expandedFileKeys.remove(key) } else { expandedFileKeys.insert(key) }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
@@ -2145,44 +2276,49 @@ extension MorphCodeInspectorView {
                 .buttonStyle(.morphPlain)
                 .help(file.path)
 
-                Button {
-                    state.openCodeFileInReader(projectId: projectId, threadId: tid, path: file.path, line: nil)
-                } label: {
-                    Image(systemName: "doc.text.magnifyingglass")
-                        .font(.system(size: 10, weight: .medium))
-                }
-                .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                .help(L("Open file"))
+                if !isSibling {
+                    Button {
+                        state.openCodeFileInReader(projectId: projectId, threadId: tid, path: file.path, line: nil)
+                    } label: {
+                        Image(systemName: "doc.text.magnifyingglass")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
+                    .help(L("Open file"))
 
-                switch mode {
-                case .staged:
-                    Button {
-                        Task { await state.unstageCodeGit(projectId: projectId, threadId: tid, path: file.path) }
-                    } label: {
-                        Image(systemName: "minus")
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                    .help(L("Unstage"))
-                case .unstaged:
-                    Button {
-                        Task { await state.stageCodeGit(projectId: projectId, threadId: tid, path: file.path) }
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                    .help(L("Stage"))
+                    switch mode {
+                    case .staged:
+                        Button {
+                            Task { await state.unstageCodeGit(projectId: projectId, threadId: tid, path: file.path) }
+                        } label: {
+                            Image(systemName: "minus")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
+                        .help(L("Unstage"))
+                        .disabled(state.codeGitPendingMutations[projectId] != nil)
+                    case .unstaged:
+                        Button {
+                            Task { await state.stageCodeGit(projectId: projectId, threadId: tid, path: file.path) }
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
+                        .help(L("Stage"))
+                        .disabled(state.codeGitPendingMutations[projectId] != nil)
 
-                    Button {
-                        Task { await state.revertCodeFile(projectId: projectId, threadId: tid, path: file.path) }
-                    } label: {
-                        MorphLucideIcon(.undo, size: 11.5)
+                        Button {
+                            Task { await state.revertCodeFile(projectId: projectId, threadId: tid, path: file.path) }
+                        } label: {
+                            MorphLucideIcon(.undo, size: 12)
+                        }
+                        .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
+                        .help(L("Discard file changes"))
+                        .disabled(state.codeGitPendingMutations[projectId] != nil)
+                    case .branch:
+                        EmptyView()
                     }
-                    .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-                    .help(L("Discard file changes"))
-                case .branch:
-                    EmptyView()
                 }
             }
             .padding(.horizontal, 8)
@@ -2206,38 +2342,54 @@ extension MorphCodeInspectorView {
         .clipShape(RoundedRectangle(cornerRadius: AnymorphRadius.lg, style: .continuous))
     }
 
-    @ViewBuilder
     private func workingTreeDiff(projectId: String, path: String, staged: Bool) -> some View {
-        if let fileDiff = state.cachedCodeGitFileDiff(projectId: projectId, threadId: activeThread?.id, path: path, staged: staged) {
+        let tid = activeThread?.id
+        let key = state.codeGitDiffKey(projectId: projectId, threadId: tid, path: path, staged: staged)
+        let generation = state.codeGitDiffGeneration[projectId]
+        return workingTreeDiffContent(projectId: projectId, threadId: tid, path: path, staged: staged, key: key)
+            .task(id: "\(isActiveTab)|\(key)|\(generation?.uuidString ?? "")") {
+                guard isActiveTab, state.codeGitFileDiffs[key] == nil else { return }
+                await state.fetchCodeGitFileDiff(projectId: projectId, threadId: tid, path: path, staged: staged, key: key, generation: generation)
+            }
+    }
+
+    @ViewBuilder
+    private func workingTreeDiffContent(projectId: String, threadId: String?, path: String, staged: Bool, key: String) -> some View {
+        if let fileDiff = state.codeGitFileDiffs[key] {
             if fileDiff.hunks.isEmpty {
                 Text(L("No text diff to display."))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                     .padding(10)
             } else {
-                let tid = activeThread?.id
-                let canAct = fileDiff.untracked != true
-                hunkList(path: path, hunks: fileDiff.hunks.map(InspectorDiffHunk.init(gitHunk:))) { hunk in
-                    guard canAct else { return [] }
+                let isPrimary = state.selectedCodeRepoId(for: projectId) == nil
+                let canAct = isPrimary && state.codeGitPendingMutations[projectId] == nil
+                hunkList(path: path, hunks: fileDiff.hunks.map(InspectorDiffHunk.init(gitHunk:)), allowsReview: isPrimary) { hunk in
+                    guard canAct, fileDiff.hunks.indices.contains(hunk.index),
+                          let proof = fileDiff.hunks[hunk.index].hunkProof, !proof.isEmpty else { return [] }
                     if staged {
                         return [
                             InspectorHunkAction(id: "unstage", title: L("Unstage__v2"), isProminent: false) {
-                                Task { await state.unstageCodeGit(projectId: projectId, threadId: tid, path: path, hunkIndex: hunk.index) }
+                                Task { await state.unstageCodeGit(projectId: projectId, threadId: threadId, path: path, hunkIndex: hunk.index, hunkProof: proof) }
                             },
                         ]
                     }
                     return [
                         InspectorHunkAction(id: "stage", title: L("Stage"), isProminent: true) {
-                            Task { await state.stageCodeGit(projectId: projectId, threadId: tid, path: path, hunkIndex: hunk.index) }
+                            Task { await state.stageCodeGit(projectId: projectId, threadId: threadId, path: path, hunkIndex: hunk.index, hunkProof: proof) }
                         },
                         InspectorHunkAction(id: "discard", title: L("Revert"), isProminent: false) {
-                            Task { await state.discardCodeGitHunk(projectId: projectId, threadId: tid, path: path, hunkIndex: hunk.index) }
+                            Task { await state.discardCodeGitHunk(projectId: projectId, threadId: threadId, path: path, hunkIndex: hunk.index, hunkProof: proof) }
                         },
                     ]
                 }
             }
+        } else if state.codeGitFileDiffFailures.contains(key) {
+            Text(L("Couldn't load diff."))
+                .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
+                .padding(10)
         } else {
             HStack(spacing: 6) {
-                MorphRunningDots(dotSize: 2.0, spacing: 2.0)
+                MorphAntigravityDots(dotSize: 2.0, spacing: 2.0)
                 Text(L("Loading Diff…"))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
             }
@@ -2256,7 +2408,7 @@ extension MorphCodeInspectorView {
         }
     }
 
-    private func hunkList(path: String, hunks: [InspectorDiffHunk], actions: @escaping (InspectorDiffHunk) -> [InspectorHunkAction]) -> some View {
+    private func hunkList(path: String, hunks: [InspectorDiffHunk], allowsReview: Bool = true, actions: @escaping (InspectorDiffHunk) -> [InspectorHunkAction]) -> some View {
         let language = MorphSyntaxHighlighter.detectLanguage(hint: nil, filePath: path)
         let layout = effectiveDiffLayout
         return VStack(alignment: .leading, spacing: 0) {
@@ -2266,10 +2418,12 @@ extension MorphCodeInspectorView {
                     path: path,
                     language: language,
                     layout: layout,
-                    actions: actions(hunk)
+                    actions: actions(hunk),
+                    allowsReview: allowsReview
                 ) { lineRange, snippet, instruction in
                     state.insertReviewCommentIntoComposer(path: path, lineRange: lineRange, diffSnippet: snippet, instruction: instruction)
                 }
+                .equatable()
                 if hunk.id != hunks.last?.id {
                     AnymorphDivider()
                 }
@@ -2277,21 +2431,25 @@ extension MorphCodeInspectorView {
         }
     }
 
-    private func toggleFileExpand(key: String, projectId: String, path: String, mode: FileGroupMode) {
-        if expandedFileKeys.contains(key) {
-            expandedFileKeys.remove(key)
-        } else {
-            expandedFileKeys.insert(key)
-            guard mode != .branch else { return }
-            let staged = mode == .staged
-            Task { await state.fetchCodeGitFileDiff(projectId: projectId, threadId: activeThread?.id, path: path, staged: staged) }
-        }
-    }
 }
 
 // MARK: - 2. Files (Workspace Tree + Artifacts)
 
-extension MorphCodeInspectorView {
+/// Isolated Files inspector tab owning its own tree expansion and directory-sort state so expanding folders or
+/// switching tree/artifacts mode never invalidates sibling mounted inspector tabs.
+private struct MorphCodeInspectorFilesPane: View {
+    @Bindable var state: MorphAppState
+    let activeProject: CodeProject?
+    let activeThread: CodeThread?
+    let showDeveloperInspector: Bool
+    let isActiveTab: Bool
+    @Binding var lightboxImage: MorphLightboxImageItem?
+    let onOpenArtifact: (CodeArtifact) -> Void
+
+    @State private var filesMode: InspectorFilesMode = .artifacts
+    @State private var expandedTreeKeys: Set<String> = []
+    @State private var treeDirCache = InspectorTreeDirectoryCache()
+
     private struct TreeRow: Identifiable {
         let id: String
         let entry: CodeWorkspaceTreeEntry?
@@ -2299,9 +2457,9 @@ extension MorphCodeInspectorView {
         var loadingPath: String? = nil
     }
 
-    private var filesPane: some View {
+    var body: some View {
         let activeMode: InspectorFilesMode = showDeveloperInspector ? filesMode : .artifacts
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             if showDeveloperInspector {
                 HStack(spacing: 8) {
                     AnymorphSegmentControl(
@@ -2313,7 +2471,7 @@ extension MorphCodeInspectorView {
                     Spacer(minLength: 4)
                     if activeMode == .tree, let pid = activeProject?.id {
                         if state.isLoadingCodeTree {
-                            MorphRunningDots(dotSize: 2.0, spacing: 2.0)
+                            MorphAntigravityDots(dotSize: 2.0, spacing: 2.0)
                         }
                         Button {
                             reloadTree(projectId: pid)
@@ -2343,16 +2501,24 @@ extension MorphCodeInspectorView {
                 .padding(.top, showDeveloperInspector ? 0 : 12)
                 .padding(.bottom, 14)
             }
-            .id("\(activeProject?.id ?? "")|\(activeThread?.id ?? "")|\(activeMode.rawValue)")
             .scrollIndicators(.never)
         }
-        .task(id: "\(activeProject?.id ?? "")|\(activeThread?.id ?? "")|\(activeMode.rawValue)|\(state.localBridgeOnline)") {
-            guard activeMode == .tree, let pid = activeProject?.id else { return }
+        .onChange(of: state.codeInspectorFileTreeRequest) { _, _ in
+            filesMode = .tree
+        }
+        .onChange(of: showDeveloperInspector) { _, isDev in
+            if !isDev {
+                filesMode = .artifacts
+            }
+        }
+        .task(id: "\(isActiveTab)|\(activeProject?.id ?? "")|\(activeThread?.id ?? "")|\(activeMode.rawValue)|\(state.localBridgeOnline)") {
+            guard isActiveTab, activeMode == .tree, let pid = activeProject?.id else { return }
             let tid = activeThread?.id
             let rootKey = state.workspaceTreeKey(projectId: pid, threadId: tid, path: "")
             if state.codeWorkspaceTreeByKey[rootKey] == nil,
                !state.codeWorkspaceTreeLoadingKeys.contains(rootKey) {
                 await state.loadCodeWorkspaceTree(projectId: pid, threadId: tid, path: "")
+                treeDirCache.markLoaded(rootKey)
             }
         }
     }
@@ -2370,7 +2536,7 @@ extension MorphCodeInspectorView {
             switch rootState {
             case .loading:
                 HStack(spacing: 8) {
-                    MorphRunningDots(dotSize: 2.2, spacing: 2.0)
+                    MorphAntigravityDots(dotSize: 2.2, spacing: 2.0)
                     Text(L("Loading files…"))
                         .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
                 }
@@ -2419,10 +2585,7 @@ extension MorphCodeInspectorView {
                 out.append(TreeRow(id: "loading:\(key)", entry: nil, depth: depth, loadingPath: path))
                 return
             }
-            let sorted = entries.sorted { lhs, rhs in
-                if lhs.isDir != rhs.isDir { return lhs.isDir }
-                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-            }
+            let sorted = treeDirCache.sortedEntries(for: key, entries: entries)
             for entry in sorted {
                 out.append(TreeRow(id: entry.path, entry: entry, depth: depth))
                 if entry.isDir, expandedTreeKeys.contains(state.workspaceTreeKey(projectId: projectId, threadId: threadId, path: entry.path)) {
@@ -2445,7 +2608,7 @@ extension MorphCodeInspectorView {
                     if entry.isDir {
                         toggleDirectory(entry, projectId: projectId, threadId: threadId)
                     } else {
-                        state.openCodeFileInReader(projectId: projectId, threadId: threadId, path: entry.path, line: nil)
+                        state.openCodeFileInReader(projectId: projectId, threadId: threadId, path: entry.path, line: nil, preview: true)
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -2497,18 +2660,18 @@ extension MorphCodeInspectorView {
                     Button(L("Open file")) {
                         state.openCodeFileInReader(projectId: projectId, threadId: threadId, path: entry.path, line: nil)
                     }
-                    #if os(macOS)
-                    if let localURL = state.resolveLocalCodeFileURL(
-                        source: entry.path,
-                        projectId: projectId,
-                        threadId: threadId,
-                        isLocal: state.isLocalCodeProject(projectId)
-                    ) {
+                    if state.isLocalCodeProject(projectId) {
                         Button(L("Reveal in Finder")) {
-                            NSWorkspace.shared.activateFileViewerSelecting([localURL])
+                            if let localURL = state.resolveLocalCodeFileURL(
+                                source: entry.path,
+                                projectId: projectId,
+                                threadId: threadId,
+                                isLocal: true
+                            ) {
+                                NSWorkspace.shared.activateFileViewerSelecting([localURL])
+                            }
                         }
                     }
-                    #endif
                 }
                 Button(L("Add @Mention to Composer")) { insertMention(entry.path) }
             }
@@ -2523,7 +2686,7 @@ extension MorphCodeInspectorView {
             HStack(spacing: 6) {
                 switch nodeState {
                 case .loading, .loaded:
-                    MorphRunningDots(dotSize: 1.8, spacing: 1.8)
+                    MorphAntigravityDots(dotSize: 1.8, spacing: 1.8)
                     Text(L("Loading…"))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
                 case .failed:
@@ -2547,8 +2710,13 @@ extension MorphCodeInspectorView {
             return
         }
         expandedTreeKeys.insert(key)
-        if state.codeWorkspaceTreeByKey[key] == nil {
-            Task { await state.loadCodeWorkspaceTree(projectId: projectId, threadId: threadId, path: entry.path) }
+        // Skip redundant directory reloads within a 15s TTL when cached entries are already present.
+        if state.codeWorkspaceTreeByKey[key] != nil && treeDirCache.isFresh(key, ttl: 15) {
+            return
+        }
+        Task {
+            await state.loadCodeWorkspaceTree(projectId: projectId, threadId: threadId, path: entry.path)
+            treeDirCache.markLoaded(key)
         }
     }
 
@@ -2558,10 +2726,26 @@ extension MorphCodeInspectorView {
         let expandedPaths = expandedTreeKeys
             .filter { $0.hasPrefix(prefix) }
             .map { String($0.dropFirst(prefix.count)) }
-        Task {
-            await state.loadCodeWorkspaceTree(projectId: projectId, threadId: tid, path: "")
-            for path in expandedPaths where !path.isEmpty {
-                await state.loadCodeWorkspaceTree(projectId: projectId, threadId: tid, path: path)
+            .filter { !$0.isEmpty }
+        let pathsToLoad = [""] + expandedPaths
+        let state = self.state
+        let treeDirCache = self.treeDirCache
+        let items: [(path: String, key: String)] = pathsToLoad.map {
+            ($0, state.workspaceTreeKey(projectId: projectId, threadId: tid, path: $0))
+        }
+        Task { @MainActor in
+            await withTaskGroup(of: String.self) { group in
+                for item in items {
+                    let path = item.path
+                    let key = item.key
+                    group.addTask {
+                        await state.loadCodeWorkspaceTree(projectId: projectId, threadId: tid, path: path)
+                        return key
+                    }
+                }
+                for await loadedKey in group {
+                    treeDirCache.markLoaded(loadedKey)
+                }
             }
         }
     }
@@ -2591,8 +2775,8 @@ extension MorphCodeInspectorView {
     }
 
     private var artifactsPane: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(L("Documents & Artifacts"))
+        LazyVStack(alignment: .leading, spacing: 10) {
+            Text(L("Docs · Images · Artifacts"))
                 .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
 
             let items = state.codeArtifacts.filter { art in
@@ -2601,7 +2785,7 @@ extension MorphCodeInspectorView {
             }
 
             if items.isEmpty {
-                Text(L("No artifacts created in this project yet."))
+                Text(L("No artifacts have been created in this project yet."))
                     .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
             } else {
                 ForEach(items) { art in
@@ -2629,6 +2813,7 @@ extension MorphCodeInspectorView {
                         }
                         if isImage {
                             let src = art.contentUrl ?? "/v1/code/artifacts/\(art.id)/content"
+                            let imageArtifacts = items.filter { $0.kind == "image" || $0.mimeType.lowercased().hasPrefix("image/") }
                             MorphInlineImageView(
                                 source: src,
                                 alt: "",
@@ -2642,7 +2827,47 @@ extension MorphCodeInspectorView {
                                     )
                                 },
                                 onTap: { _, data in
-                                    lightboxImage = MorphLightboxImageItem(title: art.name, data: data)
+                                    if imageArtifacts.count > 1,
+                                       let tappedIndex = imageArtifacts.firstIndex(where: { $0.id == art.id }) {
+                                        let appState = state
+                                        let slides = imageArtifacts.map { candidate -> MorphLightboxImageSlide in
+                                            let isTapped = candidate.id == art.id
+                                            let candidateSrc = candidate.contentUrl ?? "/v1/code/artifacts/\(candidate.id)/content"
+                                            let candidateProjectId = candidate.projectId
+                                            let candidateThreadId = candidate.threadId
+                                            let candidateIsLocal = appState.isLocalCodeProject(candidate.projectId)
+                                            return MorphLightboxImageSlide(
+                                                id: "artifact:\(candidate.id)",
+                                                title: candidate.name,
+                                                data: isTapped ? data : nil,
+                                                loadData: isTapped ? nil : { @Sendable in
+                                                    await MorphInlineImageView.resolveSendableData(source: candidateSrc) { s in
+                                                        await appState.loadCodeFileData(
+                                                            source: s,
+                                                            projectId: candidateProjectId,
+                                                            threadId: candidateThreadId,
+                                                            isLocal: candidateIsLocal,
+                                                            preferPreview: true
+                                                        )
+                                                    }
+                                                },
+                                                loadOriginal: { @Sendable in
+                                                    await MorphInlineImageView.resolveSendableData(source: candidateSrc) { s in
+                                                        await appState.loadCodeFileData(
+                                                            source: s,
+                                                            projectId: candidateProjectId,
+                                                            threadId: candidateThreadId,
+                                                            isLocal: candidateIsLocal,
+                                                            preferPreview: false
+                                                        )
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        lightboxImage = MorphLightboxImageItem(slides: slides, initialIndex: tappedIndex)
+                                    } else {
+                                        lightboxImage = MorphLightboxImageItem(title: art.name, data: data)
+                                    }
                                 }
                             )
                         } else if let preview = art.previewText, !preview.isEmpty {
@@ -2664,7 +2889,7 @@ extension MorphCodeInspectorView {
                     .morphPointerCursor(!isImage)
                     .onTapGesture {
                         guard !isImage else { return }
-                        openArtifact(art)
+                        onOpenArtifact(art)
                     }
                     .accessibilityElement(children: isImage ? .contain : .combine)
                     .accessibilityAddTraits(isImage ? [] : .isButton)
@@ -2672,45 +2897,43 @@ extension MorphCodeInspectorView {
             }
         }
     }
-
-    private func openArtifact(_ art: CodeArtifact) {
-        let localURL: URL?
-        if let pid = activeProject?.id, !art.filePath.isEmpty {
-            localURL = state.resolveLocalCodeFileURL(
-                source: art.filePath,
-                projectId: pid,
-                threadId: activeThread?.id,
-                isLocal: state.isLocalCodeProject(pid)
-            )
-        } else {
-            localURL = nil
-        }
-        openedFile = MorphFileItem(
-            id: art.id,
-            name: art.name,
-            path: art.filePath,
-            mimeType: art.mimeType,
-            text: art.previewText,
-            source: art.contentUrl ?? "/v1/code/artifacts/\(art.id)/content",
-            localURL: localURL
-        )
-    }
 }
 
-// MARK: - 3. Multi-Tab Interactive Terminal
+// MARK: - 3. Interactive Terminal Tabs
 
-extension MorphCodeInspectorView {
-    private var terminalPane: some View {
+/// Isolated Terminal inspector tab owning its own search/log disclosure state and reading per-terminal
+/// `CodeTerminalBox` state so typing in terminal search or PTY output on other tabs never wakes sibling panes.
+private struct MorphCodeInspectorTerminalPane: View {
+    @Bindable var state: MorphAppState
+    let tab: CodeInspectorTab
+    let activeProject: CodeProject?
+    let activeThread: CodeThread?
+    let isWide: Bool
+    let isActiveTab: Bool
+    @Environment(\.openURL) private var openURL
+
+    @State private var showAgentLog = false
+    @State private var showTerminalSearch = false
+    @State private var terminalSearchQuery = ""
+    @State private var terminalSearchIndex = 0
+
+    private var activeWorkDir: String? {
+        if let wt = activeThread?.worktreePath, !wt.isEmpty { return wt }
+        return activeProject?.workspacePath
+    }
+
+    private func toolLabel(_ title: String, icon: String, detail: String? = nil, showsChevron: Bool = false) -> some View {
+        MorphCodeInspectorView.toolLabel(title, icon: icon, detail: detail, showsChevron: showsChevron)
+    }
+
+    var body: some View {
         let pid = activeProject?.id ?? ""
         let threadId = activeThread?.id
-        let tabs = pid.isEmpty ? [] : state.terminalTabs(projectId: pid, threadId: threadId)
-        let activeKey = pid.isEmpty ? "" : state.activeTerminalSessionKey(projectId: pid, threadId: threadId)
-        let activeTabId = tabs.first(where: { $0.sessionKey == activeKey })?.id
-        let session = state.codeTerminalSessions[activeKey]
+        let sessionKey = pid.isEmpty ? "" : state.codeTerminalSessionKey(forTabId: tab.id, projectId: pid, threadId: threadId)
+        let session = state.codeTerminalSessions[sessionKey]
 
-        return VStack(spacing: 0) {
-            terminalTabBar(tabs: tabs, activeTabId: activeTabId, activeKey: activeKey, projectId: pid, threadId: threadId)
-            terminalActionBar(session: session, sessionKey: activeKey, projectId: pid, threadId: threadId)
+        VStack(spacing: 0) {
+            terminalActionBar(session: session, sessionKey: sessionKey, projectId: pid, threadId: threadId)
 
             if pid.isEmpty {
                 Text(L("Select a project to open Terminal."))
@@ -2720,11 +2943,12 @@ extension MorphCodeInspectorView {
             } else {
                 InspectorTerminalArea(
                     state: state,
-                    primaryKey: activeKey,
-                    splitKey: state.codeTerminalSplitKeyByPrimary[activeKey],
+                    primaryKey: sessionKey,
+                    splitKey: state.codeTerminalSplitKeyByPrimary[sessionKey],
                     projectId: pid,
                     threadId: threadId,
                     isWide: isWide,
+                    isActive: isActiveTab,
                     isSearchVisible: $showTerminalSearch,
                     query: $terminalSearchQuery,
                     activeIndex: $terminalSearchIndex,
@@ -2734,13 +2958,27 @@ extension MorphCodeInspectorView {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            agentLogSection
+            InspectorTerminalAgentLogSection(
+                state: state,
+                threadId: threadId,
+                isActiveTab: isActiveTab,
+                showAgentLog: $showAgentLog
+            )
         }
-        .task(id: "terminal|\(pid)|\(threadId ?? "")|\(activeKey)") {
-            guard !pid.isEmpty, !activeKey.isEmpty else { return }
-            let cursor = state.codeTerminalCursorByKey[activeKey]
+        .onChange(of: isActiveTab) { _, active in
+            if !active {
+                showTerminalSearch = false
+                terminalSearchQuery = ""
+            }
+        }
+        .task(id: "terminal|\(isActiveTab)|\(sessionKey)") {
+            guard isActiveTab, !pid.isEmpty, !sessionKey.isEmpty else { return }
+            if state.codeProjectScriptsByProject[pid] == nil {
+                await state.refreshCodeProjectScripts(projectId: pid)
+            }
+            let cursor = state.codeTerminalBox(for: sessionKey).cursor
             await state.ensureCodeTerminalSession(
-                sessionKey: activeKey,
+                sessionKey: sessionKey,
                 projectId: pid,
                 threadId: threadId,
                 cols: cursor?.columns ?? 100,
@@ -2749,7 +2987,7 @@ extension MorphCodeInspectorView {
         }
         #if DEBUG
         .onChange(of: MorphInspectorQA.shared.terminalSearch) { _, query in
-            guard let query else { return }
+            guard let query, isActiveTab else { return }
             MorphInspectorQA.shared.terminalSearch = nil
             terminalSearchQuery = query
             showTerminalSearch = true
@@ -2757,8 +2995,8 @@ extension MorphCodeInspectorView {
         #endif
     }
 
-    /// Opens a link clicked in the terminal: local dev servers in the preview tab, web pages in the browser, files in the
-    /// code reader.
+    /// Opens a link clicked in the terminal: local dev servers in a browser tab, web pages in the browser, files in
+    /// a file tab.
     private func openTerminalURL(_ url: URL, projectId: String, threadId: String?) {
         if url.isFileURL {
             openTerminalFile(path: url.path, line: nil, projectId: projectId, threadId: threadId)
@@ -2766,8 +3004,9 @@ extension MorphCodeInspectorView {
         }
         let host = (url.host() ?? "").lowercased()
         if ["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"].contains(host) {
-            state.codePreviewURLByProject[projectId] = MorphWebPreviewView.normalizedURL(url.absoluteString)?.absoluteString ?? url.absoluteString
-            state.codeInspectorSection = .preview
+            let normalized = MorphWebPreviewView.normalizedURL(url.absoluteString)?.absoluteString ?? url.absoluteString
+            state.codePreviewURLByProject[projectId] = normalized
+            state.openCodeBrowserTab(url: normalized)
             return
         }
         openURL(url)
@@ -2782,111 +3021,6 @@ extension MorphCodeInspectorView {
             relative = String(relative.dropFirst(2))
         }
         state.openCodeFileInReader(projectId: projectId, threadId: threadId, path: relative, line: line)
-    }
-
-    private func terminalTabBar(tabs: [CodeTerminalTab], activeTabId: String?, activeKey: String, projectId: String, threadId: String?) -> some View {
-        let isSplit = state.codeTerminalSplitKeyByPrimary[activeKey] != nil
-        return HStack(spacing: 4) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(tabs) { tab in
-                        terminalTabChip(tab, isActive: tab.id == activeTabId, canClose: tabs.count > 1, projectId: projectId, threadId: threadId)
-                    }
-                }
-            }
-            Button {
-                withAnimation(AnymorphMotion.fast) { showTerminalSearch.toggle() }
-                if !showTerminalSearch { terminalSearchQuery = "" }
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(showTerminalSearch ? AnymorphColor.fgPrimary : AnymorphColor.fgSecondary)
-            }
-            .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-            .disabled(projectId.isEmpty)
-            #if os(iOS)
-            .keyboardShortcut("f", modifiers: .command)
-            #endif
-            .help(L("Find in Terminal (⌘F)"))
-
-            Button {
-                guard !projectId.isEmpty, !activeKey.isEmpty else { return }
-                Task {
-                    if isSplit {
-                        await state.closeCodeTerminalSplit(primaryKey: activeKey, projectId: projectId)
-                    } else {
-                        await state.openCodeTerminalSplit(primaryKey: activeKey, projectId: projectId, threadId: threadId)
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: isWide ? "rectangle.split.2x1" : "rectangle.split.1x2")
-                        .font(.system(size: 10.5, weight: .medium))
-                    Text(L("Split"))
-                }
-            }
-            .anymorphButton(size: .inline, appearance: isSplit ? .secondary : .ghost)
-            .disabled(projectId.isEmpty)
-            .help(isSplit ? L("Close split") : L("Split Terminal"))
-            .accessibilityAddTraits(isSplit ? .isSelected : [])
-
-            Button {
-                guard !projectId.isEmpty else { return }
-                Task { await state.createAdditionalTerminalTab(projectId: projectId, threadId: threadId) }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(AnymorphColor.fgSecondary)
-            }
-            .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-            .disabled(projectId.isEmpty)
-            .help(L("New Terminal tab"))
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .overlay(alignment: .bottom) { AnymorphDivider() }
-    }
-
-    private func terminalTabChip(_ tab: CodeTerminalTab, isActive: Bool, canClose: Bool, projectId: String, threadId: String?) -> some View {
-        let running = state.codeTerminalSessions[tab.sessionKey]?.running == true
-        return HStack(spacing: 5) {
-            Button {
-                state.selectTerminalTab(tab.id, projectId: projectId, threadId: threadId)
-            } label: {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(running ? AnymorphColor.fgPrimary : AnymorphColor.fgQuaternary)
-                        .frame(width: 5, height: 5)
-                    Text(tab.title)
-                        .anymorphText(.caption, weight: isActive ? .strong : .emphasis, color: isActive ? AnymorphColor.fgPrimary : AnymorphColor.fgTertiary)
-                        .lineLimit(1)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.morphPlain)
-            if canClose {
-                Button {
-                    Task {
-                        await state.closeCodeTerminalSplit(primaryKey: tab.sessionKey, projectId: projectId)
-                        await state.closeTerminalTab(tab.id, projectId: projectId, threadId: threadId)
-                    }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(AnymorphColor.fgQuaternary)
-                        .frame(width: 14, height: 14)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.morphPlain)
-                .help(L("Close tab"))
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 24)
-        .background(
-            RoundedRectangle(cornerRadius: AnymorphRadius.sm, style: .continuous)
-                .fill(isActive ? AnymorphColor.bgSelected : Color.clear)
-        )
     }
 
     private func terminalActionBar(session: CodeTerminalSession?, sessionKey: String, projectId: String, threadId: String?) -> some View {
@@ -2908,17 +3042,33 @@ extension MorphCodeInspectorView {
                         .fixedSize()
                 }
 
-                if !scripts.isEmpty {
-                    MorphDropdown(placement: .belowTrailing, width: 280, name: "code-terminal-scripts") {
-                        MorphMenuSectionHeader(L("Project Scripts"))
-                        ForEach(scripts) { script in
-                            MorphMenuItem(script.name, subtitle: script.command, icon: .symbol("play"), isEnabled: running, id: "script-\(script.id)") {
-                                Task { await state.sendCodeTerminalInput(sessionKey: sessionKey, projectId: projectId, data: script.command + "\r") }
+                let configError = state.codeProjectConfigByProject[projectId]?.configError ?? ""
+                if !scripts.isEmpty || !configError.isEmpty {
+                    Menu {
+                        Section(L("Project Scripts")) {
+                            if !configError.isEmpty {
+                                // A menu row doesn't wrap, so a long error shows its first line.
+                                Text(L("morph.json config error"))
+                                Text(morphMenuLine(configError))
+                            }
+                            ForEach(scripts) { script in
+                                Button {
+                                    Task {
+                                        await state.sendCodeTerminalInput(sessionKey: sessionKey, projectId: projectId, data: script.command + "\r")
+                                        state.openCodeScriptPreviewIfNeeded(projectId: projectId, scriptId: script.id)
+                                    }
+                                } label: {
+                                    Label(script.name, systemImage: "play")
+                                    Text(morphMenuLine(script.command))
+                                }
+                                .badge(script.isFromRepoConfig ? Text(verbatim: "morph.json") : nil)
+                                .disabled(!running)
                             }
                         }
                     } label: {
                         toolLabel(L("Scripts"), icon: "play", showsChevron: true)
                     }
+                    .morphNativeMenuButton(name: "code-terminal-scripts")
                     .fixedSize()
                     .disabled(projectId.isEmpty)
                 }
@@ -2926,7 +3076,7 @@ extension MorphCodeInspectorView {
                 Button {
                     state.sendTerminalOutputToAgent(sessionKey: sessionKey)
                 } label: {
-                    toolLabel("Send to agent", icon: "paperplane")
+                    toolLabel(L("Send to Agent"), icon: "paperplane")
                 }
                 .buttonStyle(.morphPlain)
                 .fixedSize()
@@ -2948,8 +3098,7 @@ extension MorphCodeInspectorView {
                 .help(L("Clear (⌘K)"))
 
                 Button {
-                    guard !projectId.isEmpty else { return }
-                    let cursor = state.codeTerminalCursorByKey[sessionKey]
+                    let cursor = state.codeTerminalBox(for: sessionKey).cursor
                     Task {
                         await state.restartCodeTerminalSession(
                             sessionKey: sessionKey,
@@ -2965,7 +3114,41 @@ extension MorphCodeInspectorView {
                         .foregroundStyle(AnymorphColor.fgSecondary)
                 }
                 .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
+                .disabled(projectId.isEmpty)
                 .help(L("Restart Terminal session"))
+
+                let isSplit = state.codeTerminalSplitKeyByPrimary[sessionKey] != nil
+                Button {
+                    guard !projectId.isEmpty, !sessionKey.isEmpty else { return }
+                    Task {
+                        if isSplit {
+                            await state.closeCodeTerminalSplit(primaryKey: sessionKey, projectId: projectId)
+                        } else {
+                            await state.openCodeTerminalSplit(primaryKey: sessionKey, projectId: projectId, threadId: threadId)
+                        }
+                    }
+                } label: {
+                    Image(systemName: isWide ? "rectangle.split.2x1" : "rectangle.split.1x2")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(isSplit ? AnymorphColor.fgPrimary : AnymorphColor.fgSecondary)
+                }
+                .anymorphButton(size: .inline, appearance: isSplit ? .light : .ghost, iconOnly: true)
+                .disabled(projectId.isEmpty)
+                .help(isSplit ? L("Close split") : L("Split Terminal"))
+                .accessibilityLabel(isSplit ? L("Close split") : L("Split Terminal"))
+                .accessibilityAddTraits(isSplit ? .isSelected : [])
+
+                Button {
+                    withAnimation(AnymorphMotion.fast) { showTerminalSearch.toggle() }
+                    if !showTerminalSearch { terminalSearchQuery = "" }
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(showTerminalSearch ? AnymorphColor.fgPrimary : AnymorphColor.fgSecondary)
+                }
+                .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
+                .disabled(projectId.isEmpty)
+                .help(L("Find in Terminal (⌘F)"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -2973,14 +3156,35 @@ extension MorphCodeInspectorView {
         .overlay(alignment: .bottom) { AnymorphDivider() }
     }
 
-    @ViewBuilder
-    private var agentLogSection: some View {
-        let termBlocks = Array(
-            (activeThread.flatMap { state.codeMessagesByThread[$0.id] } ?? [])
-                .flatMap { $0.blocks ?? [] }
-                .filter { $0.kind == "terminal" }
-                .suffix(6)
-        )
+}
+
+/// Reads recent terminal blocks for only the bound thread via `CodeThreadBox.messagesRevision` +
+/// `unobservedCodeMessages(for:)` while the terminal tab is active, preventing background thread activity from
+/// waking parked terminal tabs.
+private struct InspectorTerminalAgentLogSection: View {
+    let state: MorphAppState
+    let threadId: String?
+    let isActiveTab: Bool
+    @Binding var showAgentLog: Bool
+
+    var body: some View {
+        let termBlocks: [CodeTurnBlock] = {
+            guard isActiveTab, let tid = threadId else { return [] }
+            let box = state.codeThreadBox(for: tid)
+            _ = box.messagesRevision
+            let msgs = state.unobservedCodeMessages(for: tid)
+            guard !msgs.isEmpty else { return [] }
+            var found: [CodeTurnBlock] = []
+            found.reserveCapacity(6)
+            outer: for msg in msgs.reversed() {
+                guard let blocks = msg.blocks else { continue }
+                for blk in blocks.reversed() where blk.kind == "terminal" {
+                    found.append(blk)
+                    if found.count == 6 { break outer }
+                }
+            }
+            return found.reversed()
+        }()
         if !termBlocks.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 Button {
@@ -2990,7 +3194,7 @@ extension MorphCodeInspectorView {
                         Image(systemName: showAgentLog ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(AnymorphColor.fgQuaternary)
-                        Text(L("Agent command history (%@)", termBlocks.count))
+                        Text(L("Agent Run History (%@)", termBlocks.count))
                             .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
                         Spacer()
                     }
@@ -3002,7 +3206,7 @@ extension MorphCodeInspectorView {
 
                 if showAgentLog {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
+                        LazyVStack(alignment: .leading, spacing: 8) {
                             ForEach(termBlocks) { blk in
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 6) {
@@ -3015,14 +3219,16 @@ extension MorphCodeInspectorView {
                                                 .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary, monospaced: true)
                                         }
                                     }
-                                    if let out = blk.stdout, !out.isEmpty {
-                                        Text(out)
+                                    if let out = blk.stdout, out.hasNonWhitespaceContent {
+                                        let tail = out.count > 4_000 ? "…\n" + String(out.suffix(4_000)) : out
+                                        Text(tail)
                                             .font(AnymorphFonts.font(.caption, weight: .base, monospaced: true))
                                             .foregroundStyle(AnymorphColor.fgSecondary)
                                             .textSelection(.enabled)
                                     }
-                                    if let errOut = blk.stderr, !errOut.isEmpty {
-                                        Text(errOut)
+                                    if let errOut = blk.stderr, errOut.hasNonWhitespaceContent {
+                                        let tail = errOut.count > 4_000 ? "…\n" + String(errOut.suffix(4_000)) : errOut
+                                        Text(tail)
                                             .font(AnymorphFonts.font(.caption, weight: .base, monospaced: true))
                                             .foregroundStyle(AnymorphColor.fgTertiary)
                                             .textSelection(.enabled)
@@ -3047,7 +3253,7 @@ extension MorphCodeInspectorView {
 // MARK: - Terminal Area
 
 /// The terminal under the tab bar: an optional search bar and one pane, or two live panes when the tab is split.
-/// It reads the terminal snapshot itself so search results and links follow new output.
+/// Observes only its own `CodeTerminalBox` (gated by `isActive`) so background PTY activity never wakes parked tabs.
 struct InspectorTerminalArea: View {
     @Bindable var state: MorphAppState
     let primaryKey: String
@@ -3055,6 +3261,7 @@ struct InspectorTerminalArea: View {
     let projectId: String
     let threadId: String?
     let isWide: Bool
+    var isActive: Bool = true
     @Binding var isSearchVisible: Bool
     @Binding var query: String
     @Binding var activeIndex: Int
@@ -3062,8 +3269,11 @@ struct InspectorTerminalArea: View {
     let onOpenFileLink: (String, Int?) -> Void
 
     var body: some View {
-        let _ = state.codeTerminalStyledLines[primaryKey]
-        let matches = isSearchVisible && !query.isEmpty ? state.searchCodeTerminal(sessionKey: primaryKey, query: query) : []
+        let primaryBox = state.codeTerminalBox(for: primaryKey)
+        let _ = isActive ? primaryBox.revision : 0
+        let matches = isActive && isSearchVisible && !query.isEmpty
+            ? state.searchCodeTerminal(sessionKey: primaryKey, query: query)
+            : []
         let index = matches.isEmpty ? 0 : min(max(activeIndex, 0), matches.count - 1)
         VStack(spacing: 0) {
             if isSearchVisible {
@@ -3077,7 +3287,8 @@ struct InspectorTerminalArea: View {
                         .fill(AnymorphColor.strokeLight)
                         .frame(width: isWide ? 1 : nil, height: isWide ? nil : 1)
                     pane(sessionKey: splitKey, matches: [], activeIndex: 0)
-                        .task(id: splitKey) {
+                        .task(id: "\(isActive)|\(splitKey)") {
+                            guard isActive else { return }
                             await state.ensureCodeTerminalSession(sessionKey: splitKey, projectId: projectId, threadId: threadId, cols: 80, rows: 24)
                         }
                 }
@@ -3092,16 +3303,17 @@ struct InspectorTerminalArea: View {
     }
 
     private func pane(sessionKey: String, matches: [TerminalSearchMatch], activeIndex: Int) -> some View {
-        let _ = state.codeTerminalStyledLines[sessionKey]
+        let box = state.codeTerminalBox(for: sessionKey)
+        let _ = isActive ? box.revision : 0
         return MorphTerminalView(
             state: state,
             sessionKey: sessionKey,
             projectId: projectId,
             searchMatches: matches,
             activeSearchMatchIndex: activeIndex,
-            links: state.detectCodeTerminalLinks(sessionKey: sessionKey),
-            mouseTrackingMode: state.codeTerminalMouseModeByKey[sessionKey] ?? .none,
-            sgrMouseMode: state.codeTerminalSGRMouseByKey[sessionKey] ?? false,
+            links: isActive ? state.detectCodeTerminalLinks(sessionKey: sessionKey) : [],
+            mouseTrackingMode: box.mouseMode,
+            sgrMouseMode: box.sgrMouse,
             onOpenURL: onOpenURL,
             onOpenFileLink: onOpenFileLink,
             onFindShortcut: { isSearchVisible = true }
@@ -3186,7 +3398,7 @@ struct InspectorCheckbox: View {
                     .overlay {
                         if isOn {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 8, weight: .bold))
+                                .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(AnymorphColor.fgInverse)
                         }
                     }
@@ -3205,6 +3417,77 @@ struct InspectorCheckbox: View {
 
 // MARK: - CI Checks
 
+/// Logs live only while the row is open. Reopening or refreshing the PR starts a new request.
+/// Renders lines in a `LazyVStack` (bounded to the trailing 2,000 lines) so multi-megabyte CI logs never freeze layout.
+private struct InspectorCheckLog: View {
+    let state: MorphAppState
+    let scope: CodeGitHistoryScope
+    let number: Int
+    let check: CodeGitCheckRun
+    @State private var response: CodeGitCILogResponse?
+    @State private var logLines: [String] = []
+    @State private var loading = true
+
+    var body: some View {
+        Group {
+            if let response, check.matchesLog(response) {
+                ScrollView {
+                    if logLines.isEmpty {
+                        Text(L("Log is empty."))
+                            .font(AnymorphFonts.font(.caption, weight: .base, monospaced: true))
+                            .foregroundStyle(AnymorphColor.fgSecondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 1) {
+                            ForEach(Array(logLines.enumerated()), id: \.offset) { _, line in
+                                Text(line.isEmpty ? " " : line)
+                                    .font(AnymorphFonts.font(.caption, weight: .base, monospaced: true))
+                                    .foregroundStyle(AnymorphColor.fgSecondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .textSelection(.enabled)
+                        .padding(8)
+                    }
+                }
+                .defaultScrollAnchor(.bottom)
+                .frame(maxHeight: 220)
+                .background(RoundedRectangle(cornerRadius: AnymorphRadius.md, style: .continuous).fill(AnymorphColor.bgGrouped))
+            } else if loading {
+                HStack(spacing: 6) {
+                    MorphAntigravityDots(dotSize: 2.0, spacing: 2.0)
+                    Text(L("Loading CI log…"))
+                        .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
+                }
+            } else {
+                Text(L("Failed to load CI log."))
+                    .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
+            }
+        }
+        .task(id: check) {
+            loading = true
+            response = nil
+            logLines = []
+            let result = await state.fetchCodeGitPRCILogs(projectId: scope.projectId, threadId: scope.threadId, number: number, check: check.name)
+            guard !Task.isCancelled else { return }
+            if let result, check.matchesLog(result) {
+                let raw = result.log
+                let parsedLines = await Task.detached(priority: .userInitiated) { () -> [String] in
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return [] }
+                    let all = trimmed.split(separator: "\n", omittingEmptySubsequences: false)
+                    let tail = all.count > 2_000 ? all.suffix(2_000) : all[...]
+                    return tail.map(String.init)
+                }.value
+                guard !Task.isCancelled else { return }
+                logLines = parsedLines
+            }
+            response = result
+            loading = false
+        }
+    }
+}
 struct InspectorCheckSummary {
     let passed: Int
     let failed: Int
@@ -3293,7 +3576,7 @@ struct InspectorCheckMark: View {
 
 // MARK: - Diff Model & Parser
 
-struct InspectorDiffHunk: Identifiable, Equatable {
+struct InspectorDiffHunk: Identifiable, Equatable, Sendable {
     let index: Int
     let header: String
     let oldStart: Int
@@ -3318,8 +3601,8 @@ struct InspectorDiffHunk: Identifiable, Equatable {
     }
 }
 
-struct InspectorDiffRow: Identifiable, Equatable {
-    enum Kind { case context, add, remove, meta }
+struct InspectorDiffRow: Identifiable, Equatable, Sendable {
+    enum Kind: Sendable { case context, add, remove, meta }
 
     let id: Int
     let kind: Kind
@@ -3501,61 +3784,189 @@ enum InspectorDiffParser {
 
 // MARK: - Hunk View (syntax-highlighted unified / side-by-side diff with inline review)
 
-struct InspectorHunkAction: Identifiable {
+struct InspectorHunkAction: Identifiable, Sendable {
     let id: String
     let title: String
     let isProminent: Bool
-    let perform: () -> Void
+    let perform: @MainActor () -> Void
 }
 
-/// Bounded MainActor cache for parsed diff rows, split pairs, and syntax-highlighted lines in `InspectorHunkView`
-/// so mouse hover never re-parses or re-tokenizes diff lines.
+/// Off-`@Observable` per-directory sort memo & 15s freshness tracker for the Files inspector tree.
 @MainActor
-private final class InspectorHunkRenderCache {
-    static let shared = InspectorHunkRenderCache()
-
-    struct CachedHunk {
-        let rows: [InspectorDiffRow]
-        let splitRows: [InspectorSplitRow]
-        let gutter: CGFloat
-        let attributedByRowId: [Int: AttributedString]
+private final class InspectorTreeDirectoryCache {
+    private struct SortEntry {
+        let count: Int
+        let digest: UInt64
+        let sorted: [CodeWorkspaceTreeEntry]
     }
 
+    private var sortedByKey: [String: SortEntry] = [:]
+    private var loadedAtByKey: [String: Date] = [:]
+
+    func markLoaded(_ key: String) {
+        loadedAtByKey[key] = Date()
+    }
+
+    func isFresh(_ key: String, ttl: TimeInterval) -> Bool {
+        guard let loadedAt = loadedAtByKey[key] else { return false }
+        return Date().timeIntervalSince(loadedAt) < ttl
+    }
+
+    func sortedEntries(for key: String, entries: [CodeWorkspaceTreeEntry]) -> [CodeWorkspaceTreeEntry] {
+        var digest = MorphCatalogSearch.fnv1a64OffsetBasis
+        for entry in entries {
+            digest = MorphCatalogSearch.fnv1a64(entry.path, seed: digest)
+            digest = MorphCatalogSearch.fnv1a64Combine(digest, value: entry.isDir ? 1 : 0)
+            digest = MorphCatalogSearch.fnv1a64Combine(digest, value: UInt64(bitPattern: Int64(entry.sizeBytes ?? -1)))
+        }
+        if let hit = sortedByKey[key], hit.count == entries.count, hit.digest == digest {
+            return hit.sorted
+        }
+        let sorted = entries.sorted { lhs, rhs in
+            if lhs.isDir != rhs.isDir { return lhs.isDir }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+        sortedByKey[key] = SortEntry(count: entries.count, digest: digest, sorted: sorted)
+        return sorted
+    }
+}
+
+/// Bounded MainActor cache for parsed branch & commit unified diffs so revisiting a branch or commit skips re-parsing.
+@MainActor
+private final class InspectorParsedDiffCache {
+    static let shared = InspectorParsedDiffCache()
+
     private struct Key: Hashable {
-        let header: String
-        let oldStart: Int
-        let newStart: Int
-        let bodyHash: Int
-        let bodyCount: Int
-        let exactBody: String?
-        let language: String
+        let scope: String
+        let utf8Count: Int
+        let digest: UInt64
     }
 
     private struct Entry {
-        let value: CachedHunk
+        let value: [String: [InspectorDiffHunk]]
         var lastUsed: UInt64
     }
 
     private var entries: [Key: Entry] = [:]
     private var tick: UInt64 = 0
+    private let maxEntries = 32
+
+    private func makeKey(scope: String, diff: String) -> Key {
+        Key(scope: scope, utf8Count: diff.utf8.count, digest: MorphCatalogSearch.fnv1a64(diff))
+    }
+
+    func get(scope: String, diff: String) -> [String: [InspectorDiffHunk]]? {
+        let key = makeKey(scope: scope, diff: diff)
+        guard var hit = entries[key] else { return nil }
+        tick &+= 1
+        hit.lastUsed = tick
+        entries[key] = hit
+        return hit.value
+    }
+
+    func set(_ parsed: [String: [InspectorDiffHunk]], scope: String, diff: String) {
+        let key = makeKey(scope: scope, diff: diff)
+        tick &+= 1
+        if entries.count >= maxEntries {
+            let removeCount = max(1, maxEntries / 4)
+            let oldest = entries.sorted { $0.value.lastUsed < $1.value.lastUsed }.prefix(removeCount)
+            for (k, _) in oldest {
+                entries.removeValue(forKey: k)
+            }
+        }
+        entries[key] = Entry(value: parsed, lastUsed: tick)
+    }
+}
+
+/// Bounded MainActor cache for parsed diff rows, split pairs, and syntax-highlighted lines in `InspectorHunkView`
+/// keyed without string-join allocations. Hunks <= 80 lines highlight synchronously; hunks 81...500 lines render
+/// plain immediately and upgrade asynchronously off `@MainActor`.
+@MainActor
+private final class InspectorHunkRenderCache {
+    static let shared = InspectorHunkRenderCache()
+
+    static let syncHighlightLineThreshold = 80
+    static let maxSyntaxHighlightLines = 500
+
+    struct CacheKey: Hashable, Sendable {
+        let filePath: String
+        let hunkId: Int
+        let bodyCount: Int
+        let bodyDigest: UInt64
+        let language: String
+        let isDark: Bool
+    }
+
+    struct CachedHunk {
+        let key: CacheKey
+        let rows: [InspectorDiffRow]
+        let splitRows: [InspectorSplitRow]
+        let gutter: CGFloat
+        let attributedByRowId: [Int: AttributedString]
+        let isSyntaxHighlighted: Bool
+        let needsAsyncHighlight: Bool
+    }
+
+    private struct Entry {
+        var value: CachedHunk
+        var lastUsed: UInt64
+    }
+
+    private var entries: [CacheKey: Entry] = [:]
+    private var tick: UInt64 = 0
     private let maxEntries = 128
 
-    func cached(for hunk: InspectorDiffHunk, language: String, fontSize: CGFloat) -> CachedHunk {
-        var hasher = Hasher()
-        var totalUTF8 = 0
-        for line in hunk.body {
-            hasher.combine(line)
-            totalUTF8 += line.utf8.count + 1
+    nonisolated static func buildHighlightedRows(
+        rows: [InspectorDiffRow],
+        language: String,
+        fontSize: CGFloat
+    ) -> [Int: AttributedString] {
+        var attributedByRowId: [Int: AttributedString] = [:]
+        attributedByRowId.reserveCapacity(rows.count)
+        for row in rows where row.kind != .meta && !row.text.isEmpty {
+            let tokens = MorphSyntaxHighlighter.tokenize(row.text, language: language).first ?? [SyntaxToken(text: row.text, kind: .plain)]
+            attributedByRowId[row.id] = MorphSyntaxPalette.attributedLine(tokens, fontSize: fontSize)
         }
-        let exactBody: String? = totalUTF8 <= 32_768 ? hunk.body.joined(separator: "\n") : nil
-        let key = Key(
-            header: hunk.header,
-            oldStart: hunk.oldStart,
-            newStart: hunk.newStart,
-            bodyHash: hasher.finalize(),
+        return attributedByRowId
+    }
+
+    func storeHighlighted(_ attributedByRowId: [Int: AttributedString], for key: CacheKey) {
+        guard var hit = entries[key] else { return }
+        tick &+= 1
+        hit.lastUsed = tick
+        hit.value = CachedHunk(
+            key: key,
+            rows: hit.value.rows,
+            splitRows: hit.value.splitRows,
+            gutter: hit.value.gutter,
+            attributedByRowId: attributedByRowId,
+            isSyntaxHighlighted: true,
+            needsAsyncHighlight: false
+        )
+        entries[key] = hit
+    }
+
+    func cached(
+        for hunk: InspectorDiffHunk,
+        filePath: String,
+        language: String,
+        fontSize: CGFloat,
+        isDark: Bool
+    ) -> CachedHunk {
+        var digest = MorphCatalogSearch.fnv1a64(hunk.header)
+        digest = MorphCatalogSearch.fnv1a64Combine(digest, value: UInt64(bitPattern: Int64(hunk.oldStart)))
+        digest = MorphCatalogSearch.fnv1a64Combine(digest, value: UInt64(bitPattern: Int64(hunk.newStart)))
+        for line in hunk.body {
+            digest = MorphCatalogSearch.fnv1a64(line, seed: digest)
+            digest = MorphCatalogSearch.fnv1a64Combine(digest, value: 0x0A)
+        }
+        let key = CacheKey(
+            filePath: filePath,
+            hunkId: hunk.id,
             bodyCount: hunk.body.count,
-            exactBody: exactBody,
-            language: language
+            bodyDigest: digest,
+            language: language,
+            isDark: isDark
         )
         tick &+= 1
         if var hit = entries[key] {
@@ -3567,14 +3978,21 @@ private final class InspectorHunkRenderCache {
         let rows = InspectorDiffParser.rows(for: hunk)
         let splitRows = InspectorDiffParser.splitRows(rows)
         let gutter = InspectorDiffParser.gutterWidth(for: rows)
-        var attributedByRowId: [Int: AttributedString] = [:]
-        attributedByRowId.reserveCapacity(rows.count)
-        for row in rows where row.kind != .meta && !row.text.isEmpty {
-            let tokens = MorphSyntaxHighlighter.tokenize(row.text, language: language).first ?? [SyntaxToken(text: row.text, kind: .plain)]
-            attributedByRowId[row.id] = MorphSyntaxPalette.attributedLine(tokens, fontSize: fontSize)
-        }
+        let shouldHighlightSync = rows.count <= Self.syncHighlightLineThreshold
+        let needsAsyncHighlight = !shouldHighlightSync && rows.count <= Self.maxSyntaxHighlightLines
+        let attributedByRowId: [Int: AttributedString] = shouldHighlightSync
+            ? Self.buildHighlightedRows(rows: rows, language: language, fontSize: fontSize)
+            : [:]
 
-        let value = CachedHunk(rows: rows, splitRows: splitRows, gutter: gutter, attributedByRowId: attributedByRowId)
+        let value = CachedHunk(
+            key: key,
+            rows: rows,
+            splitRows: splitRows,
+            gutter: gutter,
+            attributedByRowId: attributedByRowId,
+            isSyntaxHighlighted: shouldHighlightSync,
+            needsAsyncHighlight: needsAsyncHighlight
+        )
         if entries.count >= maxEntries {
             let removeCount = max(1, maxEntries / 4)
             let oldest = entries.sorted { $0.value.lastUsed < $1.value.lastUsed }.prefix(removeCount)
@@ -3587,50 +4005,202 @@ private final class InspectorHunkRenderCache {
     }
 }
 
-struct InspectorHunkView: View {
+private struct InspectorRowYBounds: Equatable {
+    let minY: CGFloat
+    let maxY: CGFloat
+}
+
+@MainActor
+@Observable
+private final class InspectorHunkHoverState {
+    var hoveredRowId: Int? = nil
+    var hoveredMinY: CGFloat = 0
+}
+
+/// Off-`@Observable` per-hunk row geometry index paired with a single `.onContinuousHover` tracking area,
+/// replacing up to 500 per-line `.onHover` tracking areas per hunk with one tracking area and zero row redraws.
+@MainActor
+private final class InspectorHunkHoverTracker {
+    let state = InspectorHunkHoverState()
+    private var boundsByRowId: [Int: InspectorRowYBounds] = [:]
+
+    func setBounds(_ bounds: InspectorRowYBounds, for rowId: Int) {
+        boundsByRowId[rowId] = bounds
+    }
+
+    func removeBounds(for rowId: Int) {
+        boundsByRowId.removeValue(forKey: rowId)
+        if state.hoveredRowId == rowId {
+            state.hoveredRowId = nil
+        }
+    }
+
+    func updateHover(y: CGFloat?) {
+        guard let y else {
+            if state.hoveredRowId != nil {
+                state.hoveredRowId = nil
+            }
+            return
+        }
+        for (rowId, bounds) in boundsByRowId {
+            if y >= bounds.minY && y <= bounds.maxY {
+                if state.hoveredRowId != rowId {
+                    state.hoveredRowId = rowId
+                }
+                if abs(state.hoveredMinY - bounds.minY) > 0.5 {
+                    state.hoveredMinY = bounds.minY
+                }
+                return
+            }
+        }
+        if state.hoveredRowId != nil {
+            state.hoveredRowId = nil
+        }
+    }
+}
+
+private struct InspectorHunkFloatingReviewButton: View {
+    let hoverState: InspectorHunkHoverState
+    let reviewAnchor: Int?
+    let onRequestReview: (Int) -> Void
+
+    var body: some View {
+        if let rowId = hoverState.hoveredRowId, reviewAnchor != rowId {
+            Button {
+                onRequestReview(rowId)
+            } label: {
+                Image(systemName: "text.bubble")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(AnymorphColor.fgSecondary)
+                    .frame(width: 20, height: 16)
+                    .background(
+                        RoundedRectangle(cornerRadius: AnymorphRadius.xs, style: .continuous)
+                            .fill(AnymorphColor.bgCard)
+                            .overlay(RoundedRectangle(cornerRadius: AnymorphRadius.xs, style: .continuous).strokeBorder(AnymorphColor.strokeBase, lineWidth: 1))
+                    )
+            }
+            .buttonStyle(.morphPlain)
+            .padding(.trailing, 4)
+            .offset(y: hoverState.hoveredMinY)
+            .help(L("Request Change on This Line"))
+        }
+    }
+}
+
+struct InspectorHunkView: View, Equatable {
     let hunk: InspectorDiffHunk
     let path: String
     let language: String
     let layout: InspectorDiffLayout
     let actions: [InspectorHunkAction]
+    var allowsReview = true
     let onReview: (_ lineRange: String?, _ snippet: String, _ instruction: String) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     /// -1 for the whole hunk, otherwise the row id the review box opens under.
     @State private var reviewAnchor: Int?
-    @State private var reviewDraft = ""
-    @State private var hoveredRow: Int?
+    @State private var asyncHighlightedKey: InspectorHunkRenderCache.CacheKey?
+    @State private var asyncHighlightedRows: [Int: AttributedString] = [:]
+    @State private var hoverTracker = InspectorHunkHoverTracker()
 
     private static let codeFontSize: CGFloat = 11.5
     private static let hunkAnchor = -1
 
+    private var hunkCoordinateSpace: String {
+        "inspector-hunk-\(path)-\(hunk.id)"
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        guard lhs.hunk == rhs.hunk,
+              lhs.path == rhs.path,
+              lhs.language == rhs.language,
+              lhs.layout == rhs.layout,
+              lhs.allowsReview == rhs.allowsReview,
+              lhs.actions.count == rhs.actions.count else {
+            return false
+        }
+        for (a, b) in zip(lhs.actions, rhs.actions) {
+            if a.id != b.id || a.title != b.title || a.isProminent != b.isProminent {
+                return false
+            }
+        }
+        return true
+    }
+
     var body: some View {
-        let cached = InspectorHunkRenderCache.shared.cached(for: hunk, language: language, fontSize: Self.codeFontSize)
+        let cached = InspectorHunkRenderCache.shared.cached(
+            for: hunk,
+            filePath: path,
+            language: language,
+            fontSize: Self.codeFontSize,
+            isDark: colorScheme == .dark
+        )
+        let hasAsyncHighlight = asyncHighlightedKey == cached.key
+        let effectiveAttributed = cached.isSyntaxHighlighted
+            ? cached.attributedByRowId
+            : (hasAsyncHighlight ? asyncHighlightedRows : cached.attributedByRowId)
         let rows = cached.rows
         let gutter = cached.gutter
+        let coordSpace = hunkCoordinateSpace
         VStack(alignment: .leading, spacing: 0) {
             header
             if reviewAnchor == Self.hunkAnchor {
                 reviewBox(lineRange: hunkRange(rows), snippet: hunk.patchText)
             }
-            if layout == .split {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(cached.splitRows) { pair in
-                        splitRow(pair, gutter: gutter, attributed: cached.attributedByRowId)
-                        if let anchor = pair.anchor, reviewAnchor == anchor.id {
-                            reviewBox(lineRange: anchor.lineLabel, snippet: [pair.left?.rawLine, pair.right?.rawLine].compactMap { $0 }.uniqued().joined(separator: "\n"))
+            Group {
+                if layout == .split {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(cached.splitRows) { pair in
+                            splitRow(pair, gutter: gutter, attributed: effectiveAttributed, coordSpace: coordSpace)
+                            if let anchor = pair.anchor, reviewAnchor == anchor.id {
+                                reviewBox(lineRange: anchor.lineLabel, snippet: [pair.left?.rawLine, pair.right?.rawLine].compactMap { $0 }.uniqued().joined(separator: "\n"))
+                            }
                         }
                     }
-                }
-            } else {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(rows) { row in
-                        unifiedRow(row, gutter: gutter, attributed: cached.attributedByRowId)
-                        if reviewAnchor == row.id {
-                            reviewBox(lineRange: row.lineLabel, snippet: row.rawLine)
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(rows) { row in
+                            unifiedRow(row, gutter: gutter, attributed: effectiveAttributed, coordSpace: coordSpace)
+                            if reviewAnchor == row.id {
+                                reviewBox(lineRange: row.lineLabel, snippet: row.rawLine)
+                            }
                         }
                     }
                 }
             }
+            .coordinateSpace(name: coordSpace)
+            .overlay(alignment: .topTrailing) {
+                if allowsReview {
+                    InspectorHunkFloatingReviewButton(
+                        hoverState: hoverTracker.state,
+                        reviewAnchor: reviewAnchor,
+                        onRequestReview: openReview
+                    )
+                }
+            }
+            .onContinuousHover(coordinateSpace: .named(coordSpace)) { phase in
+                guard allowsReview else { return }
+                switch phase {
+                case .active(let location):
+                    hoverTracker.updateHover(y: location.y)
+                case .ended:
+                    hoverTracker.updateHover(y: nil)
+                }
+            }
+        }
+        .task(id: cached.needsAsyncHighlight && !hasAsyncHighlight ? cached.key : nil) {
+            guard cached.needsAsyncHighlight, asyncHighlightedKey != cached.key else { return }
+            let rowsToHighlight = cached.rows
+            let lang = language
+            let fontSize = Self.codeFontSize
+            let targetKey = cached.key
+            let built = await Task.detached(priority: .userInitiated) {
+                InspectorHunkRenderCache.buildHighlightedRows(rows: rowsToHighlight, language: lang, fontSize: fontSize)
+            }.value
+            guard !Task.isCancelled else { return }
+            InspectorHunkRenderCache.shared.storeHighlighted(built, for: targetKey)
+            asyncHighlightedRows = built
+            asyncHighlightedKey = targetKey
         }
     }
 
@@ -3641,20 +4211,22 @@ struct InspectorHunkView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 4)
-            Button {
-                openReview(Self.hunkAnchor)
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "text.bubble")
-                        .font(.system(size: 10, weight: .medium))
-                    Text(L("Request changes"))
-                        .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
+            if allowsReview {
+                Button {
+                    openReview(Self.hunkAnchor)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "text.bubble")
+                            .font(.system(size: 10, weight: .medium))
+                        Text(L("Request changes"))
+                            .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgSecondary)
+                    }
+                    .foregroundStyle(AnymorphColor.fgSecondary)
+                    .contentShape(Rectangle())
                 }
-                .foregroundStyle(AnymorphColor.fgSecondary)
-                .contentShape(Rectangle())
+                .buttonStyle(.morphPlain)
+                .help(L("Add a change request for this hunk to the composer"))
             }
-            .buttonStyle(.morphPlain)
-            .help(L("Add a change request for this hunk to the composer"))
             ForEach(actions) { action in
                 Button(action.title, action: action.perform)
                     .buttonStyle(.morphPlain)
@@ -3668,7 +4240,7 @@ struct InspectorHunkView: View {
 
     private func lineNumber(_ value: Int?, width: CGFloat) -> some View {
         Text(value.map(String.init) ?? "")
-            .font(.system(size: 10.5, design: .monospaced))
+            .font(.system(size: Self.codeFontSize, design: .monospaced))
             .foregroundStyle(AnymorphColor.fgQuaternary)
             .frame(width: width, alignment: .trailing)
             .padding(.trailing, 4)
@@ -3686,8 +4258,9 @@ struct InspectorHunkView: View {
         if let cached = attributed[row.id] {
             return Text(cached)
         }
-        let tokens = MorphSyntaxHighlighter.tokenize(row.text, language: language).first ?? [SyntaxToken(text: row.text, kind: .plain)]
-        return Text(MorphSyntaxPalette.attributedLine(tokens, fontSize: Self.codeFontSize))
+        return Text(row.text)
+            .font(.system(size: Self.codeFontSize, design: .monospaced))
+            .foregroundStyle(AnymorphColor.fgPrimary)
     }
 
     private static func background(_ kind: InspectorDiffRow.Kind) -> Color {
@@ -3706,8 +4279,9 @@ struct InspectorHunkView: View {
         }
     }
 
-    private func unifiedRow(_ row: InspectorDiffRow, gutter: CGFloat, attributed: [Int: AttributedString]) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
+    private func unifiedRow(_ row: InspectorDiffRow, gutter: CGFloat, attributed: [Int: AttributedString], coordSpace: String) -> some View {
+        let trackHover = allowsReview && row.kind != .meta
+        return HStack(alignment: .firstTextBaseline, spacing: 0) {
             lineNumber(row.oldLine, width: gutter)
             lineNumber(row.newLine, width: gutter)
             Text(row.marker)
@@ -3722,21 +4296,17 @@ struct InspectorHunkView: View {
         .padding(.vertical, 1)
         .padding(.trailing, 6)
         .background(Self.background(row.kind))
-        .overlay(alignment: .topTrailing) {
-            if hoveredRow == row.id, reviewAnchor != row.id, row.kind != .meta {
-                lineReviewButton(row.id)
-            }
-        }
-        .onHover { inside in
-            if inside {
-                hoveredRow = row.id
-            } else if hoveredRow == row.id {
-                hoveredRow = nil
-            }
-        }
+        .modifier(InspectorHunkRowBoundsTracker(
+            enabled: trackHover,
+            rowId: row.id,
+            coordSpace: coordSpace,
+            tracker: hoverTracker
+        ))
         .contextMenu {
             if row.kind != .meta {
-                Button(L("Request Change on This Line")) { openReview(row.id) }
+                if allowsReview {
+                    Button(L("Request Change on This Line")) { openReview(row.id) }
+                }
             }
         }
     }
@@ -3760,69 +4330,105 @@ struct InspectorHunkView: View {
         .background(row.map { Self.background($0.kind) } ?? AnymorphColor.bgSubtle)
     }
 
-    private func splitRow(_ pair: InspectorSplitRow, gutter: CGFloat, attributed: [Int: AttributedString]) -> some View {
-        HStack(alignment: .top, spacing: 0) {
+    private func splitRow(_ pair: InspectorSplitRow, gutter: CGFloat, attributed: [Int: AttributedString], coordSpace: String) -> some View {
+        let anchor = pair.anchor
+        let trackHover = allowsReview && anchor != nil && anchor?.kind != .meta
+        return HStack(alignment: .top, spacing: 0) {
             splitHalf(pair.left, isOld: true, gutter: gutter, attributed: attributed)
             Rectangle().fill(AnymorphColor.strokeLight).frame(width: 1)
             splitHalf(pair.right, isOld: false, gutter: gutter, attributed: attributed)
         }
         .fixedSize(horizontal: false, vertical: true)
-        .overlay(alignment: .topTrailing) {
-            if let anchor = pair.anchor, hoveredRow == anchor.id, reviewAnchor != anchor.id, anchor.kind != .meta {
-                lineReviewButton(anchor.id)
-            }
-        }
-        .onHover { inside in
-            guard let anchor = pair.anchor else { return }
-            if inside {
-                hoveredRow = anchor.id
-            } else if hoveredRow == anchor.id {
-                hoveredRow = nil
-            }
-        }
+        .modifier(InspectorHunkRowBoundsTracker(
+            enabled: trackHover,
+            rowId: anchor?.id ?? -1,
+            coordSpace: coordSpace,
+            tracker: hoverTracker
+        ))
         .contextMenu {
             if let anchor = pair.anchor, anchor.kind != .meta {
-                Button(L("Request Change on This Line")) { openReview(anchor.id) }
+                if allowsReview {
+                    Button(L("Request Change on This Line")) { openReview(anchor.id) }
+                }
             }
         }
-    }
-
-    private func lineReviewButton(_ rowId: Int) -> some View {
-        Button {
-            openReview(rowId)
-        } label: {
-            Image(systemName: "text.bubble")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(AnymorphColor.fgSecondary)
-                .frame(width: 20, height: 16)
-                .background(
-                    RoundedRectangle(cornerRadius: AnymorphRadius.xs, style: .continuous)
-                        .fill(AnymorphColor.bgCard)
-                        .overlay(RoundedRectangle(cornerRadius: AnymorphRadius.xs, style: .continuous).strokeBorder(AnymorphColor.strokeBase, lineWidth: 1))
-                )
-        }
-        .buttonStyle(.morphPlain)
-        .padding(.trailing, 4)
-        .help(L("Request Change on This Line"))
     }
 
     private func reviewBox(lineRange: String?, snippet: String) -> some View {
-        let fileName = URL(fileURLWithPath: path).lastPathComponent
-        let trimmed = reviewDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        return VStack(alignment: .leading, spacing: 6) {
+        InspectorHunkReviewBox(
+            fileName: URL(fileURLWithPath: path).lastPathComponent,
+            lineRange: lineRange,
+            onSubmit: { instruction in
+                onReview(lineRange, snippet, instruction)
+                reviewAnchor = nil
+            },
+            onCancel: {
+                reviewAnchor = nil
+            }
+        )
+    }
+
+    private func openReview(_ anchor: Int) {
+        withAnimation(AnymorphMotion.fast) {
+            reviewAnchor = anchor
+        }
+    }
+
+    private func hunkRange(_ rows: [InspectorDiffRow]) -> String? {
+        let lines = rows.compactMap(\.newLine)
+        let source = lines.isEmpty ? rows.compactMap(\.oldLine) : lines
+        guard let lo = source.min(), let hi = source.max() else { return nil }
+        return lo == hi ? "\(lo)" : "\(lo)-\(hi)"
+    }
+}
+
+/// Reports a realized diff row's local Y bounds within its hunk coordinate space to `InspectorHunkHoverTracker`
+/// without creating per-row `.onHover` tracking areas.
+private struct InspectorHunkRowBoundsTracker: ViewModifier {
+    let enabled: Bool
+    let rowId: Int
+    let coordSpace: String
+    let tracker: InspectorHunkHoverTracker
+
+    func body(content: Content) -> some View {
+        if enabled && rowId >= 0 {
+            content
+                .onGeometryChange(for: InspectorRowYBounds.self) { proxy in
+                    let frame = proxy.frame(in: .named(coordSpace))
+                    return InspectorRowYBounds(minY: frame.minY, maxY: frame.maxY)
+                } action: { bounds in
+                    tracker.setBounds(bounds, for: rowId)
+                }
+                .onDisappear {
+                    tracker.removeBounds(for: rowId)
+                }
+        } else {
+            content
+        }
+    }
+}
+
+/// Isolates the hunk change-request text field so typing never re-evaluates `InspectorHunkView.body`.
+private struct InspectorHunkReviewBox: View {
+    let fileName: String
+    let lineRange: String?
+    let onSubmit: (String) -> Void
+    let onCancel: () -> Void
+    @State private var draft = ""
+
+    var body: some View {
+        let canAdd = draft.hasNonWhitespaceContent
+        VStack(alignment: .leading, spacing: 6) {
             Text(lineRange.map { L("Request Change: %1$@:%2$@", fileName, $0) } ?? L("Request Change: %@", fileName))
                 .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary, monospaced: true)
             HStack(spacing: 6) {
-                AnymorphTextField(L("Describe the change to request…"), text: $reviewDraft, appearance: .outlined, focusOnAppear: true) {
-                    submitReview(lineRange: lineRange, snippet: snippet)
+                AnymorphTextField(L("Describe the change to request…"), text: $draft, appearance: .outlined, focusOnAppear: true) {
+                    submit()
                 }
-                Button(L("Add")) { submitReview(lineRange: lineRange, snippet: snippet) }
+                Button(L("Add"), action: submit)
                     .morphPill(.primary)
-                    .disabled(trimmed.isEmpty)
-                Button {
-                    reviewAnchor = nil
-                    reviewDraft = ""
-                } label: {
+                    .disabled(!canAdd)
+                Button(action: onCancel) {
                     MorphLucideIcon(.x, size: 11)
                 }
                 .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
@@ -3834,26 +4440,11 @@ struct InspectorHunkView: View {
         .background(AnymorphColor.bgSubtle)
     }
 
-    private func openReview(_ anchor: Int) {
-        withAnimation(AnymorphMotion.fast) {
-            if reviewAnchor != anchor { reviewDraft = "" }
-            reviewAnchor = anchor
-        }
-    }
-
-    private func submitReview(lineRange: String?, snippet: String) {
-        let instruction = reviewDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !instruction.isEmpty else { return }
-        onReview(lineRange, snippet, instruction)
-        reviewDraft = ""
-        reviewAnchor = nil
-    }
-
-    private func hunkRange(_ rows: [InspectorDiffRow]) -> String? {
-        let lines = rows.compactMap(\.newLine)
-        let source = lines.isEmpty ? rows.compactMap(\.oldLine) : lines
-        guard let lo = source.min(), let hi = source.max() else { return nil }
-        return lo == hi ? "\(lo)" : "\(lo)-\(hi)"
+    private func submit() {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        onSubmit(trimmed)
+        draft = ""
     }
 }
 
@@ -3864,6 +4455,28 @@ private extension Array where Element: Hashable {
     }
 }
 
+/// Branches to pick in the inspector, under a header, with a check on the one in use. A system menu sizes to the
+/// longest name and scrolls a long list.
+private struct InspectorBranchMenuItems: View {
+    let title: String
+    let branches: [String]
+    let selected: String
+    let onSelect: (String) -> Void
+
+    var body: some View {
+        Section(title) {
+            ForEach(branches, id: \.self) { branch in
+                Toggle(branch, isOn: Binding(
+                    get: { branch == selected },
+                    set: { isOn in
+                        if isOn, branch != selected { onSelect(branch) }
+                    }
+                ))
+            }
+        }
+    }
+}
+
 #if DEBUG
 /// QA screenshots only: opens the terminal's search bar with a query.
 @MainActor
@@ -3871,5 +4484,7 @@ private extension Array where Element: Hashable {
 final class MorphInspectorQA {
     static let shared = MorphInspectorQA()
     var terminalSearch: String?
+    /// Opens the worktree panel under the branch bar, which its Worktree button opens for the member.
+    var showsWorktreePanel = false
 }
 #endif

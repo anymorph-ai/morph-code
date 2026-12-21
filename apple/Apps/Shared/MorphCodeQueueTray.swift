@@ -5,7 +5,7 @@ import SwiftUI
 struct MorphCodeQueueActions {
     var move: (_ itemId: String, _ by: Int) -> Void
     var beginEdit: (CodeQueuedPrompt) -> Void
-    var saveEdit: (CodeQueuedPrompt) -> Void
+    var saveEdit: (CodeQueuedPrompt, String) -> Void
     var cancelEdit: () -> Void
     var sendNow: (CodeQueuedPrompt) -> Void
     var delete: (CodeQueuedPrompt) -> Void
@@ -16,22 +16,45 @@ struct MorphCodeQueueActions {
 struct MorphCodeQueueTray: View {
     let queue: [CodeQueuedPrompt]
     let editingItemId: String?
-    @Binding var editingText: String
     /// A phone's narrow composer, where moving a request lives in the row's long-press menu.
     let compact: Bool
+    var runningModel: String? = nil
+    var modelOptions: [CodeModelOption] = []
     let actions: MorphCodeQueueActions
 
+    private func resolvedTargetModelLabel(for item: CodeQueuedPrompt, normalizedRunning: String?) -> String? {
+        guard let queuedModel = item.model?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !queuedModel.isEmpty else {
+            return nil
+        }
+        if let normalizedRunning,
+           CodeModelMenu.isSameModel(normalizedRunning, queuedModel) {
+            return nil
+        }
+        return CodeModelMenu.name(of: queuedModel, in: modelOptions)
+    }
+
     var body: some View {
+        let normalizedRunning: String? = {
+            guard let trimmed = runningModel?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty else { return nil }
+            return trimmed
+        }()
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(queue.enumerated()), id: \.element.id) { index, item in
                 if editingItemId == item.id {
-                    MorphCodeQueueEditRow(text: $editingText, onSave: { actions.saveEdit(item) }, onCancel: actions.cancelEdit)
+                    MorphCodeQueueEditRow(
+                        initialText: item.prompt,
+                        onSave: { updated in actions.saveEdit(item, updated) },
+                        onCancel: actions.cancelEdit
+                    )
                 } else {
                     MorphCodeQueueRow(
                         item: item,
                         canMoveUp: index > 0,
                         canMoveDown: index < queue.count - 1,
                         compact: compact,
+                        targetModelLabel: resolvedTargetModelLabel(for: item, normalizedRunning: normalizedRunning),
                         actions: actions
                     )
                 }
@@ -42,12 +65,13 @@ struct MorphCodeQueueTray: View {
     }
 }
 
-/// One waiting request: a clock, the request on one line, its image count and the controls.
+/// One waiting request: a clock, the request on one line, its quote and image counts and the controls.
 private struct MorphCodeQueueRow: View {
     let item: CodeQueuedPrompt
     let canMoveUp: Bool
     let canMoveDown: Bool
     let compact: Bool
+    let targetModelLabel: String?
     let actions: MorphCodeQueueActions
     @State private var hovered = false
 
@@ -55,13 +79,9 @@ private struct MorphCodeQueueRow: View {
         (canMoveUp || canMoveDown) && !compact
     }
 
-    /// The Mac shows the controls on hover only; touch has no hover, so they always show there.
+    /// Shows the controls on hover only.
     private var showsControls: Bool {
-        #if os(macOS)
         hovered
-        #else
-        true
-        #endif
     }
 
     var body: some View {
@@ -75,6 +95,18 @@ private struct MorphCodeQueueRow: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if let modelLabel = targetModelLabel {
+                Text("→ \(modelLabel)")
+                    .anymorphText(.caption, weight: .emphasis, color: AnymorphColor.fgTertiary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            if let quotes = item.quotes, !quotes.isEmpty {
+                Text(L("Quotes (%@)", quotes.count))
+                    .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
+                    .monospacedDigit()
+                    .fixedSize()
+            }
             if let images = item.images, !images.isEmpty {
                 Text(L("Images (%@)", images.count))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary)
@@ -143,36 +175,46 @@ private struct MorphCodeQueueRow: View {
 
 /// A waiting request open for editing, in place of its row. Return saves, Esc cancels.
 private struct MorphCodeQueueEditRow: View {
-    @Binding var text: String
-    let onSave: () -> Void
+    let onSave: (String) -> Void
     let onCancel: () -> Void
-    @FocusState private var focused: Bool
+    @State private var text: String
+    @State private var focused = false
 
-    private var canSave: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    init(initialText: String, onSave: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+        self.onSave = onSave
+        self.onCancel = onCancel
+        _text = State(initialValue: initialText)
+    }
+
+    private func submitSave() {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        onSave(trimmed)
     }
 
     var body: some View {
+        let canSave = text.hasNonWhitespaceContent
         HStack(alignment: .bottom, spacing: 8) {
             Image(systemName: "clock")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(AnymorphColor.fgTertiary)
                 .frame(width: 14, height: 24)
-            TextField(L("Request"), text: $text, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(AnymorphFonts.font(.callout, weight: .base))
-                .foregroundStyle(AnymorphColor.fgPrimary)
-                .lineLimit(1...6)
-                .focused($focused)
-                .onSubmit { if canSave { onSave() } }
-                #if os(macOS)
-                .onExitCommand(perform: onCancel)
-                #endif
-                .padding(.vertical, 4)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            MorphComposerTextInput(
+                text: $text,
+                placeholder: L("Request"),
+                isFocused: $focused,
+                maxLines: 6,
+                minHeight: 20,
+                keys: MorphComposerKeyHandlers(
+                    submit: { if canSave { submitSave() } },
+                    escape: { onCancel(); return true }
+                )
+            )
+            .padding(.vertical, 3)
+            .frame(maxWidth: .infinity, alignment: .leading)
             Button(L("Cancel"), action: onCancel)
                 .anymorphButton(size: .inline, appearance: .ghost)
-            Button(L("Save"), action: onSave)
+            Button(L("Save"), action: submitSave)
                 .anymorphButton(size: .inline, appearance: .solid)
                 .disabled(!canSave)
         }

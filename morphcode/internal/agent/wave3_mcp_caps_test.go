@@ -489,7 +489,7 @@ func TestWave3MorphPluginCallAutoWrapsMisplacedArgsAndValidatesLocally(t *testin
 	}
 
 	// 2. Auto-wrapping merges extra top-level keys without overwriting existing keys inside `arguments`.
-	out2 := callFn(context.Background(), ToolEnv{}, json.RawMessage(`{"name":"gmail_search","arguments":{"query":"keep-inner"},"query":"ignore-top","account":"aaron@anymorph.ai"}`))
+	out2 := callFn(context.Background(), ToolEnv{}, json.RawMessage(`{"name":"gmail_search","arguments":{"query":"keep-inner"},"query":"ignore-top","account":"dev@example.com"}`))
 	if out2.IsError {
 		t.Fatalf("merge auto-wrap failed: %s", out2.Text())
 	}
@@ -497,7 +497,7 @@ func TestWave3MorphPluginCallAutoWrapsMisplacedArgsAndValidatesLocally(t *testin
 	got2 := seenCallParams[1]
 	mu.Unlock()
 	inner2, _ := got2["arguments"].(map[string]any)
-	if inner2["query"] != "keep-inner" || inner2["account"] != "aaron@anymorph.ai" {
+	if inner2["query"] != "keep-inner" || inner2["account"] != "dev@example.com" {
 		t.Fatalf("existing arguments key was overwritten or extra key missing: %+v", inner2)
 	}
 	if _, leaked := got2["account"]; leaked {

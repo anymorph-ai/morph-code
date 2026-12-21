@@ -29,6 +29,24 @@
         }
       },
       "idiom": "universal"
+    },
+    {
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ],
+      "color": {
+        "color-space": "srgb",
+        "components": {
+          "alpha": "1.000",
+          "blue": "0x4A",
+          "green": "0x4A",
+          "red": "0x4A"
+        }
+      },
+      "idiom": "mac"
     }
   ],
   "info": {

@@ -88,7 +88,7 @@ func TestExtractIssueKeysFiltersTechnicalTokens(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatalf("expected technical tokens to be ignored, got %v", got)
 	}
-	got = extractIssueKeys("https://linear.app/opactor/issue/ENG-7/short 확인 후 [ENG-7359]와 PRD-456는 처리 완료")
+	got = extractIssueKeys("https://linear.app/acme/issue/ENG-7/short 확인 후 [ENG-7359]와 PRD-456는 처리 완료")
 	want := []string{"ENG-7", "ENG-7359", "PRD-456"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("extractIssueKeys = %v, want %v", got, want)
