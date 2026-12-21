@@ -19,6 +19,8 @@ type ScheduleCreateInput struct {
 	RunAt        string
 	AfterSeconds int
 	BindToThread bool
+	SnoozeThread bool
+	ReviewOnRun  *bool
 }
 
 // ScheduleOps connects morphcode's built-in schedule/loop tools directly to the daemon's unified scheduler.
@@ -44,6 +46,8 @@ func registerScheduleTools(r *ToolRegistry) {
 				"rrule":          map[string]any{"type": "string", "description": "Optional RFC 5545 RRULE (e.g. 'FREQ=MINUTELY;INTERVAL=5', 'FREQ=DAILY;BYHOUR=9;BYMINUTE=0')."},
 				"run_at":         map[string]any{"type": "string", "description": "Optional RFC3339 timestamp for a one-shot run."},
 				"bind_to_thread": map[string]any{"type": "boolean", "description": "Whether runs post into the current thread (default true) or create a fresh thread per run."},
+				"snooze_thread":  map[string]any{"type": "boolean", "description": "When bound to the current thread, snooze (hide) the thread until this schedule runs and wakes it into Review."},
+				"review_on_run":  map[string]any{"type": "boolean", "description": "Whether runs of this schedule surface the thread in the Review queue."},
 			},
 			"required": []string{"prompt"},
 		},
@@ -87,6 +91,8 @@ func execScheduleCreateTool(ctx context.Context, env ToolEnv, rawArgs json.RawMe
 		RRule        string `json:"rrule"`
 		RunAt        string `json:"run_at"`
 		BindToThread *bool  `json:"bind_to_thread"`
+		SnoozeThread bool   `json:"snooze_thread"`
+		ReviewOnRun  *bool  `json:"review_on_run"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return toolErr("invalid arguments: %v", err)
@@ -107,6 +113,8 @@ func execScheduleCreateTool(ctx context.Context, env ToolEnv, rawArgs json.RawMe
 		RunAt:        strings.TrimSpace(args.RunAt),
 		AfterSeconds: args.AfterSeconds,
 		BindToThread: bind,
+		SnoozeThread: args.SnoozeThread,
+		ReviewOnRun:  args.ReviewOnRun,
 	}
 
 	if in.RRule == "" && in.RunAt == "" && in.AfterSeconds <= 0 {

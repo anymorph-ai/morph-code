@@ -32,7 +32,7 @@ func writeTestFile(t *testing.T, path, content string) {
 
 func configureUser(t *testing.T, dir string) {
 	t.Helper()
-	mustGit(t, dir, "config", "user.email", "test@example.com")
+	mustGit(t, dir, "config", "user.email", "test@anymorph.ai")
 	mustGit(t, dir, "config", "user.name", "Morph Test")
 	mustGit(t, dir, "config", "commit.gpgsign", "false")
 }

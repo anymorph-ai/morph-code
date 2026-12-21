@@ -112,8 +112,10 @@ final class MorphCodeTests: XCTestCase {
     func testCodeModelCatalogCoversAllProviders() {
         XCTAssertEqual(CodeModelOption.displayName(for: "auto"), "Auto")
         XCTAssertEqual(CodeModelOption.displayName(for: "claude/claude-opus-5-5"), "Claude Opus 5.5")
-        XCTAssertEqual(CodeModelOption.displayName(for: "codex/gpt-6.2-astra"), "GPT-6.2 Astra")
-        XCTAssertEqual(CodeModelOption.displayName(for: "deepseek/deepseek-v4.1-flash-eco"), "DeepSeek 4.1 Flash Eco")
+        XCTAssertEqual(CodeModelOption.displayName(for: "codex/gpt-6.3-astra"), "GPT-6.3 Astra")
+        XCTAssertEqual(CodeModelOption.displayName(for: "deepseek/deepseek-v4.1-flash-ultrafast"), "DeepSeek Ultrafast")
+        XCTAssertEqual(CodeModelOption.displayName(for: "deepseek/deepseek-v4.1-flash-eco"), "DeepSeek Eco")
+        XCTAssertEqual(CodeModelOption.displayName(for: "agy/gemini-helium-high"), "Gemini Helium")
     }
 
     func testDeletedThreadsAndProjectsLeaveTheWorkspace() {

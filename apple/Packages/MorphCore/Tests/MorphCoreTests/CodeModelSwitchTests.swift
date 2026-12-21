@@ -106,7 +106,7 @@ final class CodeModelSwitchTests: XCTestCase {
         ]
         XCTAssertEqual(
             CodeModelSwitch.switches(in: messages, options: options),
-            ["u3": CodeModelSwitch(from: "DeepSeek 4.1 Flash Eco", to: "Claude Opus 5.5 High", fromModel: "deepseek/deepseek-v4.1-flash-eco", toModel: "claude/claude-opus-5-5")]
+            ["u3": CodeModelSwitch(from: "DeepSeek Eco", to: "Claude Opus 5.5 High", fromModel: "deepseek/deepseek-v4.1-flash-eco", toModel: "claude/claude-opus-5-5")]
         )
     }
 }

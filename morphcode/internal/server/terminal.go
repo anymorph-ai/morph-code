@@ -307,11 +307,24 @@ func (s *Server) handleCreateTerminalSession(w http.ResponseWriter, r *http.Requ
 	shell := defaultInteractiveShell()
 	cmd := exec.Command(shell)
 	cmd.Dir = workDir
-	cmd.Env = append(harness.SanitizeChildEnv(os.Environ()),
+	env := append(harness.SanitizeChildEnv(os.Environ()),
 		"TERM=xterm-256color",
 		"COLORTERM=truecolor",
 		"CLICOLOR=1",
 	)
+	hasLocale := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "LANG=") || strings.HasPrefix(kv, "LC_ALL=") || strings.HasPrefix(kv, "LC_CTYPE=") {
+			if _, val, ok := strings.Cut(kv, "="); ok && strings.TrimSpace(val) != "" {
+				hasLocale = true
+				break
+			}
+		}
+	}
+	if !hasLocale {
+		env = append(env, "LANG=en_US.UTF-8")
+	}
+	cmd.Env = env
 	ptmx, err := startCommandWithPTY(cmd, cols, rows)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})

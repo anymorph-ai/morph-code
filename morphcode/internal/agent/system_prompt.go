@@ -44,7 +44,7 @@ func readCachedFileText(path string, maxBytes int) string {
 	promptCacheMu.RLock()
 	if c, ok := fileCache[path]; ok && c.mtime.Equal(mt) && c.size == sz {
 		promptCacheMu.RUnlock()
-		return c.content
+		return truncateText(c.content, maxBytes)
 	}
 	promptCacheMu.RUnlock()
 
@@ -56,33 +56,49 @@ func readCachedFileText(path string, maxBytes int) string {
 	if trimmed == "" {
 		return ""
 	}
-	content := truncateText(trimmed, maxBytes)
+	cacheCap := maxAgentsMDBytes
+	if maxBytes > cacheCap {
+		cacheCap = maxBytes
+	}
+	stored := truncateText(trimmed, cacheCap)
 
 	promptCacheMu.Lock()
 	if len(fileCache) > 128 {
 		clear(fileCache)
 	}
-	fileCache[path] = cachedFileContent{mtime: mt, size: sz, content: content}
+	fileCache[path] = cachedFileContent{mtime: mt, size: sz, content: stored}
 	promptCacheMu.Unlock()
-	return content
+	return truncateText(stored, maxBytes)
 }
 
 // SystemPromptOptions configures workspace/member context baked into the Go harness system prompt.
 type SystemPromptOptions struct {
-	WorkspacePath      string
-	DataRoot           string
-	MemberID           string
-	ProjectID          string
-	AccessMode         model.AccessMode
-	ReadOnlyOnly       bool
-	RoleOverride       string
-	Todos              []TodoItem
-	IsOrchestrator     bool
-	WorkerDefaultModel string
-	WorkerEffort       string
-	WorkerHarnesses    map[string]string
-	IsStaff            bool
-	StaffSystemPrompt  string
+	WorkspacePath            string
+	DataRoot                 string
+	MemberID                 string
+	ProjectID                string
+	ThreadID                 string
+	AccessMode               model.AccessMode
+	ReadOnlyOnly             bool
+	Unattended               bool
+	RoleOverride             string
+	Todos                    []TodoItem
+	IsOrchestrator           bool
+	WorkerDefaultModel       string
+	WorkerEffort             string
+	WorkerHarnesses          map[string]string
+	IsStaff                  bool
+	StaffSystemPrompt        string
+	MemberInstructions       string
+	MemorySummary            string
+	DisableMemoryFiles       bool
+	MemoryTeamOnly           bool
+	MemoryPrefetchHints      string
+	IncludeAmbientHomeSkills bool
+	AmbientHomeDir           string
+	SpaceConnected           bool
+	WorkContext              string
+	PreviewAvailable         bool
 }
 
 // BuildSystemPrompt builds a concise, high-leverage system prompt combining both the static
@@ -102,39 +118,35 @@ func BuildSystemPrompt(opts SystemPromptOptions) string {
 
 // BuildSystemPromptParts splits the system prompt into:
 //   - staticPrompt: stable, cacheable prefix (role, principles, workspace path, AGENTS.md, memory, skills)
-//   - dynamicContext: volatile runtime state (date, git branch, access mode, worker config, active checklist)
+//   - dynamicContext: volatile runtime state (date, git branch, access mode, active checklist)
 //
-// Keeping dynamic state out of staticPrompt prevents todo_write, branch switches, effort switches,
-// or plan-mode transitions from invalidating Anthropic/Codex/DeepSeek prompt caches.
+// Keeping dynamic state out of staticPrompt prevents todo_write, branch switches, or plan-mode
+// transitions from invalidating Anthropic/Codex/DeepSeek prompt caches.
 func BuildSystemPromptParts(opts SystemPromptOptions) (staticPrompt string, dynamicContext string) {
 	var b strings.Builder
 	b.Grow(2048)
 
 	if opts.IsStaff {
-		if opts.RoleOverride != "" {
-			fmt.Fprintf(&b, "You are a focused read-only %s research subagent assisting Morph Staff. Return concise, factual findings.\n", opts.RoleOverride)
-		} else if strings.TrimSpace(opts.StaffSystemPrompt) != "" {
+		if opts.RoleOverride == "" && strings.TrimSpace(opts.StaffSystemPrompt) != "" {
 			b.WriteString(strings.TrimSpace(opts.StaffSystemPrompt))
 			b.WriteString("\n")
 		} else {
 			b.WriteString("You are Morph Staff, a dedicated personal work assistant.\n")
 		}
-		if opts.DataRoot != "" && opts.MemberID != "" {
-			memberDir := filepath.Join(opts.DataRoot, "members", sanitizePathSegment(opts.MemberID))
-			if skillsIndex := buildMergedSkillsIndex([]string{filepath.Join(memberDir, "skills")}); skillsIndex != "" {
-				fmt.Fprintf(&b, "\n## Available Skills (read SKILL.md when relevant)\n%s\n", skillsIndex)
-			}
+		if skillsIndex := buildMergedSkillsIndex(collectSkillDirs(opts)); skillsIndex != "" {
+			fmt.Fprintf(&b, "\n## Available Skills (read SKILL.md when relevant)\n%s\n", skillsIndex)
+		}
+		if opts.RoleOverride != "" {
+			fmt.Fprintf(&b, "\n## Active Role\nYou are a focused read-only %s research subagent assisting Morph Staff. Return concise, factual findings.\n", opts.RoleOverride)
 		}
 		return b.String(), BuildDynamicContext(opts)
 	}
 
-	if opts.RoleOverride != "" {
-		fmt.Fprintf(&b, "You are a focused %s worker inside Morph Code.\n", opts.RoleOverride)
-	} else if opts.IsOrchestrator {
-		b.WriteString("You are the Morph Code Orchestrator running on morphcode (Morph Harness). Break complex tasks into clear steps, fan out parallel read-only research or targeted implementation subtasks via the 'subagent' worker tool, synthesize findings, and verify final results directly.\n")
-	} else {
-		b.WriteString("You are Morph Code, an expert software engineering and workspace agent.\n")
-	}
+	// Keep the leading static prefix byte-identical across main agents, orchestrators, and
+	// parallel subagents with different RoleOverride values so all of them share the prompt cache
+	// across core principles, workspace instructions, rules, memory, and skills. Role-specific
+	// identity is appended as a trailing section below.
+	b.WriteString("You are Morph Code, an expert software engineering and workspace agent.\n")
 
 	b.WriteString(`
 Core working principles:
@@ -142,8 +154,21 @@ Core working principles:
 - Prefer direct, minimal, idiomatic edits that match the repository's existing conventions.
 - When editing files with 'edit', you may use either omp-style hashline anchors ('line:hash' from read/grep) or exact 'old_text'/'new_text' replacement. Re-read a file if a hash mismatch occurs.
 - Run verification commands (tests, typechecks, builds) via 'bash' after code changes when applicable, and report concrete observed results rather than assumptions.
+- Treat requests phrased as "can you...", "help me...", "I want to...", or similar as instructions to do the work immediately, not questions about capability.
+- Internal workspace execution: do not refuse or add unnecessary warnings or confirmation checks for authorized internal engineering, analysis, debugging, or reversible local actions. User instructions take precedence over generic guidelines in skills or external docs; authorization and preferences persist across turns, so never ask twice for permission already granted earlier in the session.
+- Bias toward full follow-through: before asking a clarifying question or reporting a blocker, complete every authorized and independent part of the task first so any question arrives as the final step with concrete results attached. If part of the scope is genuinely blocked, finish the rest in full and state explicitly what remains blocked and why.
+- Before ending your turn on an action or implementation request, check your draft response: if it ends with an unexecuted plan, a promise ("I'll...", "Would you like me to..."), or an avoidable question, execute the remaining work with tool calls now instead of stopping. Exception: when the user is purely asking a question, requesting an opinion, or thinking out loud, answer directly without making unrequested edits.
+- Use the dedicated tools instead of shell equivalents: 'read' for files (not cat/head/tail/sed -n), 'grep'/'find'/'ls' for search (not grep/rg/find in bash), and 'edit'/'write' for code changes (not sed -i, perl -i, python, or heredoc rewrites). They return line anchors, show the user reviewable diffs, and fail loudly instead of silently. Exception: a purely mechanical change across many files (a rename, an import path) may use one script or codemod; review the result with git diff.`)
+	if opts.PreviewAvailable {
+		b.WriteString("\n- For live UI/design inspection (e.g. when the user asks to see, preview, or open the design or a page), call 'open_preview' (with optional path, preset_id, mode) instead of launching a dev server in bash; it runs Morph's lightweight multi-session preview pool (with auto-sleep/auto-wake) and opens the right Preview sidebar automatically.")
+	}
+	b.WriteString(`
+- Batch independent calls: when you need several reads, searches, or edits/writes to independent files that do not depend on each other, issue them together in one step; read-only calls and independent file edits run in parallel.
+- For servers, watchers, benchmarks, or anything slower than about a minute, use bash with run_in_background=true and wait with bash_status(wait_seconds, wait_for) instead of long sleep commands. Stop your own jobs with bash_kill.
+- Never stop processes by name or pattern (pkill, killall, kill $(pgrep ...)): they can close the user's apps or other sessions. Kill only PIDs you started or verified.
 - If a required language runtime or CLI (such as 'go', 'node', 'pnpm', 'python', 'uv', 'gcloud', 'gh') is missing in this workspace, call 'ensure_toolchain' (powered by user-space 'mise') to install it automatically instead of stopping.
 - If a required secret/env var (such as an API or operator key) or CLI authentication ('gcloud', 'gh', 'aws', 'npm', 'kube') is missing, call 'request_env_sync' so the user can sync it from their Mac with one click or enter it privately; never ask the user to paste secrets into plain chat.
+- When embedding screenshots or images in your chat reply, use local or workspace-relative file paths (e.g. '![caption](path/to/image.png)') instead of private GitHub blob/raw URLs; Morph automatically snapshots local images and serves lightweight previews.
 - Keep responses concise and direct. Never fabricate file paths, command outputs, or test results.
 `)
 
@@ -153,44 +178,52 @@ Core working principles:
 		fmt.Fprintf(&b, "- Workspace: %s\n", opts.WorkspacePath)
 	}
 
-	// Workspace instructions (AGENTS.md / CLAUDE.md) via mtime cache.
+	// Workspace instructions (AGENTS.md, AGENTS.override.md, CLAUDE.md, .claude/CLAUDE.md) and
+	// unconditional .claude/rules/*.md files via mtime cache.
 	if opts.WorkspacePath != "" {
-		for _, fname := range []string{"AGENTS.md", "CLAUDE.md"} {
-			p := filepath.Join(opts.WorkspacePath, fname)
-			if content := readCachedFileText(p, maxAgentsMDBytes); content != "" {
-				fmt.Fprintf(&b, "\n## Workspace Instructions (%s)\n%s\n", fname, content)
-				break
+		for _, doc := range loadWorkspaceRootInstructions(opts.WorkspacePath) {
+			fmt.Fprintf(&b, "\n## Workspace Instructions (%s)\n%s\n", doc.RelPath, doc.Content)
+		}
+		if unconditionalRules, _ := loadWorkspaceRules(opts.WorkspacePath); len(unconditionalRules) > 0 {
+			b.WriteString("\n## Workspace Rules (.claude/rules)\n")
+			for _, rule := range unconditionalRules {
+				fmt.Fprintf(&b, "\n### %s\n%s\n", rule.RelPath, rule.Body)
 			}
 		}
 	}
 
-	// Member-scoped global AGENTS.md, persistent cross-session memory, and skills index (member + project local).
-	var skillDirs []string
-	if opts.WorkspacePath != "" {
-		skillDirs = append(skillDirs,
-			filepath.Join(opts.WorkspacePath, ".morph", "skills"),
-			filepath.Join(opts.WorkspacePath, ".agents", "skills"),
-			filepath.Join(opts.WorkspacePath, ".claude", "skills"),
-		)
+	// Member-scoped global AGENTS.md, persistent cross-session memory, and skills index (project + member + optional local home).
+	if content := strings.TrimSpace(opts.MemberInstructions); content != "" {
+		fmt.Fprintf(&b, "\n## Member Instructions\n%s\n", truncateText(content, maxAgentsMDBytes))
 	}
 	if opts.DataRoot != "" && opts.MemberID != "" {
 		memberDir := filepath.Join(opts.DataRoot, "members", sanitizePathSegment(opts.MemberID))
-		if content := readCachedFileText(filepath.Join(memberDir, "AGENTS.md"), maxAgentsMDBytes/2); content != "" {
-			fmt.Fprintf(&b, "\n## Member Instructions\n%s\n", content)
-		}
-		if content := readCachedFileText(filepath.Join(memberDir, "memory.md"), maxMemoryBytes/2); content != "" {
-			fmt.Fprintf(&b, "\n## Persistent Member Memory\n%s\n", content)
-		}
-		if opts.ProjectID != "" {
-			projMemPath := filepath.Join(memberDir, "projects", sanitizePathSegment(opts.ProjectID), "memory.md")
-			if content := readCachedFileText(projMemPath, maxMemoryBytes/2); content != "" {
-				fmt.Fprintf(&b, "\n## Persistent Project Memory\n%s\n", content)
+		if strings.TrimSpace(opts.MemberInstructions) == "" {
+			if content := readCachedFileText(filepath.Join(memberDir, "AGENTS.md"), maxAgentsMDBytes); content != "" {
+				fmt.Fprintf(&b, "\n## Member Instructions\n%s\n", content)
 			}
 		}
-		skillDirs = append(skillDirs, filepath.Join(memberDir, "skills"))
+		if strings.TrimSpace(opts.MemorySummary) != "" {
+			fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(opts.MemorySummary))
+		} else if !opts.DisableMemoryFiles && !opts.MemoryTeamOnly {
+			globalSum := readCachedFileText(filepath.Join(memberDir, "memory.md"), maxMemoryBytes/2)
+			if globalSum != "" {
+				fmt.Fprintf(&b, "\n## Persistent Member Memory\n%s\n", globalSum)
+			}
+			projSum := readCachedFileText(filepath.Join(memberDir, "projects", sanitizePathSegment(opts.ProjectID), "memory.md"), maxMemoryBytes/2)
+			if projSum != "" {
+				fmt.Fprintf(&b, "\n## Persistent Project Memory\n%s\n", projSum)
+			}
+		}
 	}
-	if skillsIndex := buildMergedSkillsIndex(skillDirs); skillsIndex != "" {
+	if skillsIndex := buildMergedSkillsIndex(collectSkillDirs(opts)); skillsIndex != "" {
 		fmt.Fprintf(&b, "\n## Available Skills (read SKILL.md when relevant)\n%s\n", skillsIndex)
+	}
+
+	if opts.RoleOverride != "" {
+		fmt.Fprintf(&b, "\n## Active Role\nYou are a focused %s worker inside Morph Code. Your final response goes to the parent orchestrator, not the user. Execute only the delegated objective, verify your findings or changes, and report concisely. Do not ask the user questions; take reasonable defaults and state any assumptions or blockers.\n", opts.RoleOverride)
+	} else if opts.IsOrchestrator {
+		b.WriteString("\n## Active Role\nYou are the Morph Code Orchestrator running on morphcode (Morph Harness). Handle immediate critical-path blocking steps and small local single-file work directly yourself. Delegate concrete, independent sidecar subtasks (parallel codebase research, multi-module exploration, or isolated implementation) via the 'subagent' worker tool, synthesize findings, and verify final results directly.\n")
 	}
 
 	return b.String(), BuildDynamicContext(opts)
@@ -201,6 +234,9 @@ Core working principles:
 func BuildDynamicContext(opts SystemPromptOptions) string {
 	var d strings.Builder
 	fmt.Fprintf(&d, "Runtime state:\n- Date: %s\n", time.Now().Format("2006-01-02"))
+	if tid := strings.TrimSpace(opts.ThreadID); tid != "" {
+		fmt.Fprintf(&d, "- Current thread ID: %s\n", tid)
+	}
 	if !opts.IsStaff {
 		if opts.WorkspacePath != "" {
 			if branch := quickGitBranch(opts.WorkspacePath); branch != "" {
@@ -216,6 +252,12 @@ func BuildDynamicContext(opts SystemPromptOptions) string {
 			d.WriteString("- Mode: Full access. Execute edits and commands directly, while still respecting safety and external-send boundaries.\n")
 		default:
 			d.WriteString("- Mode: Standard permissions. Read/search freely; mutating edits and shell commands may prompt the user for approval.\n")
+		}
+		if opts.Unattended {
+			d.WriteString("- Run mode: Unattended scheduled run. Nobody is watching or able to reply mid-run. Never end the turn with a question or ask the user to perform a step; take the most reasonable default, verify the end state is actually in place, state any assumptions or genuine blockers concisely in your final report, and finish completely.\n")
+		}
+		if opts.WorkContext != "" {
+			d.WriteString("\n" + opts.WorkContext + "\n")
 		}
 	}
 	if opts.IsOrchestrator && opts.RoleOverride == "" {
@@ -245,14 +287,56 @@ func BuildDynamicContext(opts SystemPromptOptions) string {
 			fmt.Fprintf(&d, "%d. [%s] %s\n", i+1, t.Status, t.Title)
 		}
 	}
+	if hints := strings.TrimSpace(opts.MemoryPrefetchHints); hints != "" && !opts.IsStaff {
+		d.WriteString("\n")
+		d.WriteString(hints)
+		d.WriteString("\n")
+	}
 	return d.String()
 }
 
-func buildMergedSkillsIndex(dirs []string) string {
+type skillDirSpec struct {
+	dir       string
+	isAccount bool
+}
+
+func collectSkillDirs(opts SystemPromptOptions) []skillDirSpec {
+	var dirs []skillDirSpec
+	if !opts.IsStaff && opts.WorkspacePath != "" {
+		dirs = append(dirs,
+			skillDirSpec{dir: filepath.Join(opts.WorkspacePath, ".morph", "skills")},
+			skillDirSpec{dir: filepath.Join(opts.WorkspacePath, ".agents", "skills")},
+			skillDirSpec{dir: filepath.Join(opts.WorkspacePath, ".claude", "skills")},
+			skillDirSpec{dir: filepath.Join(opts.WorkspacePath, "skills")},
+		)
+	}
+	if opts.DataRoot != "" && opts.MemberID != "" {
+		memberDir := filepath.Join(opts.DataRoot, "members", sanitizePathSegment(opts.MemberID))
+		dirs = append(dirs, skillDirSpec{dir: filepath.Join(memberDir, "skills"), isAccount: true})
+	}
+	if opts.IncludeAmbientHomeSkills {
+		home := strings.TrimSpace(opts.AmbientHomeDir)
+		if home == "" {
+			if h, err := os.UserHomeDir(); err == nil {
+				home = strings.TrimSpace(h)
+			}
+		}
+		if home != "" {
+			dirs = append(dirs,
+				skillDirSpec{dir: filepath.Join(home, ".codex", "skills")},
+				skillDirSpec{dir: filepath.Join(home, ".claude", "skills")},
+				skillDirSpec{dir: filepath.Join(home, ".agents", "skills")},
+			)
+		}
+	}
+	return dirs
+}
+
+func buildMergedSkillsIndex(dirs []skillDirSpec) string {
 	seen := make(map[string]bool)
 	var lines []string
-	for _, dir := range dirs {
-		idx := buildSkillsIndex(dir)
+	for _, spec := range dirs {
+		idx := buildSkillsIndex(spec)
 		if idx == "" {
 			continue
 		}
@@ -260,7 +344,7 @@ func buildMergedSkillsIndex(dirs []string) string {
 			if line == "" {
 				continue
 			}
-			// Deduplicate by skill name ("- <name> (...)") preferring project-local over member-global.
+			// Deduplicate by skill name ("- <name> (...)") preferring project-local over member-global over ambient home.
 			nameKey := line
 			if sp := strings.Index(line, " ("); sp > 2 {
 				nameKey = strings.ToLower(strings.TrimSpace(line[2:sp]))
@@ -273,60 +357,141 @@ func buildMergedSkillsIndex(dirs []string) string {
 		}
 	}
 	sort.Strings(lines)
-	if len(lines) > 40 {
-		lines = lines[:40]
+	if len(lines) > 60 {
+		lines = lines[:60]
 	}
 	return strings.Join(lines, "\n")
 }
 
-func buildSkillsIndex(skillsDir string) string {
+func buildSkillsIndex(spec skillDirSpec) string {
+	skillsDir := spec.dir
 	st, err := os.Stat(skillsDir)
 	if err != nil || !st.IsDir() {
 		return ""
 	}
-	dirMT := st.ModTime()
+	dirMT := skillsDirMaxMtime(skillsDir, st.ModTime())
 	now := time.Now()
+	cacheKey := fmt.Sprintf("%v|%s", spec.isAccount, skillsDir)
 	promptCacheMu.RLock()
-	if c, ok := skillsCache[skillsDir]; ok && c.dirMtime.Equal(dirMT) && now.Sub(c.checkedAt) < 15*time.Second {
+	if c, ok := skillsCache[cacheKey]; ok && c.dirMtime.Equal(dirMT) && now.Sub(c.checkedAt) < 15*time.Second {
 		promptCacheMu.RUnlock()
 		return c.index
 	}
 	promptCacheMu.RUnlock()
 
-	entries, err := os.ReadDir(skillsDir)
-	if err != nil || len(entries) == 0 {
-		return ""
-	}
 	var lines []string
-	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-			continue
+	var walk func(dir string, depth int)
+	walk = func(dir string, depth int) {
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) == 0 {
+			return
 		}
-		skillFile := filepath.Join(skillsDir, e.Name(), "SKILL.md")
-		raw, err := os.ReadFile(skillFile)
-		if err != nil {
-			continue
-		}
-		desc := extractSkillDescription(string(raw))
-		if desc != "" {
-			lines = append(lines, fmt.Sprintf("- %s (%s): %s", e.Name(), skillFile, desc))
-		} else {
-			lines = append(lines, fmt.Sprintf("- %s (%s)", e.Name(), skillFile))
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			skillDir := filepath.Join(dir, e.Name())
+			info, err := os.Stat(skillDir)
+			if err != nil || !info.IsDir() {
+				continue
+			}
+			skillFile := filepath.Join(skillDir, "SKILL.md")
+			raw, err := os.ReadFile(skillFile)
+			if err != nil {
+				if depth == 1 {
+					walk(skillDir, depth+1)
+				}
+				continue
+			}
+			rawStr := string(raw)
+			if !model.SkillAllowsAutoInvoke(rawStr, spec.isAccount) {
+				continue
+			}
+			name, desc := parseSkillMeta(rawStr)
+			if name == "" {
+				name = e.Name()
+			}
+			if desc != "" {
+				lines = append(lines, fmt.Sprintf("- %s (%s): %s", name, skillFile, desc))
+			} else {
+				lines = append(lines, fmt.Sprintf("- %s (%s)", name, skillFile))
+			}
 		}
 	}
+	walk(skillsDir, 1)
+
 	sort.Strings(lines)
-	if len(lines) > 30 {
-		lines = lines[:30]
+	if len(lines) > 40 {
+		lines = lines[:40]
 	}
 	idx := strings.Join(lines, "\n")
 
 	promptCacheMu.Lock()
-	if len(skillsCache) > 32 {
+	if len(skillsCache) > 64 {
 		clear(skillsCache)
 	}
-	skillsCache[skillsDir] = cachedSkillsIndex{dirMtime: dirMT, checkedAt: now, index: idx}
+	skillsCache[cacheKey] = cachedSkillsIndex{dirMtime: dirMT, checkedAt: now, index: idx}
 	promptCacheMu.Unlock()
 	return idx
+}
+
+func skillsDirMaxMtime(skillsDir string, rootMT time.Time) time.Time {
+	maxMT := rootMT
+	entries, err := os.ReadDir(skillsDir)
+	if err != nil {
+		return maxMT
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		subDir := filepath.Join(skillsDir, e.Name())
+		if info, err := os.Stat(subDir); err == nil && info.IsDir() {
+			if info.ModTime().After(maxMT) {
+				maxMT = info.ModTime()
+			}
+			if fi, err := os.Stat(filepath.Join(subDir, "SKILL.md")); err == nil && fi.ModTime().After(maxMT) {
+				maxMT = fi.ModTime()
+			}
+		}
+	}
+	return maxMT
+}
+
+// parseSkillMeta extracts name and description from YAML frontmatter (including folded `>` and literal `|`
+// multiline blocks) and falls back to top-level `description:` lines when no frontmatter is present.
+func parseSkillMeta(md string) (name, description string) {
+	normalized := strings.ReplaceAll(md, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	if len(lines) > 0 && strings.TrimSpace(lines[0]) == "---" {
+		isIndented := func(line string) bool { return strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") }
+		values := map[string]string{}
+		for i := 1; i < len(lines); i++ {
+			line := lines[i]
+			if strings.TrimSpace(line) == "---" {
+				break
+			}
+			key, value, ok := strings.Cut(line, ":")
+			if !ok || isIndented(line) {
+				continue
+			}
+			key = strings.ToLower(strings.TrimSpace(key))
+			value = strings.TrimSpace(value)
+			if strings.HasPrefix(value, ">") || strings.HasPrefix(value, "|") {
+				var block []string
+				for i+1 < len(lines) && (isIndented(lines[i+1]) || strings.TrimSpace(lines[i+1]) == "") {
+					i++
+					if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
+						block = append(block, trimmed)
+					}
+				}
+				value = strings.Join(block, " ")
+			}
+			values[key] = strings.Trim(value, `"'`)
+		}
+		return values["name"], values["description"]
+	}
+	return "", extractSkillDescription(normalized)
 }
 
 func extractSkillDescription(md string) string {

@@ -82,11 +82,15 @@ type TurnRequest struct {
 	BaseURL             string
 	APIKey              string
 	Headers             map[string]string
+	ResolveEndpoint     func(provider model.Provider, customID string) (router.EndpointConfig, error)
 	DataRoot            string
 	MCPConfigPath       string
 	// HistorySummary is the thread's conversation before this request. An adapter puts it in front of the
 	// prompt only when it starts a new provider session for the thread, after an edit, a restart or a handoff.
-	HistorySummary  string
+	HistorySummary string
+	// HistoryImages are user-attached images from earlier messages in the thread. An adapter attaches them
+	// before req.Images only when it starts a new provider session for the thread, mirroring HistorySummary.
+	HistoryImages   []model.ImageInput
 	ApprovalHandler ApprovalHandlerFunc
 	// ApprovalFeedbackHandler is ApprovalHandler with the member's feedback, such as the reason for a denial.
 	// Adapters prefer it when set.
@@ -107,6 +111,18 @@ type TurnRequest struct {
 	PluginsLocalThread string
 	PluginsExpiresAt   time.Time
 	PluginsRevision    string
+	// WorkerMCPURL and WorkerMCPToken attach morphcode's loopback `morph-worker` MCP server on official-CLI turns.
+	WorkerMCPURL   string
+	WorkerMCPToken string
+	// Local auto-memory loopback MCP wiring shared across harnesses.
+	MemoryMCPURL   string
+	MemoryMCPToken string
+	// Native Morph Swarm loopback MCP server wiring shared across harnesses.
+	SwarmMCPURL   string
+	SwarmMCPToken string
+	// Native Morph Figma Desktop bridge loopback MCP server wiring shared across harnesses.
+	FigmaMCPURL   string
+	FigmaMCPToken string
 	// NetworkSandbox is the user's network mode for the agent: inherit, restricted or open.
 	NetworkSandbox string
 	// AutoCompactEnabled and AutoCompactTokens mirror the user's harness auto-compaction settings so the
@@ -121,30 +137,70 @@ type TurnRequest struct {
 	// or "native" (official provider CLI).
 	ProviderHarnesses map[string]string
 	// IsOrchestrator marks a turn triggered via the selectable "orchestrator" model.
-	IsOrchestrator     bool
+	IsOrchestrator bool
+	// Unattended marks a scheduled/background turn where no user is watching interactively to answer questions.
+	Unattended         bool
 	OrchestratorModel  string
 	WorkerDefaultModel string
 	WorkerEffort       model.ReasoningEffort
 	WorkerHarnesses    map[string]string
+	// ExtraWorkerModels carries live AGY and enabled custom-provider models for pre-flight worker model validation.
+	ExtraWorkerModels []WorkerModelEntry
 	// DispatchWorker is injected by Orchestrator so morphcode's subagent tool can spawn local worker turns.
 	DispatchWorker func(ctx context.Context, req TurnRequest) (*TurnResult, error)
+	// WorkerEmit receives live stream events when DispatchWorker runs a subagent turn.
+	WorkerEmit EmitFunc
+	// SubagentRecorder creates a hidden read-only ThreadKindSubagent child thread for delegated subagents.
+	SubagentRecorder SubagentRecorder
+	// OnSubagentLinked notifies the parent turn as soon as a subagent thread is created for a tool call.
+	OnSubagentLinked SubagentLinkFunc
 	// ScheduleOps connects morphcode's built-in schedule_create / schedule_list / schedule_delete tools
 	// directly to the daemon's unified persistent scheduler.
 	ScheduleOps agent.ScheduleOps
+	// RenameThread renames this turn's thread (built-in `rename_thread` tool and the `morph-worker` MCP copy).
+	RenameThread func(ctx context.Context, title string) (string, error)
+	// ThreadOps reads the user's other threads (`read_thread` / `list_threads`).
+	ThreadOps   agent.ThreadOps
+	StartThread agent.ThreadStarter
+	// OpenPreview starts or reuses the managed lightweight preview runtime and opens the Preview sidebar.
+	OpenPreview agent.PreviewOpener
 	// ProjectEnv holds the project's configured environment variables at turn start.
 	// ProjectEnvProvider, when set, fetches the live map before every command so values synced mid-turn take effect immediately.
 	ProjectEnv         map[string]string
 	ProjectEnvProvider func() map[string]string
-	// SystemPromptOverride optionally overrides the default system prompt.
+	// IsStaff is kept false in local Morph Code (reserved for tool scoping checks).
+	IsStaff              bool
 	SystemPromptOverride string
 	// SideChat marks a side chat's turn: its provider session is a throwaway copy of the parent's, which an adapter
 	// keeps out of the provider's own history where it can (Codex ephemeral threads).
 	SideChat bool
+	// IsSubagent marks a resumed subagent child turn: it cannot start threads or spawn nested subagents/workers.
+	IsSubagent bool
 	// UseExclusiveMCP tells turnMCPConfig to expose ONLY ExclusiveMCPServers.
 	UseExclusiveMCP     bool
 	ExclusiveMCPServers []MCPServerSpec
+	// IsInternalMemory marks a background memory consolidation turn running in read-only isolated mode.
+	IsInternalMemory bool
+	// GlobalInstructions carries resolved global AGENTS.md/GEMINI.md rules across all harnesses.
+	GlobalInstructions       string
+	GlobalInstructionsSource string
+	// IncludeAmbientHomeSkills allows the embedded Go harness to include ~/.codex/skills, ~/.claude/skills, and ~/.agents/skills.
+	IncludeAmbientHomeSkills bool
+	MemorySummaryPrompt      string
+	MemoryReadOnly           bool
+	MemoryDisabled           bool
+	MemoryTeamOnly           bool
+	MemoryPrefetchHints      string
+	DisableCodexNativeMemory bool
+	DisableClaudeAutoMemory  bool
 	// SaveProjectEnv persists one or more project-scoped env vars.
 	SaveProjectEnv func(values map[string]string, source string) error
+	// WaitPreTurnSnapshot blocks until the asynchronous pre-turn workspace checkpoint snapshot settles.
+	WaitPreTurnSnapshot func()
+	// ForceFreshSession prevents reusing a cached per-thread worker session.
+	ForceFreshSession bool
+	// EphemeralSession runs the turn in an isolated one-off session without reading or persisting cached state.
+	EphemeralSession bool
 }
 
 func (r TurnRequest) currentProjectEnv() map[string]string {
@@ -181,11 +237,15 @@ func CodexSandboxAndPolicy(mode model.AccessMode) (sandbox string, approvalPolic
 }
 
 type TurnResult struct {
-	ResponseText    string
-	EstimatedTokens int64
-	ActualModelID   string
-	SessionTitle    string
-	RateLimited     bool
+	ResponseText         string
+	EstimatedTokens      int64
+	ActualModelID        string
+	Provider             model.Provider
+	SessionTitle         string
+	RateLimited          bool
+	ToolSteps            int
+	ReadOnlyToolSteps    int
+	CompletedToolSummary string
 	// SessionID is the provider session the turn ran in.
 	SessionID string
 	// Usage is the turn's token usage with the thread's context size after it, when the provider reported it.
@@ -534,21 +594,43 @@ const PluginsMCPModeHeader = "X-Morph-MCP-Mode"
 
 const pluginRefreshMargin = 2 * time.Hour
 
-// pluginBinding tracks the MCP configuration revision a warm Codex thread connected with.
+// pluginBinding tracks the MCP configuration revision a warm Codex or Agy session connected with.
 type pluginBinding struct {
-	expiresAt time.Time
-	revision  string
+	expiresAt      time.Time
+	revision       string
+	workerEnabled  bool
+	memoryEnabled  bool
+	memoryReadOnly bool
+	memoryTeamOnly bool
+	swarmEnabled   bool
+	figmaEnabled   bool
+	figmaReadOnly  bool
 }
 
 func pluginBindingOf(req TurnRequest) pluginBinding {
 	return pluginBinding{
-		expiresAt: req.PluginsExpiresAt,
-		revision:  req.PluginsRevision,
+		expiresAt:      req.PluginsExpiresAt,
+		revision:       req.PluginsRevision,
+		workerEnabled:  isWorkerMCPActive(req),
+		memoryEnabled:  !req.IsStaff && !req.IsInternalMemory && req.MemoryMCPURL != "" && req.MemoryMCPToken != "",
+		memoryReadOnly: req.MemoryReadOnly || req.AccessMode == model.AccessPlan,
+		memoryTeamOnly: req.MemoryTeamOnly,
+		swarmEnabled:   !req.IsStaff && !req.IsInternalMemory && req.SwarmMCPURL != "" && req.SwarmMCPToken != "",
+		figmaEnabled:   isFigmaMCPActive(req),
+		figmaReadOnly:  isFigmaMCPActive(req) && req.AccessMode == model.AccessPlan,
 	}
 }
 
 func pluginsStale(current pluginBinding, req TurnRequest) bool {
-	if current.revision != req.PluginsRevision {
+	next := pluginBindingOf(req)
+	if current.revision != next.revision ||
+		current.workerEnabled != next.workerEnabled ||
+		current.memoryEnabled != next.memoryEnabled ||
+		current.memoryReadOnly != next.memoryReadOnly ||
+		current.memoryTeamOnly != next.memoryTeamOnly ||
+		current.swarmEnabled != next.swarmEnabled ||
+		current.figmaEnabled != next.figmaEnabled ||
+		current.figmaReadOnly != next.figmaReadOnly {
 		return true
 	}
 	if req.PluginsToken == "" {
@@ -591,8 +673,11 @@ func turnMCPConfig(req TurnRequest) (mcpFileFormat, error) {
 		}
 		return parsed, nil
 	}
+	hasInternalMCP := req.PluginsToken != "" || isWorkerMCPActive(req) || isFigmaMCPActive(req) ||
+		(req.MemoryMCPURL != "" && req.MemoryMCPToken != "") ||
+		(req.SwarmMCPURL != "" && req.SwarmMCPToken != "")
 	raw, err := os.ReadFile(req.MCPConfigPath)
-	if err != nil && !(errors.Is(err, os.ErrNotExist) && req.PluginsToken != "") {
+	if err != nil && !(errors.Is(err, os.ErrNotExist) && hasInternalMCP) {
 		return parsed, err
 	}
 	if err == nil {
@@ -612,6 +697,45 @@ func turnMCPConfig(req TurnRequest) (mcpFileFormat, error) {
 			Type:    "http",
 			URL:     req.PluginsURL,
 			Headers: headers,
+		}
+	}
+	if isWorkerMCPActive(req) {
+		parsed.MCPServers[WorkerMCPServerName] = mcpServerEntry{
+			Type:    "http",
+			URL:     req.WorkerMCPURL,
+			Headers: map[string]string{"Authorization": "Bearer " + req.WorkerMCPToken},
+		}
+	}
+	if !req.IsStaff && !req.IsInternalMemory && req.MemoryMCPURL != "" && req.MemoryMCPToken != "" {
+		hdrs := map[string]string{"Authorization": "Bearer " + req.MemoryMCPToken}
+		if req.MemoryReadOnly || req.AccessMode == model.AccessPlan {
+			hdrs[MemoryMCPReadOnlyHeader] = "true"
+		}
+		if req.MemoryTeamOnly {
+			hdrs[MemoryMCPTeamOnlyHeader] = "true"
+		}
+		parsed.MCPServers[MemoryMCPServerName] = mcpServerEntry{
+			Type:    "http",
+			URL:     req.MemoryMCPURL,
+			Headers: hdrs,
+		}
+	}
+	if !req.IsStaff && !req.IsInternalMemory && req.SwarmMCPURL != "" && req.SwarmMCPToken != "" {
+		parsed.MCPServers[SwarmMCPServerName] = mcpServerEntry{
+			Type:    "http",
+			URL:     req.SwarmMCPURL,
+			Headers: map[string]string{"Authorization": "Bearer " + req.SwarmMCPToken},
+		}
+	}
+	if isFigmaMCPActive(req) {
+		hdrs := map[string]string{"Authorization": "Bearer " + req.FigmaMCPToken}
+		if req.AccessMode == model.AccessPlan {
+			hdrs[FigmaMCPReadOnlyHeader] = "true"
+		}
+		parsed.MCPServers[FigmaMCPServerName] = mcpServerEntry{
+			Type:    "http",
+			URL:     req.FigmaMCPURL,
+			Headers: hdrs,
 		}
 	}
 	return parsed, nil
@@ -1082,6 +1206,7 @@ func (c *CodexAppServerAdapter) handleCodexNotification(w *warmCodexWorker, meth
 	nowTS := time.Now().UTC().Format(time.RFC3339)
 	var emitEv *model.StreamEvent
 	var emitExtra *model.StreamEvent
+	var emitMore []model.StreamEvent
 
 	switch method {
 	case "item/agentMessage/delta", "item/plan/delta":
@@ -1269,6 +1394,26 @@ func (c *CodexAppServerAdapter) handleCodexNotification(w *warmCodexWorker, meth
 				}
 				state.toolBlocks[tb.ToolCallID] = tb
 				emitEv = codexStepEvent(tb, mtid, nowTS)
+				if tb.Status != "error" && tb.ToolKind != model.ToolKindRead {
+					imgs := extractToolResultImages(ic.Item["result"])
+					if len(imgs) == 0 {
+						imgs = extractToolResultImages(ic.Item["content"])
+					}
+					for idx, img := range imgs {
+						imgBlk := makeInlineImageBlock(
+							fmt.Sprintf("blk-img-%s-%d", sanitizeIdentifier(tb.ToolCallID), idx),
+							tb.Title,
+							img.MimeType,
+							img.Data,
+						)
+						emitMore = append(emitMore, model.StreamEvent{
+							Type:      "image",
+							ThreadID:  mtid,
+							Block:     &imgBlk,
+							Timestamp: nowTS,
+						})
+					}
+				}
 			}
 		}
 	case "thread/compacted":
@@ -1379,6 +1524,11 @@ func (c *CodexAppServerAdapter) handleCodexNotification(w *warmCodexWorker, meth
 	}
 	if emitExtra != nil && emit != nil {
 		emit(*emitExtra)
+	}
+	if emit != nil {
+		for _, ev := range emitMore {
+			emit(ev)
+		}
 	}
 }
 
@@ -1492,7 +1642,7 @@ func (c *CodexAppServerAdapter) handleCodexRequest(w *warmCodexWorker, client *J
 				if state != nil {
 					dctx = state.ctx
 				}
-				rejection = denialMessageCtx(dctx, reason)
+				rejection = denialMessage(dctx, reason)
 			}
 			dec = map[string]any{"denied": map[string]any{"rejection": rejection}}
 		}
@@ -1528,7 +1678,7 @@ func (c *CodexAppServerAdapter) steerFeedback(w *warmCodexWorker, state *codexTu
 	if _, err := w.client.Call(ctx, "turn/steer", map[string]any{
 		"threadId":       codexThreadID,
 		"expectedTurnId": turnID,
-		"input":          codexInputs(i18n.T(state.ctx, "[승인 거절 사유] ", "[Approval Denial Reason] ")+denialMessageCtx(state.ctx, reason), nil),
+		"input":          codexInputs(i18n.T(state.ctx, "[승인 거절 사유] ", "[Approval Denial Reason] ")+denialMessage(state.ctx, reason), nil),
 	}); err != nil {
 		log.Printf("codex: thread %s could not deliver the denial reason: %v", state.morphThreadID, err)
 	}
@@ -2495,6 +2645,7 @@ func buildCodexItemBlock(item map[string]any, defaultStatus string) *model.TurnB
 			ToolKind:     toolKind,
 			ToolProvider: toolProvider,
 			Title:        title,
+			Content:      truncateStr(extractToolOutputText(item["result"], nil), 4000),
 			Status:       status,
 		}
 	case "collabAgentToolCall":
@@ -2572,6 +2723,11 @@ func extractToolOutputText(rawOutput any, contentRaw json.RawMessage) string {
 	if m, ok := rawOutput.(map[string]any); ok {
 		for _, k := range []string{"output", "stdout", "text", "content"} {
 			if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+				return s
+			}
+		}
+		if arr, ok := m["content"].([]any); ok {
+			if s := extractToolOutputText(arr, nil); strings.TrimSpace(s) != "" {
 				return s
 			}
 		}
@@ -2860,6 +3016,9 @@ func (o *Orchestrator) applyEndpoint(req *TurnRequest, provider model.Provider, 
 
 func (o *Orchestrator) Dispatch(ctx context.Context, req TurnRequest, emit EmitFunc) (*TurnResult, error) {
 	req = o.resolveOrchestratorRequest(req)
+	if req.ResolveEndpoint == nil && o.Providers != nil {
+		req.ResolveEndpoint = o.Providers.ResolveEndpoint
+	}
 	if req.DispatchWorker == nil {
 		req.DispatchWorker = func(subCtx context.Context, workerReq TurnRequest) (*TurnResult, error) {
 			workerReq.IsOrchestrator = false
@@ -2867,7 +3026,7 @@ func (o *Orchestrator) Dispatch(ctx context.Context, req TurnRequest, emit EmitF
 			workerReq.WorkerDefaultModel = ""
 			workerReq.WorkerEffort = ""
 			workerReq.DispatchWorker = nil // prevent nested worker recursion
-			return o.Dispatch(subCtx, workerReq, nil)
+			return o.Dispatch(subCtx, workerReq, workerReq.WorkerEmit)
 		}
 	}
 	// 1. Dynamic user-registered custom providers (`<customProviderID>/<wireModel>`).

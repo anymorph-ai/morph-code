@@ -221,12 +221,16 @@ public struct CodeModelOption: Identifiable, Codable, Sendable, Hashable {
         [
             CodeModelOption(id: "auto", name: L("Auto"), provider: "auto", detail: L("Automatic routing across configured engines"), efforts: allEfforts),
             CodeModelOption(id: "orchestrator", name: L("Orchestrator"), provider: "orchestrator", detail: L("Decomposes tasks and delegates to parallel workers"), efforts: allEfforts),
+            CodeModelOption(id: "agy/gemini-4-neon-medium", name: "Gemini 4 Neon", provider: "antigravity", detail: L("Official agy ACP · Balanced default")),
+            CodeModelOption(id: "agy/gemini-helium-high", name: "Gemini Helium", provider: "antigravity", detail: L("Standard coding · agy ACP")),
+            CodeModelOption(id: "agy/gemini-3.8-flash-high", name: "Gemini 3.8 Flash", provider: "antigravity", detail: L("Ultra-fast responses · agy ACP")),
+            CodeModelOption(id: "claude/claude-fable-5-2", name: "Claude Fable 5.2", provider: "claude", detail: L("Architecture and long autonomous runs"), efforts: allEfforts),
             CodeModelOption(id: "claude/claude-opus-5-5", name: "Claude Opus 5.5", provider: "claude", detail: L("Complex debugging and deep reasoning"), efforts: allEfforts),
             CodeModelOption(id: "claude/claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "claude", detail: L("Fast everyday coding and reviews"), efforts: allEfforts),
-            CodeModelOption(id: "claude/claude-fable-5-2", name: "Claude Fable 5.2", provider: "claude", detail: L("Architecture and long autonomous runs"), efforts: allEfforts),
-            CodeModelOption(id: "codex/gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "codex", detail: L("Deep research and multi-step coding"), efforts: allEfforts),
+            CodeModelOption(id: "codex/gpt-6.3-astra", name: "GPT-6.3 Astra", provider: "codex", detail: L("Deep research and multi-step coding"), efforts: allEfforts),
             CodeModelOption(id: "codex/gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "codex", detail: L("Balanced coding and fast edits"), efforts: allEfforts),
-            CodeModelOption(id: "deepseek/deepseek-v4.1-flash-eco", name: "DeepSeek 4.1 Flash Eco", provider: "deepseek", detail: L("Lightweight edits via low-cost API"), efforts: ["low", "high", "max"]),
+            CodeModelOption(id: "deepseek/deepseek-v4.1-flash-ultrafast", name: "DeepSeek Ultrafast", provider: "deepseek", detail: L("Ultra-fast responses · Low-latency API"), efforts: ["low", "high", "max"]),
+            CodeModelOption(id: "deepseek/deepseek-v4.1-flash-eco", name: "DeepSeek Eco", provider: "deepseek", detail: L("Lightweight edits via low-cost API"), efforts: ["low", "high", "max"]),
         ]
     }
 

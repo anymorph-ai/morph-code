@@ -196,8 +196,8 @@ func TestSideChatForksParentWhileItRunsAndStaysOutOfIt(t *testing.T) {
 	}
 
 	side := e.openSide(parent.ID)
-	if !side.IsSide() || side.ParentThreadID != parent.ID || side.AccessMode != model.AccessPlan {
-		t.Fatalf("side chat = %+v, want a read-only side chat of %s", side, parent.ID)
+	if !side.IsSide() || side.ParentThreadID != parent.ID || side.AccessMode != parent.AccessMode.Normalized() {
+		t.Fatalf("side chat = %+v, want a side chat of %s inheriting accessMode %s", side, parent.ID, parent.AccessMode.Normalized())
 	}
 	if side.WorktreePath != parent.WorktreePath || side.Model != parent.Model {
 		t.Fatalf("side chat does not run where its parent does: %+v", side)
@@ -220,7 +220,7 @@ func TestSideChatForksParentWhileItRunsAndStaysOutOfIt(t *testing.T) {
 		t.Fatalf("forks = %+v, want one side fork of the parent's session", forks)
 	}
 	first := e.adapter.lastTurn(t, side.ID)
-	if !first.SideChat || first.AccessMode != model.AccessPlan || first.ResumeSessionID != "fork-of-sess-"+parent.ID {
+	if !first.SideChat || first.AccessMode != parent.AccessMode.Normalized() || first.ResumeSessionID != "fork-of-sess-"+parent.ID {
 		t.Fatalf("side turn sideChat=%v access=%s resume=%q", first.SideChat, first.AccessMode, first.ResumeSessionID)
 	}
 	for _, want := range []string{"[Side chat]", "[Main thread right now]", "Running go test ./... (running)", "Halfway through the migration", "Request: Run the long task", "[Question]\nWhat are you doing right now?"} {
@@ -334,13 +334,13 @@ func TestSideChatRulesAndCleanup(t *testing.T) {
 	e.call(http.MethodPost, "/v1/code/threads/"+side.ID+"/side", nil, http.StatusBadRequest, nil)
 	e.call(http.MethodPost, "/v1/code/threads/"+parent.ID+"/promote", nil, http.StatusBadRequest, nil)
 
-	// A request asking for full access still runs read-only.
+	// A request asking for full access is honored on the side chat without changing the parent's access mode.
 	var out struct {
 		Reply model.Message `json:"reply"`
 	}
 	e.call(http.MethodPost, "/v1/code/threads/"+side.ID+"/messages", map[string]any{"prompt": "hi", "accessMode": "full_access"}, http.StatusOK, &out)
-	if turn := e.adapter.lastTurn(t, side.ID); turn.AccessMode != model.AccessPlan {
-		t.Fatalf("side turn access = %s, want plan", turn.AccessMode)
+	if turn := e.adapter.lastTurn(t, side.ID); turn.AccessMode != model.AccessFullAccess {
+		t.Fatalf("side turn access = %s, want full_access", turn.AccessMode)
 	}
 	// Without a parent session there is nothing to fork.
 	if len(e.adapter.forks) != 0 {

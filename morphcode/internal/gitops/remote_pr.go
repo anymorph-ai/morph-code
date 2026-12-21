@@ -969,6 +969,82 @@ func PRStatus(ctx context.Context, dir string) (bool, *model.GitPullRequest, err
 	return viewPullRequest(ctx, dir, "")
 }
 
+const (
+	// prListTimeout bounds a pull request list, which the composer's #PR picker waits on.
+	prListTimeout = 12 * time.Second
+	// prListDefaultLimit and prListMaxLimit bound how many pull requests one list returns.
+	prListDefaultLimit = 20
+	prListMaxLimit     = 50
+	prListFields       = "number,title,state,url,headRefName,baseRefName,author,updatedAt,isDraft"
+)
+
+// ghNoRepo reports whether gh found no GitHub repository at dir: no git repository, no remote, or no remote on a
+// GitHub host.
+func ghNoRepo(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no git remotes found") || strings.Contains(msg, "not a git repository") ||
+		strings.Contains(msg, "known github host") || strings.Contains(msg, "could not determine base repo")
+}
+
+type ghPRListItem struct {
+	Number      int    `json:"number"`
+	Title       string `json:"title"`
+	State       string `json:"state"`
+	URL         string `json:"url"`
+	HeadRefName string `json:"headRefName"`
+	BaseRefName string `json:"baseRefName"`
+	Author      struct {
+		Login string `json:"login"`
+	} `json:"author"`
+	UpdatedAt string `json:"updatedAt"`
+	IsDraft   bool   `json:"isDraft"`
+}
+
+// ListPullRequests lists the repository's pull requests in any state through the GitHub CLI, matching query with
+// GitHub's search syntax when it is set. limit defaults to 20 and is capped at 50. available is false when gh is
+// missing or signed out, or dir has no GitHub remote.
+func ListPullRequests(ctx context.Context, dir, query string, limit int) (prs []model.GitPRSummary, available bool, err error) {
+	if _, err := exec.LookPath(ghBinary); err != nil {
+		return nil, false, nil
+	}
+	if limit <= 0 {
+		limit = prListDefaultLimit
+	}
+	if limit > prListMaxLimit {
+		limit = prListMaxLimit
+	}
+	args := []string{"pr", "list", "--state", "all", "--limit", strconv.Itoa(limit), "--json", prListFields}
+	if q := strings.TrimSpace(query); q != "" {
+		args = append(args, "--search", q)
+	}
+	raw, err := runGHTimeout(ctx, dir, prListTimeout, args...)
+	if err != nil {
+		if ghUnavailable(err) || ghNoRepo(err) {
+			return nil, false, nil
+		}
+		return nil, true, err
+	}
+	var items []ghPRListItem
+	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+		return nil, true, fmt.Errorf("read gh pr list output: %w", err)
+	}
+	prs = make([]model.GitPRSummary, 0, len(items))
+	for _, it := range items {
+		prs = append(prs, model.GitPRSummary{
+			Number:      it.Number,
+			Title:       it.Title,
+			State:       it.State,
+			URL:         it.URL,
+			HeadRefName: it.HeadRefName,
+			BaseRefName: it.BaseRefName,
+			Author:      it.Author.Login,
+			UpdatedAt:   it.UpdatedAt,
+			IsDraft:     it.IsDraft,
+		})
+	}
+	return prs, true, nil
+}
+
 // CreatePR opens a pull request of the branch checked out at dir, which must already be pushed. An empty title
 // fills the title and body from the branch's commits.
 func CreatePR(ctx context.Context, dir, title, body, base string, draft bool) (*model.GitPullRequest, error) {

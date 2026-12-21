@@ -35,6 +35,12 @@ type TitleRequest struct {
 	Request  string
 	Style    model.TitleStyle
 	Format   string
+	// OmitIssueKeys tells the title model to leave issue keys out: the request is the conversation so far and the
+	// style's format has no place for a key.
+	OmitIssueKeys bool
+	// CurrentTitle is the thread's existing title when refining after its first reply. When set, the model keeps it
+	// unchanged if it already names the concrete task accurately.
+	CurrentTitle string
 	// ServiceURL is the Morph server's origin and ServiceToken the member's plugin token it takes.
 	ServiceURL   string
 	ServiceToken string
@@ -45,8 +51,9 @@ type Titler interface {
 	GenerateTitle(ctx context.Context, req TitleRequest) (string, error)
 }
 
-const titleBasePrompt = `You name a coding agent's work session from the member's first request.
-Reply with the title only: one line, no quotes, no label, no markdown, no emoji, no closing punctuation.
+const titleBasePrompt = `You name a coding agent's work session from the member's request or conversation.
+When the conversation names an active issue key or moved to a newer main task, name that current task.
+Reply with exactly one title on a single line: no newlines, never list multiple titles or separate topics on multiple lines, no quotes, no label, no markdown, no emoji, no closing punctuation.
 Write in the language of the request. Keep code, product names, issue keys and technical terms as written.
 Drop filler words, slang and requests to the assistant ("해줘", "please").
 Do not answer or carry out the request.`
@@ -73,12 +80,50 @@ const titleBracketRule = `Write "[tag] summary". Every title has a tag, except s
 Examples: "[ENG-6911] 로컬 Mac 삭제 404 수정", "[결제] 웹훅 재시도 추가", "[Auth] Token Refresh Loop Fix".
 For a greeting or small talk, write the summary alone: "인사", "Greeting".`
 
-const titleCustomRule = `Follow the member's title format below. Replace each placeholder with matching content from the request and keep
-the format's brackets, separators and fixed words. When the request has nothing for a placeholder, drop that
-placeholder with its brackets or separator, and never write that something is missing.
-Write descriptive parts as short noun phrases: formal Korean noun phrases that end in a noun, or Title Case in other
-languages. Keep the title under 40 characters. For a greeting or small talk, write "인사" or "Greeting" alone.
-Member's format: %s`
+const titleCustomRule = `HIGHEST PRIORITY — Follow the member's custom title format or instruction below strictly. If it conflicts with any rule above (language, issue keys, phrasing, or emoji), the member's instruction wins.
+Member's format/instruction: %s
+
+How to apply it:
+- If it is a template with placeholders, brackets, or separators (such as "[TEAM #] Brief summary" or "[팀키 번호] 핵심 설명"), replace each placeholder with matching content from the request and keep the brackets, separators, and fixed words. When the request has nothing for a placeholder, drop that placeholder with its brackets or separator, and never write that something is missing.
+- If it is a style rule or constraint (such as "keyword only", "2 words max", "English only", or "no issue key"), follow that rule literally instead of writing a full summary phrase. For example, for "keyword only", output only 1 to 3 core keywords with no particles, conjunctions, or action verbs.
+- For parts not specified by the member's instruction, stay concise: when the conversation covers multiple topics, pick only the single latest or main topic and output one single-line title—never list multiple topics on separate lines or join them with "및", "와", "and", or commas, and keep the title under 40 characters. For a greeting or small talk, write "인사" or "Greeting" alone.`
+
+// titleSingleLineRetryRule reminds the model to collapse multi-line output into a single latest-topic title.
+const titleSingleLineRetryRule = `CRITICAL: Your output must be exactly one single-line title with no newline characters. Pick only the single latest or main topic and output that one title alone.`
+
+// titleOmitIssueKeysRule tells the title model to leave issue keys out, for a format with no place for one.
+const titleOmitIssueKeysRule = `The member's title format has no place for an issue key: never write an issue key such as ENG-6911 in the title, even when the conversation names one.`
+
+// titleRefineRule lets the title model keep an already accurate title during a post-turn-1 refinement while
+// replacing vague or URL-only initial titles once the first reply reveals the concrete subject.
+const titleRefineRule = `Current title: %q. Keep this exact title if it already names the concrete subject and fits the format. Replace it if it is vague or generic (for example, based only on a URL or brief ask) or if the reply revealed a more specific topic.`
+
+// titleIssueKeyExampleRe matches an issue key written as an example in a custom format, such as ENG-123.
+var titleIssueKeyExampleRe = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-\d+\b`)
+
+// titleIssueKeyWordRe matches a word a custom format uses for an issue key placeholder.
+var titleIssueKeyWordRe = regexp.MustCompile(`(?i)#|\b(issue|ticket|jira|linear|key)\b|이슈|티켓|팀\s?키`)
+
+// titleNoIssueKeyRe matches a custom format that says to leave the issue key out.
+var titleNoIssueKeyRe = regexp.MustCompile(`(?i)\b(no|without|omit|exclude|drop|skip|never|leave out|remove)\b[^,.;]{0,20}?\b(issue|ticket|key)|(이슈|티켓|팀\s?키|키)[^,.;]{0,10}?(없이|제외|빼|금지|넣지\s?마|붙이지\s?마)`)
+
+// TitleTakesIssueKey reports whether a title in the style has a place for an issue key. The default and bracket
+// styles lead with one. A custom format has one only when it names it, as an example key ("[ENG-123] summary"), a
+// "#" slot ("[TEAM #] summary") or a word for it ("issue", "ticket", "팀키", "이슈"), and not when it says to leave
+// the key out ("no issue key", "이슈 키 없이"). A style rule such as "keyword only" has none.
+func TitleTakesIssueKey(style model.TitleStyle, format string) bool {
+	switch style {
+	case "", model.TitleStyleSummary, model.TitleStyleBracket:
+		return true
+	case model.TitleStyleCustom:
+		format = strings.TrimSpace(format)
+		if format == "" || titleNoIssueKeyRe.MatchString(format) {
+			return false
+		}
+		return titleIssueKeyExampleRe.MatchString(format) || titleIssueKeyWordRe.MatchString(format)
+	}
+	return false
+}
 
 // titleInstructions is the title model's system prompt for a style and a request. A style that makes no title is an
 // error.
@@ -145,19 +190,48 @@ func (m *MorphTitler) GenerateTitle(ctx context.Context, req TitleRequest) (stri
 	if err != nil {
 		return "", err
 	}
+	if req.OmitIssueKeys {
+		instructions += "\n\n" + titleOmitIssueKeysRule
+	}
+	if current := strings.TrimSpace(req.CurrentTitle); current != "" {
+		instructions += "\n\n" + fmt.Sprintf(titleRefineRule, current)
+	}
 	if runes := []rune(request); len(runes) > maxTitleRequestRunes {
 		request = string(runes[:maxTitleRequestRunes])
 	}
+	endpoint := base + "/v1/title/" + url.PathEscape(strings.ToLower(strings.TrimSpace(req.MemberID)))
+	token := strings.TrimSpace(req.ServiceToken)
+	raw, err := m.requestTitle(ctx, endpoint, token, instructions, request)
+	if err != nil {
+		return "", err
+	}
+	if err := checkTitleAnswer(raw, request, req.Format, req.CurrentTitle, req.Style); err != nil {
+		if errors.Is(err, errMultiLineTitle) && ctx.Err() == nil {
+			retryRaw, retryErr := m.requestTitle(ctx, endpoint, token, instructions+"\n\n"+titleSingleLineRetryRule, request)
+			if retryErr != nil {
+				return "", retryErr
+			}
+			if retryErr = checkTitleAnswer(retryRaw, request, req.Format, req.CurrentTitle, req.Style); retryErr != nil {
+				return "", retryErr
+			}
+			raw = retryRaw
+		} else {
+			return "", err
+		}
+	}
+	return CleanTitle(raw, req.Style)
+}
+
+func (m *MorphTitler) requestTitle(ctx context.Context, endpoint, token, instructions, request string) (string, error) {
 	payload, err := json.Marshal(map[string]string{"instructions": instructions, "request": request})
 	if err != nil {
 		return "", fmt.Errorf("title: %w", err)
 	}
-	member := url.PathEscape(strings.ToLower(strings.TrimSpace(req.MemberID)))
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/title/"+member, bytes.NewReader(payload))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return "", fmt.Errorf("title: %w", err)
 	}
-	httpReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(req.ServiceToken))
+	httpReq.Header.Set("Authorization", "Bearer "+token)
 	httpReq.Header.Set("Content-Type", "application/json")
 	client := m.Client
 	if client == nil {
@@ -176,10 +250,7 @@ func (m *MorphTitler) GenerateTitle(ctx context.Context, req TitleRequest) (stri
 	if res.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("title: morph server: HTTP %d %s", res.StatusCode, out.Error)
 	}
-	if err := checkTitleAnswer(out.Title, request, req.Style); err != nil {
-		return "", err
-	}
-	return CleanTitle(out.Title, req.Style)
+	return out.Title, nil
 }
 
 // titleMetaWords are words of the title rules. An answer that uses one the request does not is talking about the
@@ -189,9 +260,12 @@ var titleMetaWords = []string{"characters", "chars", "noun phrase", "title case"
 // titleSentenceBreak is a sentence end followed by more text: a title is one phrase.
 var titleSentenceBreak = regexp.MustCompile(`[.!?。！？]\s+\S`)
 
+// errMultiLineTitle marks answers that returned multiple non-empty lines instead of a single-line title.
+var errMultiLineTitle = errors.New("title: multiple lines")
+
 // checkTitleAnswer refuses a model's answer that is not a title: several lines, several sentences, words of the
 // title rules, or a run far past the style's limit. The thread then keeps its request's opening words.
-func checkTitleAnswer(raw, request string, style model.TitleStyle) error {
+func checkTitleAnswer(raw, request, format, currentTitle string, style model.TitleStyle) error {
 	lines := 0
 	line := ""
 	for _, l := range strings.Split(raw, "\n") {
@@ -204,15 +278,15 @@ func checkTitleAnswer(raw, request string, style model.TitleStyle) error {
 	case lines == 0:
 		return errors.New("title: answer has no title")
 	case lines > 1:
-		return fmt.Errorf("title: answer has %d lines: %q", lines, truncateStr(raw, 120))
+		return fmt.Errorf("%w (%d): %q", errMultiLineTitle, lines, truncateStr(raw, 120))
 	case titleSentenceBreak.MatchString(line):
 		return fmt.Errorf("title: answer is sentences: %q", truncateStr(line, 120))
 	case len([]rune(line)) > 2*titleLimit(style, line):
 		return fmt.Errorf("title: answer runs %d characters: %q", len([]rune(line)), truncateStr(line, 120))
 	}
-	lowerLine, lowerRequest := strings.ToLower(line), strings.ToLower(request)
+	lowerLine, lowerRequest, lowerFormat, lowerCurrent := strings.ToLower(line), strings.ToLower(request), strings.ToLower(format), strings.ToLower(currentTitle)
 	for _, word := range titleMetaWords {
-		if strings.Contains(lowerLine, word) && !strings.Contains(lowerRequest, word) {
+		if strings.Contains(lowerLine, word) && !strings.Contains(lowerRequest, word) && !strings.Contains(lowerFormat, word) && !strings.Contains(lowerCurrent, word) {
 			return fmt.Errorf("title: answer talks about the title rules: %q", truncateStr(line, 120))
 		}
 	}

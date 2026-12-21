@@ -679,7 +679,7 @@ func runDeepSeekEdit(ctx context.Context, req TurnRequest, rawArgs string) deepS
 			return deepSeekToolResult{Output: "approval failed: " + aprErr.Error(), IsError: true}
 		}
 		if !outcome.Allowed() {
-			return deepSeekToolResult{Output: denialMessageCtx(ctx, outcome.Reason), IsError: true}
+			return deepSeekToolResult{Output: denialMessage(ctx, outcome.Reason), IsError: true}
 		}
 	}
 	if err := os.WriteFile(absPath, []byte(updated), info.Mode().Perm()); err != nil {
@@ -728,7 +728,7 @@ func runDeepSeekWrite(ctx context.Context, req TurnRequest, rawArgs string) deep
 			return deepSeekToolResult{Output: "approval failed: " + aprErr.Error(), IsError: true}
 		}
 		if !outcome.Allowed() {
-			return deepSeekToolResult{Output: denialMessageCtx(ctx, outcome.Reason), IsError: true}
+			return deepSeekToolResult{Output: denialMessage(ctx, outcome.Reason), IsError: true}
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
@@ -774,7 +774,7 @@ func runDeepSeekBash(ctx context.Context, req TurnRequest, rawArgs string) deepS
 			return deepSeekToolResult{Output: "approval failed: " + aprErr.Error(), Command: preview, IsError: true}
 		}
 		if !outcome.Allowed() {
-			return deepSeekToolResult{Output: denialMessageCtx(ctx, outcome.Reason), Command: preview, IsError: true}
+			return deepSeekToolResult{Output: denialMessage(ctx, outcome.Reason), Command: preview, IsError: true}
 		}
 	}
 

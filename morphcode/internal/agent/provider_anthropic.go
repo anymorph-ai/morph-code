@@ -4,18 +4,34 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 
+	"github.com/anymorph-ai/morph-code/morphcode/internal/claudeua"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
 const (
 	anthropicVersion       = "2023-06-01"
 	defaultAnthropicOrigin = "https://api.anthropic.com"
+	anthropicBetas         = "interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,effort-2025-11-24"
+	anthropicToolPrefix    = "_"
 )
+
+func applyAnthropicToolPrefix(name string) string {
+	if strings.HasPrefix(name, anthropicToolPrefix) {
+		return name
+	}
+	return anthropicToolPrefix + name
+}
+
+func stripAnthropicToolPrefix(name string) string {
+	return strings.TrimPrefix(name, anthropicToolPrefix)
+}
 
 func (c *ProviderClient) streamAnthropic(ctx context.Context, req LLMRequest, cb StreamCallbacks) (*LLMResponse, error) {
 	wireModel := strings.TrimSpace(req.WireModel)
@@ -40,15 +56,16 @@ func (c *ProviderClient) streamAnthropic(ctx context.Context, req LLMRequest, cb
 		maxTokens = defaultAnthropicMaxTokens(wireModel, isCustom)
 	}
 
-	// Build system blocks. DynamicContext is appended AFTER the cached static block so
-	// volatile state (todos, git branch, date) never busts the static prefix cache.
+	// Build system blocks: official Claude OAuth requires the identity block; custom Anthropic-compat
+	// providers get only the user's system prompt. DynamicContext is appended AFTER the cached static
+	// block so volatile state (todos, git branch, date) never busts the static prefix cache.
 	var systemBlocks []map[string]any
 	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" {
 		blk := map[string]any{
 			"type": "text",
 			"text": sp,
 		}
-		if !isCustom {
+		if !isCustom && !req.DisablePromptCache {
 			blk["cache_control"] = map[string]any{"type": "ephemeral"}
 		}
 		systemBlocks = append(systemBlocks, blk)
@@ -60,13 +77,17 @@ func (c *ProviderClient) streamAnthropic(ctx context.Context, req LLMRequest, cb
 		})
 	}
 
+	useToolPrefix := false
+
 	// Build wire messages (merging consecutive user/tool_result turns as required by Anthropic).
-	wireMessages := buildAnthropicMessages(req.Messages, wireModel)
+	wireMessages := buildAnthropicMessages(prepareRequestImages(req.Messages), wireModel, useToolPrefix)
 	if len(wireMessages) == 0 {
 		wireMessages = []map[string]any{{"role": "user", "content": "Continue."}}
 	}
-	// Mark the last user message with a prompt-cache breakpoint so multi-step loops reuse prefix cache.
-	markLastAnthropicUserCache(wireMessages)
+	if !isCustom && !req.DisablePromptCache {
+		// Mark the last user message with a prompt-cache breakpoint so multi-step loops reuse prefix cache.
+		markLastAnthropicUserCache(wireMessages)
+	}
 
 	payload := map[string]any{
 		"model":      wireModel,
@@ -78,6 +99,7 @@ func (c *ProviderClient) streamAnthropic(ctx context.Context, req LLMRequest, cb
 		payload["system"] = systemBlocks
 	}
 
+	// Tools with prefixing on official Claude OAuth to avoid built-in OAuth tool name collisions (matching omp).
 	if len(req.Tools) > 0 {
 		wireTools := make([]map[string]any, 0, len(req.Tools))
 		for i, t := range req.Tools {
@@ -85,12 +107,16 @@ func (c *ProviderClient) streamAnthropic(ctx context.Context, req LLMRequest, cb
 			if schema == nil {
 				schema = map[string]any{"type": "object", "properties": map[string]any{}}
 			}
+			toolName := t.Name
+			if useToolPrefix {
+				toolName = applyAnthropicToolPrefix(t.Name)
+			}
 			wt := map[string]any{
-				"name":         t.Name,
+				"name":         toolName,
 				"description":  t.Description,
 				"input_schema": schema,
 			}
-			if i == len(req.Tools)-1 {
+			if !isCustom && !req.DisablePromptCache && i == len(req.Tools)-1 {
 				wt["cache_control"] = map[string]any{"type": "ephemeral"}
 			}
 			wireTools = append(wireTools, wt)
@@ -131,6 +157,21 @@ func (c *ProviderClient) streamAnthropic(ctx context.Context, req LLMRequest, cb
 			}
 		}
 	}
+	// On official Claude requests with thinking enabled/adaptive, let Anthropic's server-side
+	// context management clear old thinking turns beyond the last 2 turns so historical signed
+	// thinking blocks remain intact on the wire (preventing 400 signature errors and prefix-cache
+	// invalidation).
+	if !isCustom && payload["thinking"] != nil {
+		payload["context_management"] = map[string]any{
+			"edits": []map[string]any{{
+				"type": "clear_thinking_20251015",
+				"keep": map[string]any{
+					"type":  "thinking_turns",
+					"value": 2,
+				},
+			}},
+		}
+	}
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -143,28 +184,35 @@ func (c *ProviderClient) streamAnthropic(ctx context.Context, req LLMRequest, cb
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
-	httpReq.Header.Set("anthropic-version", anthropicVersion)
 	if apiKey := strings.TrimSpace(req.APIKey); apiKey != "" {
 		httpReq.Header.Set("x-api-key", apiKey)
 	}
-	applyCustomHeaders(httpReq.Header, req.Headers)
-
-	resp, err := c.httpClient().Do(httpReq)
-	if err != nil {
-		return nil, err
+	if !isCustom {
+		httpReq.Header.Set("anthropic-beta", anthropicBetas)
+		httpReq.Header.Set("User-Agent", claudeua.UserAgent())
 	}
-	defer resp.Body.Close()
+	applyCustomHeaders(httpReq.Header, req.Headers)
 
 	prov := req.Provider
 	if prov == "" {
 		prov = model.ProviderClaude
 	}
+	resp, err := c.httpClient().Do(httpReq)
+	if err != nil {
+		return nil, classifyTransportError(ctx, prov, "anthropic request", err)
+	}
+	defer resp.Body.Close()
+
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		pErr := classifyHTTPError(prov, resp)
 		return &LLMResponse{RateLimited: pErr.RateLimited, ActualModel: wireModel}, pErr
 	}
 
-	return parseAnthropicSSE(resp.Body, prov, wireModel, cb)
+	res, parseErr := parseAnthropicSSE(resp.Body, prov, wireModel, useToolPrefix, cb)
+	if parseErr != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return res, parseErr
 }
 
 func normalizeAnthropicModelID(id string) string {
@@ -236,6 +284,10 @@ func parseSmallUint(s string) (int, bool) {
 	return val, true
 }
 
+func isClaudeMythosPreview(norm string) bool {
+	return strings.HasPrefix(norm, "claude-") && strings.Contains(norm, "mythos-preview")
+}
+
 // defaultAnthropicMaxTokens returns a model-ceiling output limit that stays constant across
 // reasoning effort switches (preserving prompt cache prefixes) while giving adaptive thinking
 // headroom so deep reasoning does not starve text or tool_use blocks.
@@ -246,6 +298,9 @@ func defaultAnthropicMaxTokens(wireModel string, isCustom bool) int {
 	norm := normalizeAnthropicModelID(wireModel)
 	if !strings.HasPrefix(norm, "claude-") {
 		return 16384
+	}
+	if isClaudeMythosPreview(norm) {
+		return 128000
 	}
 	major, minor, ok := parseClaudeVersion(norm)
 	if !ok {
@@ -271,6 +326,9 @@ func supportsAnthropicAdaptiveThinking(wireModel string, isCustom bool) bool {
 	if !strings.HasPrefix(norm, "claude-") {
 		return false
 	}
+	if isClaudeMythosPreview(norm) {
+		return true
+	}
 	major, minor, ok := parseClaudeVersion(norm)
 	if !ok {
 		return false
@@ -282,6 +340,26 @@ func supportsAnthropicAdaptiveThinking(wireModel string, isCustom bool) bool {
 		return false
 	}
 	return major == 4 && minor >= 6
+}
+
+// claudeAlwaysOnThinking reports whether the Claude model runs adaptive thinking by default
+// even when thinking/effort parameters are omitted (Claude 5+ and Mythos Preview). For those
+// models, omitting effort falls back to medium/high thinking instead of turning thinking off.
+func claudeAlwaysOnThinking(wireModel string) bool {
+	trimmed := strings.TrimSpace(wireModel)
+	if trimmed == "" {
+		// streamAnthropic defaults an empty wireModel to claude-sonnet-5-5.
+		return true
+	}
+	norm := normalizeAnthropicModelID(trimmed)
+	if !strings.HasPrefix(norm, "claude-") {
+		return false
+	}
+	if isClaudeMythosPreview(norm) {
+		return true
+	}
+	major, _, ok := parseClaudeVersion(norm)
+	return ok && major >= 5
 }
 
 func supportsAnthropicXHighEffort(wireModel string) bool {
@@ -333,7 +411,46 @@ func anthropicThinkingBudget(e model.ReasoningEffort, maxTokens int) int {
 	}
 }
 
-func buildAnthropicMessages(msgs []Message, wireModel string) []map[string]any {
+func isValidAnthropicToolIDByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+}
+
+// sanitizeAnthropicToolID enforces Anthropic's `^[a-zA-Z0-9_-]{1,64}$` tool_use.id / tool_use_id
+// constraint. Already-valid IDs return byte-for-byte unchanged to preserve prompt-cache prefixes;
+// invalid or overlong IDs (e.g. from cross-provider switches) get deterministic sanitization plus
+// an 8-hex SHA-256 suffix so distinct IDs never collide.
+func sanitizeAnthropicToolID(id string) string {
+	if len(id) >= 1 && len(id) <= 64 {
+		valid := true
+		for i := 0; i < len(id); i++ {
+			if !isValidAnthropicToolIDByte(id[i]) {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return id
+		}
+	}
+	if strings.TrimSpace(id) == "" {
+		return "toolu_morph"
+	}
+	var b strings.Builder
+	b.Grow(min(len(id), 55) + 9)
+	for i := 0; i < len(id) && b.Len() < 55; i++ {
+		if isValidAnthropicToolIDByte(id[i]) {
+			b.WriteByte(id[i])
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	sum := sha256.Sum256([]byte(id))
+	b.WriteByte('_')
+	b.WriteString(hex.EncodeToString(sum[:4]))
+	return b.String()
+}
+
+func buildAnthropicMessages(msgs []Message, wireModel string, useToolPrefix bool) []map[string]any {
 	var out []map[string]any
 	appendRole := func(role string, blocks []map[string]any) {
 		if len(blocks) == 0 {
@@ -347,8 +464,33 @@ func buildAnthropicMessages(msgs []Message, wireModel string) []map[string]any {
 		out = append(out, map[string]any{"role": role, "content": blocks})
 	}
 
+	var unmatchedToolIDs map[string]bool
+	var pendingContextBlocks []map[string]any
+	flushPendingContext := func() {
+		if len(pendingContextBlocks) == 0 {
+			return
+		}
+		appendRole("user", pendingContextBlocks)
+		pendingContextBlocks = nil
+	}
+
 	for _, m := range msgs {
+		if m.Role != RoleToolResult && m.Role != RoleContextUpdate {
+			unmatchedToolIDs = nil
+			flushPendingContext()
+		}
 		switch m.Role {
+		case RoleContextUpdate:
+			if formatted := formatRuntimeContextUpdate(m.TextContent()); formatted != "" {
+				blk := map[string]any{"type": "text", "text": formatted}
+				if len(unmatchedToolIDs) > 0 {
+					pendingContextBlocks = append(pendingContextBlocks, blk)
+				} else {
+					flushPendingContext()
+					appendRole("user", []map[string]any{blk})
+				}
+			}
+
 		case RoleUser:
 			var blocks []map[string]any
 			for _, b := range m.Content {
@@ -402,18 +544,26 @@ func buildAnthropicMessages(msgs []Message, wireModel string) []map[string]any {
 			if len(contentItems) == 0 {
 				contentItems = append(contentItems, map[string]any{"type": "text", "text": "(empty)"})
 			}
+			sanitizedID := sanitizeAnthropicToolID(m.ToolCallID)
 			tr := map[string]any{
 				"type":        "tool_result",
-				"tool_use_id": m.ToolCallID,
+				"tool_use_id": sanitizedID,
 				"content":     contentItems,
 			}
 			if m.IsError {
 				tr["is_error"] = true
 			}
 			appendRole("user", []map[string]any{tr})
+			if len(unmatchedToolIDs) > 0 {
+				delete(unmatchedToolIDs, sanitizedID)
+				if len(unmatchedToolIDs) == 0 {
+					flushPendingContext()
+				}
+			}
 
 		case RoleAssistant:
 			var blocks []map[string]any
+			var toolIDs map[string]bool
 			sameProvider := m.Provider == model.ProviderClaude && anthropicSameModelFamily(m.ModelID, wireModel)
 			for _, b := range m.Content {
 				switch b.Type {
@@ -439,24 +589,42 @@ func buildAnthropicMessages(msgs []Message, wireModel string) []map[string]any {
 						blocks = append(blocks, map[string]any{"type": "text", "text": b.Text})
 					}
 				case BlockToolCall:
-					var inputObj any = map[string]any{}
+					inputObj := map[string]any{}
 					if len(b.Arguments) > 0 {
-						var parsed any
+						var parsed map[string]any
 						if json.Unmarshal(b.Arguments, &parsed) == nil && parsed != nil {
 							inputObj = parsed
+						} else {
+							var anyVal any
+							if json.Unmarshal(b.Arguments, &anyVal) == nil && anyVal != nil {
+								inputObj = map[string]any{"value": anyVal}
+							}
 						}
 					}
+					toolName := b.Name
+					if useToolPrefix {
+						toolName = applyAnthropicToolPrefix(b.Name)
+					}
+					sanitizedID := sanitizeAnthropicToolID(b.ID)
+					if toolIDs == nil {
+						toolIDs = make(map[string]bool)
+					}
+					toolIDs[sanitizedID] = true
 					blocks = append(blocks, map[string]any{
 						"type":  "tool_use",
-						"id":    b.ID,
-						"name":  b.Name,
+						"id":    sanitizedID,
+						"name":  toolName,
 						"input": inputObj,
 					})
 				}
 			}
 			appendRole("assistant", blocks)
+			if len(toolIDs) > 0 {
+				unmatchedToolIDs = toolIDs
+			}
 		}
 	}
+	flushPendingContext()
 	return out
 }
 
@@ -475,18 +643,21 @@ func markLastAnthropicUserCache(msgs []map[string]any) {
 }
 
 type anthropicSSEEvent struct {
-	Type         string `json:"type"`
-	Index        int    `json:"index"`
-	Error        *struct {
+	Type  string `json:"type"`
+	Index int    `json:"index"`
+	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
-	Message      *struct {
+	Message *struct {
 		ID    string `json:"id"`
 		Model string `json:"model"`
 		Usage *struct {
 			InputTokens              int64 `json:"input_tokens"`
 			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
 			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+			CacheCreation            *struct {
+				Ephemeral1hInputTokens int64 `json:"ephemeral_1h_input_tokens"`
+			} `json:"cache_creation"`
 		} `json:"usage"`
 	} `json:"message"`
 	ContentBlock *struct {
@@ -498,7 +669,7 @@ type anthropicSSEEvent struct {
 		Signature string `json:"signature"`
 		Data      string `json:"data"`
 	} `json:"content_block"`
-	Delta        *struct {
+	Delta *struct {
 		Type        string `json:"type"`
 		Text        string `json:"text"`
 		Thinking    string `json:"thinking"`
@@ -506,19 +677,22 @@ type anthropicSSEEvent struct {
 		PartialJSON string `json:"partial_json"`
 		StopReason  string `json:"stop_reason"`
 	} `json:"delta"`
-	Usage        *struct {
+	Usage *struct {
 		InputTokens              int64 `json:"input_tokens"`
 		OutputTokens             int64 `json:"output_tokens"`
 		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
 		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+		CacheCreation            *struct {
+			Ephemeral1hInputTokens int64 `json:"ephemeral_1h_input_tokens"`
+		} `json:"cache_creation"`
 	} `json:"usage"`
 }
 
-func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, provider model.Provider, defaultModel string, cb StreamCallbacks) (*LLMResponse, error) {
+func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, provider model.Provider, defaultModel string, useToolPrefix bool, cb StreamCallbacks) (*LLMResponse, error) {
 	sc := bufio.NewScanner(body)
 	bufPtr := getSSEBuf()
 	defer putSSEBuf(bufPtr)
-	sc.Buffer(*bufPtr, 8*1024*1024)
+	sc.Buffer(*bufPtr, maxSSEScannerBytes)
 
 	type activeBlock struct {
 		kind      string
@@ -529,6 +703,7 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, provider mod
 		thinking  strings.Builder
 		signature strings.Builder
 		jsonArgs  strings.Builder
+		emitted   bool
 	}
 	blocksByIdx := make(map[int]*activeBlock, 4)
 	var blockOrder []int
@@ -578,6 +753,7 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, provider mod
 				StatusCode:      500,
 				Message:         msg,
 				ContextOverflow: IsContextOverflowMessage(msg),
+				PayloadTooLarge: IsPayloadTooLargeMessage(msg),
 				Retryable:       strings.Contains(strings.ToLower(msg), "overloaded"),
 			}
 
@@ -594,6 +770,9 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, provider mod
 					res.Usage.InputTokens += u.InputTokens
 					res.Usage.CacheReadTokens += u.CacheReadInputTokens
 					res.Usage.CacheWriteTokens += u.CacheCreationInputTokens
+					if u.CacheCreation != nil {
+						res.Usage.CacheWrite1hTokens += u.CacheCreation.Ephemeral1hInputTokens
+					}
 				}
 			}
 
@@ -606,7 +785,11 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, provider mod
 			ab := &activeBlock{kind: kind}
 			if kind == "tool_use" {
 				ab.id = ev.ContentBlock.ID
-				ab.name = ev.ContentBlock.Name
+				if useToolPrefix {
+					ab.name = stripAnthropicToolPrefix(ev.ContentBlock.Name)
+				} else {
+					ab.name = ev.ContentBlock.Name
+				}
 			} else if kind == "text" {
 				if initText := ev.ContentBlock.Text; initText != "" {
 					ab.text.WriteString(initText)
@@ -660,6 +843,27 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, provider mod
 				}
 			}
 
+		case "content_block_stop":
+			ab := blocksByIdx[ev.Index]
+			if ab == nil {
+				continue
+			}
+			// Require non-empty valid JSON before emitting mid-stream so a max_tokens cutoff that
+			// closes an empty tool_use block right before message_delta is never speculatively run.
+			if ab.kind == "tool_use" && !ab.emitted && cb.OnToolCall != nil &&
+				strings.TrimSpace(ab.id) != "" && strings.TrimSpace(ab.name) != "" {
+				rawArgs := strings.TrimSpace(ab.jsonArgs.String())
+				if rawArgs != "" && json.Valid([]byte(rawArgs)) {
+					ab.emitted = true
+					cb.OnToolCall(ContentBlock{
+						Type:      BlockToolCall,
+						ID:        ab.id,
+						Name:      ab.name,
+						Arguments: json.RawMessage(rawArgs),
+					})
+				}
+			}
+
 		case "message_delta":
 			if ev.Delta != nil && ev.Delta.StopReason != "" {
 				sawStopReason = true
@@ -671,6 +875,8 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, provider mod
 					res.StopReason = StopMaxTokens
 				case "pause_turn":
 					res.StopReason = StopPauseTurn
+				case "refusal":
+					res.StopReason = StopRefusal
 				default:
 					res.StopReason = StopEndTurn
 				}
@@ -688,6 +894,9 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, provider mod
 				if u.CacheCreationInputTokens > 0 {
 					res.Usage.CacheWriteTokens = u.CacheCreationInputTokens
 				}
+				if u.CacheCreation != nil && u.CacheCreation.Ephemeral1hInputTokens > 0 {
+					res.Usage.CacheWrite1hTokens = u.CacheCreation.Ephemeral1hInputTokens
+				}
 			}
 
 		case "message_stop":
@@ -695,7 +904,7 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, provider mod
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("read anthropic stream: %w", err)
+		return nil, classifyTransportError(context.Background(), provider, "read anthropic stream", err)
 	}
 	if !sawMessageStop && !sawStopReason {
 		return nil, &ProviderError{
@@ -761,7 +970,8 @@ func parseAnthropicSSE(body interface{ Read([]byte) (int, error) }, provider mod
 			}
 			res.Message.Content = append(res.Message.Content, tc)
 			hasToolCalls = true
-			if cb.OnToolCall != nil {
+			if !ab.emitted && cb.OnToolCall != nil {
+				ab.emitted = true
 				cb.OnToolCall(tc)
 			}
 		}
