@@ -33,6 +33,9 @@ private final class Wave1URLStub: URLProtocol, @unchecked Sendable {
 }
 
 final class Wave1ParityAndWALTests: XCTestCase {
+    override func invokeTest() {
+        MorphLocalization.withLanguage(.en) { super.invokeTest() }
+    }
     private var stubSession: URLSession!
 
     override func setUp() {

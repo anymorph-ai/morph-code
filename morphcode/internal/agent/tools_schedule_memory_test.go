@@ -113,7 +113,7 @@ func TestMemoryToolsAndProjectSkillsInjection(t *testing.T) {
 
 	globalSkillDir := filepath.Join(dataRoot, "members", "aaron", "skills", "team-notes")
 	_ = os.MkdirAll(globalSkillDir, 0o755)
-	_ = os.WriteFile(filepath.Join(globalSkillDir, "SKILL.md"), []byte("description: Shared team conventions\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(globalSkillDir, "SKILL.md"), []byte("---\nauto-invoke: true\ndescription: Shared team conventions\n---\n"), 0o644)
 
 	reg := NewDefaultRegistry(false)
 	env := ToolEnv{

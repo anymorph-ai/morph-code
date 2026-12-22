@@ -248,11 +248,21 @@ func ResolveModelProvider(modelID string, prompt string) (model.Provider, string
 	}
 }
 
+// IsBuiltinModelPrefix reports whether prefix names a built-in provider prefix (claude, codex, openai, agy, deepseek).
+func IsBuiltinModelPrefix(prefix string) bool {
+	switch strings.ToLower(strings.TrimSpace(prefix)) {
+	case "claude", "anthropic", "codex", "openai", "agy", "antigravity", "deepseek":
+		return true
+	default:
+		return false
+	}
+}
+
 func selectAutoModel(prompt string) (model.Provider, string) {
 	lower := strings.ToLower(prompt)
 	switch {
 	case strings.Contains(lower, "리서치") || strings.Contains(lower, "비교") || strings.Contains(lower, "분석") || strings.Contains(lower, "research"):
-		return model.ProviderCodex, "gpt-6.2-astra"
+		return model.ProviderCodex, "gpt-6.3-astra"
 	case strings.Contains(lower, "설계") || strings.Contains(lower, "기획") || strings.Contains(lower, "아키텍처") || strings.Contains(lower, "design"):
 		return model.ProviderClaude, "claude-fable-5-2"
 	default:

@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,10 +18,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/gitops"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
@@ -33,6 +37,7 @@ func (s *Server) registerExtendedWorkspaceRoutes() {
 	s.mux.HandleFunc("GET /v1/code/projects/{id}/git/branch-diff", s.auth(s.handleGitBranchDiff))
 	s.mux.HandleFunc("POST /v1/code/projects/{id}/git/commit-message", s.auth(s.handleGitCommitMessage))
 	s.mux.HandleFunc("GET /v1/code/projects/{id}/git/pr", s.auth(s.handleGitPRStatus))
+	s.mux.HandleFunc("GET /v1/code/projects/{id}/git/prs", s.auth(s.handleGitPRList))
 	s.mux.HandleFunc("POST /v1/code/projects/{id}/git/pr/create", s.auth(s.handleGitPRCreate))
 	s.mux.HandleFunc("POST /v1/code/projects/{id}/git/pr/merge", s.auth(s.handleGitPRMerge))
 	s.mux.HandleFunc("POST /v1/code/projects/{id}/git/worktree/remove", s.auth(s.handleGitWorktreeRemove))
@@ -46,13 +51,19 @@ func (s *Server) registerExtendedWorkspaceRoutes() {
 
 	s.mux.HandleFunc("GET /v1/code/projects/{id}/tree", s.auth(s.handleWorkspaceTree))
 	s.mux.HandleFunc("GET /v1/code/skills", s.auth(s.handleListSkills))
-	s.mux.HandleFunc("PUT /v1/code/skills/{name}", s.auth(s.handlePutSkill))
-	s.mux.HandleFunc("DELETE /v1/code/skills/{name}", s.auth(s.handleDeleteSkill))
+	s.mux.HandleFunc("PUT /v1/code/skills/sync", s.auth(s.handleSyncAccountSkills))
+	s.mux.HandleFunc("GET /v1/code/skills/{slug}", s.auth(s.handleGetSkill))
+	s.mux.HandleFunc("PUT /v1/code/skills/{slug}", s.auth(s.handlePutSkill))
+	s.mux.HandleFunc("PATCH /v1/code/skills/{slug}", s.auth(s.handlePatchSkill))
+	s.mux.HandleFunc("DELETE /v1/code/skills/{slug}", s.auth(s.handleDeleteSkill))
 	s.mux.HandleFunc("GET /v1/code/harness/config", s.auth(s.handleGetHarnessConfig))
 	s.mux.HandleFunc("PUT /v1/code/harness/config", s.auth(s.handlePutHarnessConfig))
 	s.mux.HandleFunc("GET /v1/code/projects/{id}/scripts", s.auth(s.handleListProjectScripts))
 	s.mux.HandleFunc("PUT /v1/code/projects/{id}/scripts", s.auth(s.handlePutProjectScripts))
 	s.mux.HandleFunc("POST /v1/code/projects/{id}/scripts/{scriptId}/run", s.auth(s.handleRunProjectScript))
+	s.mux.HandleFunc("GET /v1/code/projects/{id}/config", s.auth(s.handleGetProjectConfig))
+	s.mux.HandleFunc("PATCH /v1/code/projects/{id}/config", s.auth(s.handleUpdateProjectConfig))
+	s.mux.HandleFunc("POST /v1/code/projects/{id}/worktrees/cleanup", s.auth(s.handleCleanupProjectWorktrees))
 	s.mux.HandleFunc("GET /v1/code/threads/{id}/export", s.auth(s.handleExportThread))
 	// The CLI session routes register here, so server.go must not register them a second time.
 	s.registerCLISessionRoutes()
@@ -129,8 +140,115 @@ func writeGitResult(w http.ResponseWriter, r *http.Request, workDir, output stri
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// pushThreadBranch pushes the target's branch to origin.
 func (s *Server) pushThreadBranch(r *http.Request, target gitTarget, remote, branch string, setUpstream, forceWithLease bool) (string, error) {
 	return gitops.Push(r.Context(), target.workDir, remote, branch, setUpstream, forceWithLease)
+}
+
+const (
+	prCacheTTL        = 15 * time.Second
+	maxPRCacheEntries = 256
+)
+
+type prCacheKey struct {
+	kind    string // "pr" or "pr_details"
+	workDir string
+	branch  string
+	number  int
+}
+
+type prCacheEntry struct {
+	workDir       string
+	available     bool
+	pr            *model.GitPullRequest
+	ghUnavailable bool
+	body          []byte
+	etag          string
+	expiresAt     time.Time
+}
+
+type prResponseCache struct {
+	mu      sync.RWMutex
+	entries map[prCacheKey]prCacheEntry
+}
+
+func newPRResponseCache() *prResponseCache {
+	return &prResponseCache{entries: make(map[prCacheKey]prCacheEntry)}
+}
+
+func (c *prResponseCache) get(key prCacheKey) (prCacheEntry, bool) {
+	if c == nil {
+		return prCacheEntry{}, false
+	}
+	now := time.Now()
+	c.mu.RLock()
+	e, ok := c.entries[key]
+	c.mu.RUnlock()
+	if !ok || !now.Before(e.expiresAt) {
+		return prCacheEntry{}, false
+	}
+	return e, true
+}
+
+func (c *prResponseCache) put(key prCacheKey, entry prCacheEntry) {
+	if c == nil {
+		return
+	}
+	now := time.Now()
+	entry.workDir = key.workDir
+	entry.expiresAt = now.Add(prCacheTTL)
+	c.mu.Lock()
+	if len(c.entries) >= maxPRCacheEntries {
+		for k, v := range c.entries {
+			if !now.Before(v.expiresAt) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= maxPRCacheEntries {
+			clear(c.entries)
+		}
+	}
+	c.entries[key] = entry
+	c.mu.Unlock()
+}
+
+func (c *prResponseCache) invalidateWorkDir(workDir string) {
+	if c == nil {
+		return
+	}
+	clean := filepath.Clean(strings.TrimSpace(workDir))
+	if clean == "" {
+		return
+	}
+	c.mu.Lock()
+	for k, v := range c.entries {
+		if v.workDir == clean {
+			delete(c.entries, k)
+		}
+	}
+	c.mu.Unlock()
+}
+
+func (s *Server) invalidatePRCache(workDir string) {
+	if s != nil && s.prCache != nil {
+		s.prCache.invalidateWorkDir(workDir)
+	}
+}
+
+func weakPayloadETag(prefix string, body []byte) string {
+	sum := sha256.Sum256(body)
+	return `W/"` + prefix + `-` + hex.EncodeToString(sum[:8]) + `"`
+}
+
+func writeCachedJSONWithETag(w http.ResponseWriter, r *http.Request, etag string, body []byte) {
+	w.Header().Set("ETag", etag)
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
 }
 
 func (s *Server) handleGitPush(w http.ResponseWriter, r *http.Request) {
@@ -151,6 +269,9 @@ func (s *Server) handleGitPush(w http.ResponseWriter, r *http.Request) {
 	}
 	setUpstream := body.SetUpstream == nil || *body.SetUpstream
 	out, err := s.pushThreadBranch(r, target, body.Remote, body.Branch, setUpstream, body.ForceWithLease)
+	if err == nil {
+		s.invalidatePRCache(target.workDir)
+	}
 	writeGitResult(w, r, target.workDir, out, err, nil)
 }
 
@@ -167,6 +288,9 @@ func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := gitops.Pull(r.Context(), target.workDir, body.Rebase)
+	if err == nil {
+		s.invalidatePRCache(target.workDir)
+	}
 	writeGitResult(w, r, target.workDir, out, err, nil)
 }
 
@@ -224,7 +348,12 @@ func (s *Server) handleGitBranchDiff(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	diff, err := gitops.BranchDiff(r.Context(), target.workDir, target.baseBranch(r.URL.Query().Get("base")))
+	workDir, err := resolveRepoWorkDir(target.project, target.thread, target.workDir, r.URL.Query().Get("repo"))
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "repo_not_found"})
+		return
+	}
+	diff, err := gitops.BranchDiff(r.Context(), workDir, target.baseBranch(r.URL.Query().Get("base")))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -266,23 +395,51 @@ func (s *Server) handleGitPRStatus(w http.ResponseWriter, r *http.Request) {
 		if target.thread != nil && len(target.thread.LinkedPRs) > 0 {
 			resp["linkedPrs"] = target.thread.LinkedPRs
 		}
-		writeJSON(w, http.StatusOK, resp)
+		writeJSONWithETag(w, r, http.StatusOK, resp)
+		return
+	}
+	cleanDir := filepath.Clean(strings.TrimSpace(target.workDir))
+	branch := gitops.FastCurrentBranch(r.Context(), cleanDir)
+	cacheKey := prCacheKey{kind: "pr", workDir: cleanDir, branch: branch}
+	if cached, hit := s.prCache.get(cacheKey); hit {
+		if cached.ghUnavailable {
+			resp := map[string]any{"available": false, "reason": "gh_unavailable"}
+			if target.thread != nil && len(target.thread.LinkedPRs) > 0 {
+				resp["linkedPrs"] = target.thread.LinkedPRs
+			}
+			writeJSONWithETag(w, r, http.StatusOK, resp)
+			return
+		}
+		writeCachedJSONWithETag(w, r, cached.etag, cached.body)
 		return
 	}
 	available, pr, err := gitops.PRStatus(r.Context(), target.workDir)
 	if err != nil {
 		if errors.Is(err, gitops.ErrGHUnavailable) {
+			s.prCache.put(cacheKey, prCacheEntry{ghUnavailable: true})
 			resp := map[string]any{"available": false, "reason": "gh_unavailable"}
 			if target.thread != nil && len(target.thread.LinkedPRs) > 0 {
 				resp["linkedPrs"] = target.thread.LinkedPRs
 			}
-			writeJSON(w, http.StatusOK, resp)
+			writeJSONWithETag(w, r, http.StatusOK, resp)
 			return
 		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "available": available})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"available": available, "pr": pr})
+	body, mErr := json.Marshal(map[string]any{"available": available, "pr": pr})
+	if mErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "marshal_failed"})
+		return
+	}
+	etag := weakPayloadETag("pr", body)
+	s.prCache.put(cacheKey, prCacheEntry{
+		available: available,
+		pr:        pr,
+		body:      body,
+		etag:      etag,
+	})
+	writeCachedJSONWithETag(w, r, etag, body)
 }
 
 func (s *Server) handleGitPRCreate(w http.ResponseWriter, r *http.Request) {
@@ -313,7 +470,10 @@ func (s *Server) handleGitPRCreate(w http.ResponseWriter, r *http.Request) {
 			"available": false,
 			"relay":     true,
 			"error":     "gh_relay_unsupported",
-			"message":   "origin이 Morph git relay URL이라 gh CLI로 직접 PR을 열 수 없습니다. GitHub 플러그인을 통해 PR을 생성해 주세요.",
+			"message": i18n.T(r.Context(),
+				"origin이 Morph git relay URL이라 gh CLI로 직접 PR을 열 수 없습니다. GitHub 플러그인을 통해 PR을 생성해 주세요.",
+				"origin uses a Morph git relay URL, so gh CLI cannot open a PR directly. Please create the PR via the GitHub plugin.",
+			),
 		})
 		return
 	}
@@ -330,6 +490,7 @@ func (s *Server) handleGitPRCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	s.invalidatePRCache(target.workDir)
 	if target.thread != nil && pr != nil {
 		repo, num := parsePRRef(pr.URL, "", pr.Number)
 		_, _ = s.store.MarkThread(target.thread.ID, func(t *model.Thread) {
@@ -370,7 +531,10 @@ func (s *Server) handleGitPRMerge(w http.ResponseWriter, r *http.Request) {
 			"available": false,
 			"relay":     true,
 			"error":     "gh_relay_unsupported",
-			"message":   "origin이 Morph git relay URL이라 gh CLI로 직접 머지할 수 없습니다. GitHub 플러그인을 통해 머지해 주세요.",
+			"message": i18n.T(r.Context(),
+				"origin이 Morph git relay URL이라 gh CLI로 직접 머지할 수 없습니다. GitHub 플러그인을 통해 머지해 주세요.",
+				"origin uses a Morph git relay URL, so gh CLI cannot merge directly. Please merge via the GitHub plugin.",
+			),
 		})
 		return
 	}
@@ -383,6 +547,7 @@ func (s *Server) handleGitPRMerge(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "output": out})
 		return
 	}
+	s.invalidatePRCache(target.workDir)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out, "pr": pr})
 }
 
@@ -459,6 +624,9 @@ func (s *Server) handleGitWorktreeApply(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	out, err := gitops.ApplyWorktreeToMain(r.Context(), target.project.WorkspacePath, wtPath, body.TargetBranch, body.Mode)
+	if err == nil {
+		s.invalidatePRCache(target.project.WorkspacePath)
+	}
 	writeGitResult(w, r, target.project.WorkspacePath, out, err, nil)
 }
 
@@ -505,23 +673,43 @@ func (s *Server) handleGitPRDetails(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	cleanDir := filepath.Clean(strings.TrimSpace(target.workDir))
+	branch := gitops.FastCurrentBranch(r.Context(), cleanDir)
+	cacheKey := prCacheKey{kind: "pr_details", workDir: cleanDir, branch: branch, number: number}
+	if cached, hit := s.prCache.get(cacheKey); hit {
+		writeCachedJSONWithETag(w, r, cached.etag, cached.body)
+		return
+	}
 	details, err := gitops.PRDetails(r.Context(), target.workDir, number)
+	var payload map[string]any
 	switch {
 	case errors.Is(err, gitops.ErrGHUnavailable):
-		writeJSON(w, http.StatusOK, map[string]any{"available": false})
+		payload = map[string]any{"available": false}
 	case errors.Is(err, gitops.ErrNoPullRequest):
-		writeJSON(w, http.StatusOK, map[string]any{"available": true})
+		payload = map[string]any{"available": true}
 	case err != nil:
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "available": true})
+		return
 	default:
-		writeJSON(w, http.StatusOK, map[string]any{
+		payload = map[string]any{
 			"available":     true,
 			"pr":            details.PR,
 			"body":          details.Body,
 			"reviewThreads": details.ReviewThreads,
 			"issueComments": details.IssueComments,
-		})
+		}
 	}
+	body, mErr := json.Marshal(payload)
+	if mErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "marshal_failed"})
+		return
+	}
+	etag := weakPayloadETag("prd", body)
+	s.prCache.put(cacheKey, prCacheEntry{
+		body: body,
+		etag: etag,
+	})
+	writeCachedJSONWithETag(w, r, etag, body)
 }
 
 func (s *Server) handleGitPRCILogs(w http.ResponseWriter, r *http.Request) {
@@ -573,6 +761,7 @@ func (s *Server) handleGitPRReply(w http.ResponseWriter, r *http.Request) {
 		writePRError(w, err)
 		return
 	}
+	s.invalidatePRCache(target.workDir)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -660,6 +849,7 @@ func (s *Server) handleGitReview(w http.ResponseWriter, r *http.Request) {
 		Scope:    scope,
 		Diff:     diff,
 	})
+	s.invalidatePRCache(target.workDir)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -703,7 +893,7 @@ var reviewLLM = func(ctx context.Context, s *Server, req reviewLLMRequest) (stri
 // reviewClaudeBinary is the Claude Code CLI the model review pass runs.
 var reviewClaudeBinary = "claude"
 
-const reviewSystemPrompt = `You review a code diff as a senior engineer. Report only real problems in the added or changed lines:
+const reviewSystemPromptKO = `You review a code diff as a senior engineer. Report only real problems in the added or changed lines:
 bugs, security issues, data loss, race conditions, broken error handling, missing validation, leftover debug code and
 missing tests for risky logic. Skip style nits and praise.
 Reply with a JSON array only, no prose and no markdown fence. Each item:
@@ -711,8 +901,27 @@ Reply with a JSON array only, no prose and no markdown fence. Each item:
 "title": "<short Korean noun phrase>", "detail": "<one or two Korean sentences on the problem>", "suggestion": "<one Korean sentence on the fix>"}
 Reply [] when the diff has no real problem.`
 
-// claudeReview asks the local Claude Code CLI for a review of the diff.
+const reviewSystemPromptEN = `You review a code diff as a senior engineer. Report only real problems in the added or changed lines:
+bugs, security issues, data loss, race conditions, broken error handling, missing validation, leftover debug code and
+missing tests for risky logic. Skip style nits and praise.
+Reply with a JSON array only, no prose and no markdown fence. Each item:
+{"severity": "critical|high|medium|low", "file": "<path exactly as in the diff header b/...>", "line": <line number in the new file>,
+"title": "<short English noun phrase>", "detail": "<one or two English sentences on the problem>", "suggestion": "<one English sentence on the fix>"}
+Reply [] when the diff has no real problem.`
+
+// hasHealthyAccount reports whether the provider has a local CLI or configured API key.
+func (s *Server) hasHealthyAccount(provider model.Provider, _ string) bool {
+	if s.providers != nil && s.providers.APIKey(provider) != "" {
+		return true
+	}
+	return harness.DetectNativeCLIAvailability()[string(provider)]
+}
+
+// claudeReview asks Claude Code for a review of the diff, using the user's local claude CLI or ANTHROPIC_API_KEY.
 func (s *Server) claudeReview(ctx context.Context, req reviewLLMRequest) (string, string, error) {
+	if !s.hasHealthyAccount(model.ProviderClaude, req.MemberID) {
+		return "", "", errReviewLLMUnavailable
+	}
 	bin, err := exec.LookPath(reviewClaudeBinary)
 	if err != nil {
 		return "", "", errReviewLLMUnavailable
@@ -735,7 +944,7 @@ func (s *Server) claudeReview(ctx context.Context, req reviewLLMRequest) (string
 	cmd := exec.CommandContext(ctx, bin,
 		"-p",
 		"--model", llmReviewModel,
-		"--system-prompt", reviewSystemPrompt,
+		"--system-prompt", i18n.T(ctx, reviewSystemPromptKO, reviewSystemPromptEN),
 		"--tools", "",
 		"--strict-mcp-config",
 		"--setting-sources", "",
@@ -749,7 +958,11 @@ func (s *Server) claudeReview(ctx context.Context, req reviewLLMRequest) (string
 	if threadID == "" {
 		threadID = "code-review"
 	}
-	cmd.Env = harness.BuildClaudeEnv(s.providers.APIKey(model.ProviderClaude), req.MemberID, threadID, os.Environ())
+	var apiKey string
+	if s.providers != nil {
+		apiKey = s.providers.APIKey(model.ProviderClaude)
+	}
+	cmd.Env = harness.BuildClaudeEnv(apiKey, req.MemberID, threadID, os.Environ())
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -769,10 +982,10 @@ func (s *Server) reviewDiff(ctx context.Context, req reviewLLMRequest) model.Cod
 	files := parseReviewDiff(req.Diff)
 	resp := model.CodeReviewResponse{OK: true, Scope: req.Scope, Findings: []model.CodeReviewFinding{}, Model: staticReviewModel}
 	if len(files) == 0 {
-		resp.Summary = "검토할 변경이 없습니다."
+		resp.Summary = i18n.T(ctx, "검토할 변경이 없습니다.", "No changes to review.")
 		return resp
 	}
-	static := staticReviewFindings(files)
+	static := staticReviewFindings(ctx, files)
 	findings := static
 	if raw, modelName, err := reviewLLM(ctx, s, req); err == nil {
 		if llm, ok := parseLLMFindings(raw, files); ok {
@@ -789,7 +1002,7 @@ func (s *Server) reviewDiff(ctx context.Context, req reviewLLMRequest) model.Cod
 		findings = findings[:maxReviewFindings]
 	}
 	resp.Findings = findings
-	resp.Summary = reviewSummary(files, findings, strings.Contains(req.Diff, "[diff truncated"))
+	resp.Summary = reviewSummary(ctx, files, findings, strings.Contains(req.Diff, "[diff truncated"))
 	return resp
 }
 
@@ -884,14 +1097,17 @@ func hunkNewStart(header string) int {
 // reviewRule is one built-in check over added lines. exts limits it to files with those extensions; empty means
 // every text file.
 type reviewRule struct {
-	id         string
-	severity   string
-	exts       []string
-	skipTests  bool
-	pattern    *regexp.Regexp
-	title      string
-	detail     string
-	suggestion string
+	id           string
+	severity     string
+	exts         []string
+	skipTests    bool
+	pattern      *regexp.Regexp
+	title        string
+	detail       string
+	suggestion   string
+	titleEN      string
+	detailEN     string
+	suggestionEN string
 	// onCode checks the line with its string literals removed, so text inside quotes cannot trigger the check.
 	onCode bool
 }
@@ -936,41 +1152,59 @@ var secretRules = []reviewRule{
 // codeRules are the built-in checks besides secrets.
 var codeRules = []reviewRule{
 	{id: "debug-console", severity: "low", exts: jsExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`\bconsole\.(?:log|debug|trace|dir)\s*\(|^\s*debugger\s*;?\s*$`),
-		title: "디버그 출력 잔존", detail: "console 출력이나 debugger 문이 남아 있습니다.", suggestion: "디버그 코드를 지우거나 로거로 바꾸세요."},
+		title: "디버그 출력 잔존", detail: "console 출력이나 debugger 문이 남아 있습니다.", suggestion: "디버그 코드를 지우거나 로거로 바꾸세요.",
+		titleEN: "Leftover debug output", detailEN: "console output or a debugger statement remains.", suggestionEN: "Remove the debug code or replace it with a logger."},
 	{id: "debug-go-print", severity: "low", exts: goExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`\bfmt\.Print(?:ln|f)?\s*\(|^\s*println\s*\(`),
-		title: "디버그 출력 잔존", detail: "fmt.Print 계열 출력이 표준 출력으로 나갑니다.", suggestion: "디버그용이면 지우고, 기록이 필요하면 log 패키지를 쓰세요."},
+		title: "디버그 출력 잔존", detail: "fmt.Print 계열 출력이 표준 출력으로 나갑니다.", suggestion: "디버그용이면 지우고, 기록이 필요하면 log 패키지를 쓰세요.",
+		titleEN: "Leftover debug output", detailEN: "fmt.Print output writes directly to stdout.", suggestionEN: "Remove it if used for debugging, or use the log package if logging is needed."},
 	{id: "debug-python-print", severity: "low", exts: pyExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`^\s*print\s*\(|\bbreakpoint\s*\(\s*\)|\bpdb\.set_trace\s*\(`),
-		title: "디버그 출력 잔존", detail: "print나 breakpoint 같은 디버그 코드가 남아 있습니다.", suggestion: "디버그 코드를 지우거나 logging으로 바꾸세요."},
+		title: "디버그 출력 잔존", detail: "print나 breakpoint 같은 디버그 코드가 남아 있습니다.", suggestion: "디버그 코드를 지우거나 logging으로 바꾸세요.",
+		titleEN: "Leftover debug output", detailEN: "Debug statements such as print or breakpoint remain.", suggestionEN: "Remove the debug code or switch to the logging module."},
 	{id: "debug-swift-print", severity: "low", exts: swiftExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`^\s*(?:print|debugPrint|dump)\s*\(`),
-		title: "디버그 출력 잔존", detail: "print 계열 디버그 출력이 남아 있습니다.", suggestion: "지우거나 os.Logger로 바꾸세요."},
+		title: "디버그 출력 잔존", detail: "print 계열 디버그 출력이 남아 있습니다.", suggestion: "지우거나 os.Logger로 바꾸세요.",
+		titleEN: "Leftover debug output", detailEN: "Debug print output remains.", suggestionEN: "Remove it or replace it with os.Logger."},
 	{id: "debug-rust-print", severity: "low", exts: rustExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`\bdbg!\s*\(|^\s*println!\s*\(`),
-		title: "디버그 출력 잔존", detail: "dbg!나 println! 디버그 출력이 남아 있습니다.", suggestion: "지우거나 log/tracing 매크로로 바꾸세요."},
+		title: "디버그 출력 잔존", detail: "dbg!나 println! 디버그 출력이 남아 있습니다.", suggestion: "지우거나 log/tracing 매크로로 바꾸세요.",
+		titleEN: "Leftover debug output", detailEN: "Debug output via dbg! or println! remains.", suggestionEN: "Remove it or switch to log/tracing macros."},
 	{id: "debug-ruby", severity: "low", exts: rubyExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`\bbinding\.pry\b|\bbyebug\b`),
-		title: "디버거 호출 잔존", detail: "binding.pry나 byebug가 남아 있습니다.", suggestion: "디버거 호출을 지우세요."},
+		title: "디버거 호출 잔존", detail: "binding.pry나 byebug가 남아 있습니다.", suggestion: "디버거 호출을 지우세요.",
+		titleEN: "Leftover debugger call", detailEN: "A binding.pry or byebug call remains.", suggestionEN: "Remove the debugger invocation."},
 	{id: "todo-marker", severity: "low", pattern: regexp.MustCompile(`\b(?:TODO|FIXME|HACK|XXX)\b`),
-		title: "미완료 표시", detail: "TODO, FIXME, HACK 같은 미완료 표시가 새로 추가됐습니다.", suggestion: "병합 전에 처리하거나 이슈로 옮기고 링크를 남기세요."},
+		title: "미완료 표시", detail: "TODO, FIXME, HACK 같은 미완료 표시가 새로 추가됐습니다.", suggestion: "병합 전에 처리하거나 이슈로 옮기고 링크를 남기세요.",
+		titleEN: "Unfinished marker", detailEN: "A new TODO, FIXME, or HACK marker was added.", suggestionEN: "Resolve it before merging, or move it to an issue and link it."},
 	{id: "swallowed-error-go", severity: "medium", exts: goExts, onCode: true, pattern: regexp.MustCompile(`if\s+err\s*!=\s*nil\s*\{\s*\}`),
-		title: "오류 무시", detail: "err를 확인하지만 아무 처리도 하지 않습니다.", suggestion: "오류를 반환하거나 기록하세요."},
+		title: "오류 무시", detail: "err를 확인하지만 아무 처리도 하지 않습니다.", suggestion: "오류를 반환하거나 기록하세요.",
+		titleEN: "Swallowed error", detailEN: "err is checked, but the branch does nothing.", suggestionEN: "Return or log the error."},
 	{id: "swallowed-error-js", severity: "medium", exts: jsExts, onCode: true, pattern: regexp.MustCompile(`catch\s*(?:\([^)]*\))?\s*\{\s*\}|\.catch\(\s*\(\s*\w*\s*\)\s*=>\s*(?:\{\s*\}|null|undefined)\s*\)`),
-		title: "오류 무시", detail: "catch 블록이 비어 있어 실패가 조용히 사라집니다.", suggestion: "오류를 기록하거나 호출자에게 다시 던지세요."},
+		title: "오류 무시", detail: "catch 블록이 비어 있어 실패가 조용히 사라집니다.", suggestion: "오류를 기록하거나 호출자에게 다시 던지세요.",
+		titleEN: "Swallowed error", detailEN: "The catch block is empty, silently hiding failures.", suggestionEN: "Log the error or rethrow it to the caller."},
 	{id: "swallowed-error-python", severity: "medium", exts: pyExts, onCode: true, pattern: regexp.MustCompile(`^\s*except(?:\s+[\w.,() ]+)?\s*:\s*pass\b|^\s*except\s*:\s*$`),
-		title: "오류 무시", detail: "except가 모든 오류를 잡거나 pass로 넘깁니다.", suggestion: "잡을 예외를 좁히고 기록하거나 다시 올리세요."},
+		title: "오류 무시", detail: "except가 모든 오류를 잡거나 pass로 넘깁니다.", suggestion: "잡을 예외를 좁히고 기록하거나 다시 올리세요.",
+		titleEN: "Swallowed error", detailEN: "except catches overly broad errors or silently ignores them with pass.", suggestionEN: "Narrow the exception type and log or re-raise it."},
 	{id: "swallowed-error-swift", severity: "medium", exts: swiftExts, onCode: true, pattern: regexp.MustCompile(`catch\s*\{\s*\}`),
-		title: "오류 무시", detail: "catch 블록이 비어 있어 실패가 조용히 사라집니다.", suggestion: "오류를 기록하거나 사용자에게 알리세요."},
+		title: "오류 무시", detail: "catch 블록이 비어 있어 실패가 조용히 사라집니다.", suggestion: "오류를 기록하거나 사용자에게 알리세요.",
+		titleEN: "Swallowed error", detailEN: "The catch block is empty, silently swallowing failures.", suggestionEN: "Log the error or surface it to the user."},
 	{id: "force-unwrap-swift", severity: "medium", exts: swiftExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`\btry!|\bas!|[\w\)\]]!(?:\.|\)|,|\s*$|\s+[^=\s])`),
-		title: "강제 언래핑", detail: "try!, as! 또는 강제 언래핑(!)은 값이 없을 때 앱을 종료시킵니다.", suggestion: "if let, guard let 또는 do-catch로 처리하세요."},
+		title: "강제 언래핑", detail: "try!, as! 또는 강제 언래핑(!)은 값이 없을 때 앱을 종료시킵니다.", suggestion: "if let, guard let 또는 do-catch로 처리하세요.",
+		titleEN: "Force unwrap", detailEN: "try!, as!, or force unwrapping (!) crashes the app when a value is missing.", suggestionEN: "Handle it safely with if let, guard let, or do-catch."},
 	{id: "unsafe-rust-unwrap", severity: "low", exts: rustExts, skipTests: true, onCode: true, pattern: regexp.MustCompile(`\.unwrap\(\)|\.expect\(`),
-		title: "unwrap 사용", detail: "unwrap/expect는 실패 시 panic을 일으킵니다.", suggestion: "? 연산자나 match로 오류를 전달하세요."},
+		title: "unwrap 사용", detail: "unwrap/expect는 실패 시 panic을 일으킵니다.", suggestion: "? 연산자나 match로 오류를 전달하세요.",
+		titleEN: "Use of unwrap", detailEN: "unwrap/expect triggers a panic on failure.", suggestionEN: "Propagate the error using the ? operator or match."},
 	{id: "unsafe-ts-escape", severity: "low", exts: jsExts, skipTests: true, pattern: regexp.MustCompile(`\bas\s+any\b|@ts-ignore|@ts-nocheck|eslint-disable`),
-		title: "타입 검사 우회", detail: "as any, @ts-ignore, eslint-disable은 타입·린트 검사를 끕니다.", suggestion: "정확한 타입을 쓰거나 예외 사유를 주석으로 남기세요."},
+		title: "타입 검사 우회", detail: "as any, @ts-ignore, eslint-disable은 타입·린트 검사를 끕니다.", suggestion: "정확한 타입을 쓰거나 예외 사유를 주석으로 남기세요.",
+		titleEN: "Type/lint check bypass", detailEN: "as any, @ts-ignore, or eslint-disable disables type or lint safety checks.", suggestionEN: "Use an explicit type or document why the suppression is required."},
 	{id: "unsafe-eval", severity: "high", exts: append(append([]string{}, jsExts...), pyExts...), onCode: true, pattern: regexp.MustCompile(`(?:^|[^\w.])(?:eval|exec)\s*\(|new\s+Function\s*\(`),
-		title: "동적 코드 실행", detail: "eval/exec는 입력이 섞이면 임의 코드 실행으로 이어집니다.", suggestion: "동적 실행 없이 구현하세요."},
+		title: "동적 코드 실행", detail: "eval/exec는 입력이 섞이면 임의 코드 실행으로 이어집니다.", suggestion: "동적 실행 없이 구현하세요.",
+		titleEN: "Dynamic code execution", detailEN: "eval/exec can lead to arbitrary code execution if untrusted input reaches it.", suggestionEN: "Implement this without dynamic code execution."},
 	{id: "unsafe-html", severity: "medium", exts: jsExts, pattern: regexp.MustCompile(`dangerouslySetInnerHTML|\.innerHTML\s*=|v-html=`),
-		title: "HTML 직접 주입", detail: "검증하지 않은 HTML을 넣으면 XSS가 생길 수 있습니다.", suggestion: "텍스트로 렌더링하거나 sanitizer를 거치세요."},
+		title: "HTML 직접 주입", detail: "검증하지 않은 HTML을 넣으면 XSS가 생길 수 있습니다.", suggestion: "텍스트로 렌더링하거나 sanitizer를 거치세요.",
+		titleEN: "Direct HTML injection", detailEN: "Injecting unvalidated HTML can introduce XSS vulnerabilities.", suggestionEN: "Render as plain text or sanitize the HTML first."},
 	{id: "unsafe-shell", severity: "medium", exts: append(append([]string{}, goExts...), pyExts...), pattern: regexp.MustCompile(`shell\s*=\s*True|exec\.Command(?:Context)?\([^)]*"(?:ba)?sh",\s*"-c"`),
-		title: "셸 경유 실행", detail: "셸을 거친 명령 실행은 입력이 섞이면 명령 주입이 됩니다.", suggestion: "셸 없이 인자 목록으로 실행하세요."},
+		title: "셸 경유 실행", detail: "셸을 거친 명령 실행은 입력이 섞이면 명령 주입이 됩니다.", suggestion: "셸 없이 인자 목록으로 실행하세요.",
+		titleEN: "Shell command execution", detailEN: "Executing commands through a shell risks command injection if input is interpolated.", suggestionEN: "Pass arguments as an explicit list without invoking a shell."},
 	{id: "unsafe-tls", severity: "high", exts: goExts, pattern: regexp.MustCompile(`InsecureSkipVerify:\s*true`),
-		title: "TLS 검증 해제", detail: "InsecureSkipVerify는 중간자 공격을 허용합니다.", suggestion: "인증서 검증을 켜고 필요한 CA만 추가하세요."},
+		title: "TLS 검증 해제", detail: "InsecureSkipVerify는 중간자 공격을 허용합니다.", suggestion: "인증서 검증을 켜고 필요한 CA만 추가하세요.",
+		titleEN: "TLS verification disabled", detailEN: "InsecureSkipVerify exposes connections to man-in-the-middle attacks.", suggestionEN: "Keep certificate verification enabled and configure only required CAs."},
 }
 
 func reviewExt(p string) string {
@@ -1012,7 +1246,7 @@ func ruleApplies(rule reviewRule, f *reviewDiffFile) bool {
 }
 
 // staticReviewFindings runs the built-in checks over the diff's added lines.
-func staticReviewFindings(files []*reviewDiffFile) []model.CodeReviewFinding {
+func staticReviewFindings(ctx context.Context, files []*reviewDiffFile) []model.CodeReviewFinding {
 	findings := []model.CodeReviewFinding{}
 	add := func(rule, severity string, f *reviewDiffFile, line int, title, detail, suggestion string) {
 		findings = append(findings, model.CodeReviewFinding{
@@ -1053,9 +1287,18 @@ func staticReviewFindings(files []*reviewDiffFile) []model.CodeReviewFinding {
 						continue
 					}
 					perRule[rule.id]++
-					add(rule.id, rule.severity, f, l.line, "하드코딩된 비밀값 의심",
-						"비밀값으로 보이는 값("+redactSecret(m[0])+")이 코드에 들어갔습니다. 저장소 기록에 남으면 유출됩니다.",
-						"값을 지우고 환경 변수나 비밀 관리 도구에서 읽으세요. 이미 커밋했다면 키를 교체하세요.")
+					add(rule.id, rule.severity, f, l.line,
+						i18n.T(ctx, "하드코딩된 비밀값 의심", "Possible hardcoded secret"),
+						i18n.Tf(ctx,
+							"비밀값으로 보이는 값(%s)이 코드에 들어갔습니다. 저장소 기록에 남으면 유출됩니다.",
+							"A value that looks like a secret (%s) appears in the code and could leak in repository history.",
+							redactSecret(m[0]),
+						),
+						i18n.T(ctx,
+							"값을 지우고 환경 변수나 비밀 관리 도구에서 읽으세요. 이미 커밋했다면 키를 교체하세요.",
+							"Remove the value and read it from environment variables or a secrets manager. Rotate the key if already committed.",
+						),
+					)
 					break
 				}
 			}
@@ -1082,7 +1325,11 @@ func staticReviewFindings(files []*reviewDiffFile) []model.CodeReviewFinding {
 					continue
 				}
 				perRule[rule.id]++
-				add(rule.id, rule.severity, f, l.line, rule.title, rule.detail, rule.suggestion)
+				add(rule.id, rule.severity, f, l.line,
+					i18n.T(ctx, rule.title, rule.titleEN),
+					i18n.T(ctx, rule.detail, rule.detailEN),
+					i18n.T(ctx, rule.suggestion, rule.suggestionEN),
+				)
 			}
 		}
 		if changed := f.additions + f.deletions; changed > largeFileEditLines && !generated {
@@ -1090,15 +1337,33 @@ func staticReviewFindings(files []*reviewDiffFile) []model.CodeReviewFinding {
 			if len(f.added) > 0 {
 				line = f.added[0].line
 			}
-			add("large-file-edit", "medium", f, line, "큰 단일 파일 변경",
-				fmt.Sprintf("이 파일에서 %d줄(+%d/-%d)이 바뀌어 한 번에 검토하기 어렵습니다.", changed, f.additions, f.deletions),
-				"기능 단위로 나누거나 기계적 변경과 로직 변경을 분리하세요.")
+			add("large-file-edit", "medium", f, line,
+				i18n.T(ctx, "큰 단일 파일 변경", "Large single-file change"),
+				i18n.Tf(ctx,
+					"이 파일에서 %d줄(+%d/-%d)이 바뀌어 한 번에 검토하기 어렵습니다.",
+					"%d lines (+%d/-%d) changed in this file, making it difficult to review at once.",
+					changed, f.additions, f.deletions,
+				),
+				i18n.T(ctx,
+					"기능 단위로 나누거나 기계적 변경과 로직 변경을 분리하세요.",
+					"Split changes by feature or separate mechanical edits from logic changes.",
+				),
+			)
 		}
 	}
 	if !testsChanged && mostChangedSource != nil && sourceAdded >= untestedSourceLines {
-		add("missing-tests", "low", mostChangedSource, 0, "테스트 변경 없음",
-			fmt.Sprintf("소스 코드가 %d줄 추가됐지만 테스트 파일은 바뀌지 않았습니다.", sourceAdded),
-			"바뀐 동작을 확인하는 테스트를 추가하세요.")
+		add("missing-tests", "low", mostChangedSource, 0,
+			i18n.T(ctx, "테스트 변경 없음", "No test changes"),
+			i18n.Tf(ctx,
+				"소스 코드가 %d줄 추가됐지만 테스트 파일은 바뀌지 않았습니다.",
+				"%d lines of source code were added without any test file updates.",
+				sourceAdded,
+			),
+			i18n.T(ctx,
+				"바뀐 동작을 확인하는 테스트를 추가하세요.",
+				"Add tests verifying the changed behavior.",
+			),
+		)
 	}
 	return findings
 }
@@ -1214,8 +1479,8 @@ func sortFindings(findings []model.CodeReviewFinding) {
 	})
 }
 
-// reviewSummary is one Korean line with the diff's size and the findings by severity.
-func reviewSummary(files []*reviewDiffFile, findings []model.CodeReviewFinding, truncated bool) string {
+// reviewSummary is one localized line with the diff's size and the findings by severity.
+func reviewSummary(ctx context.Context, files []*reviewDiffFile, findings []model.CodeReviewFinding, truncated bool) string {
 	additions, deletions := 0, 0
 	for _, f := range files {
 		additions += f.additions
@@ -1225,20 +1490,25 @@ func reviewSummary(files []*reviewDiffFile, findings []model.CodeReviewFinding, 
 	for _, f := range findings {
 		counts[f.Severity]++
 	}
-	summary := fmt.Sprintf("파일 %d개(+%d/-%d) 검토", len(files), additions, deletions)
+	summary := i18n.Tf(ctx, "파일 %d개(+%d/-%d) 검토", "Reviewed %d file(s) (+%d/-%d)", len(files), additions, deletions)
 	if len(findings) == 0 {
-		summary += ": 발견된 문제가 없습니다."
+		summary += i18n.T(ctx, ": 발견된 문제가 없습니다.", ": no issues found.")
 	} else {
 		parts := []string{}
-		for _, sev := range []struct{ key, label string }{{"critical", "치명"}, {"high", "높음"}, {"medium", "중간"}, {"low", "낮음"}} {
+		for _, sev := range []struct{ key, ko, en string }{
+			{"critical", "치명", "critical"},
+			{"high", "높음", "high"},
+			{"medium", "중간", "medium"},
+			{"low", "낮음", "low"},
+		} {
 			if counts[sev.key] > 0 {
-				parts = append(parts, fmt.Sprintf("%s %d", sev.label, counts[sev.key]))
+				parts = append(parts, fmt.Sprintf("%s %d", i18n.T(ctx, sev.ko, sev.en), counts[sev.key]))
 			}
 		}
-		summary += fmt.Sprintf(": 문제 %d건(%s).", len(findings), strings.Join(parts, ", "))
+		summary += i18n.Tf(ctx, ": 문제 %d건(%s).", ": %d issue(s) (%s).", len(findings), strings.Join(parts, ", "))
 	}
 	if truncated {
-		summary += " 변경이 커서 diff 일부만 검토했습니다."
+		summary += i18n.T(ctx, " 변경이 커서 diff 일부만 검토했습니다.", " Only part of the diff was reviewed due to its size.")
 	}
 	return summary
 }

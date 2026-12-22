@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/router"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/store"
@@ -25,20 +26,30 @@ import (
 // compactSummaryPrefix opens legacy fallback compaction notes stored before CompactionMeta existed.
 // A new agent session reads the conversation from the latest compaction summary on, so the compacted part
 // is not replayed.
-const compactSummaryPrefix = "[대화 요약]"
+const (
+	compactSummaryPrefix   = "[대화 요약]"
+	compactSummaryPrefixEN = "[Conversation Summary]"
+)
 
 // compactMarkerContent is the concise display label stored on every compaction system message.
 // Detailed fallback handoff summaries live inside Message.Compaction.Summary and are never rendered as chat prose.
-const compactMarkerContent = "컨텍스트 압축됨"
+const (
+	compactMarkerContent   = "컨텍스트 압축됨"
+	compactMarkerContentEN = "Context compacted"
+)
 
 // legacyNativeCompactContent is the display text older daemons stored for native compaction.
-const legacyNativeCompactContent = "대화 컨텍스트를 압축했습니다."
+const (
+	legacyNativeCompactContent   = "대화 컨텍스트를 압축했습니다."
+	legacyNativeCompactContentEN = "Conversation context has been compacted."
+)
 
 // Limits of a fallback compaction summary.
 const (
 	compactRequestLimit  = 12
 	compactDecisionLimit = 8
 	compactLineChars     = 300
+	compactQuoteChars    = 160
 	compactFileLimit     = 40
 )
 
@@ -56,6 +67,7 @@ func daemonCapabilities() []string {
 		"thread_pinning",
 		"attachments",
 		"steer",
+		"mid_turn_model_switch",
 		"claude_interactive_approvals",
 		"codex_elicitation",
 		"plan_approval",
@@ -68,12 +80,20 @@ func daemonCapabilities() []string {
 		"shared_hooks",
 		"auto_compact",
 		"native_claude_compact",
+		"native_agy_compact",
 		"morph_harness",
 		"custom_providers",
 		"provider_harness_switch",
 		"orchestrator_model",
+		"pi_harness",
 		"loop",
 		"cost_breakdown",
+		"cloud_env_sync",
+		"quotes",
+		"references",
+		"voice_input",
+		"side_chat",
+		"workflows",
 	}
 	return caps
 }
@@ -107,13 +127,35 @@ func (s *Server) resetThreadSessions(threadID string) {
 	})
 }
 
-// persistUsage keeps the thread's latest token usage.
+const quietUsagePersistInterval = 30 * time.Second
+
+// persistUsage updates the thread's live token usage in memory without waking workspace event
+// streams or bumping ETags on every LLM step (live usage already broadcasts via SSE token_usage
+// and is persisted atomically at turn completion). During long-running turns (>30s), it flushes
+// quietly to SQLite at most once every 30s for crash durability.
 func (s *Server) persistUsage(threadID string, usage *model.TokenUsage) {
 	if usage == nil {
 		return
 	}
 	cp := *usage
-	_, _ = s.store.MarkThread(threadID, func(t *model.Thread) { t.Usage = &cp })
+	if usage.Breakdown != nil {
+		b := *usage.Breakdown
+		cp.Breakdown = &b
+	}
+	persist := false
+	if lt := s.turnFor(threadID); lt != nil {
+		now := time.Now()
+		lt.mu.Lock()
+		if lt.lastUsagePersist.IsZero() {
+			lt.lastUsagePersist = lt.startedAt
+		}
+		if now.Sub(lt.lastUsagePersist) >= quietUsagePersistInterval {
+			lt.lastUsagePersist = now
+			persist = true
+		}
+		lt.mu.Unlock()
+	}
+	_, _ = s.store.MarkThreadQuiet(threadID, persist, func(t *model.Thread) { t.Usage = &cp })
 }
 
 // observeTurnEvent keeps what a turn's stream reports about the thread itself, such as its token usage.
@@ -166,6 +208,10 @@ func (s *Server) resolveAttachment(att model.ImageInput) model.ImageInput {
 // JSON, code) are named with their paths in front of the request so every CLI can read them. It also returns
 // the cards the request shows them with.
 func (s *Server) attachmentInputs(atts []model.ImageInput) ([]model.ImageInput, string, []model.TurnBlock) {
+	return s.attachmentInputsCtx(context.Background(), atts)
+}
+
+func (s *Server) attachmentInputsCtx(ctx context.Context, atts []model.ImageInput) ([]model.ImageInput, string, []model.TurnBlock) {
 	var images []model.ImageInput
 	var lines []string
 	var blocks []model.TurnBlock
@@ -206,7 +252,7 @@ func (s *Server) attachmentInputs(atts []model.ImageInput) ([]model.ImageInput, 
 	}
 	note := ""
 	if len(lines) > 0 {
-		note = "[첨부 파일]\n" + strings.Join(lines, "\n")
+		note = i18n.T(ctx, "[첨부 파일]\n", "[Attached Files]\n") + strings.Join(lines, "\n")
 	}
 	return images, note, blocks
 }
@@ -234,15 +280,122 @@ func imageBlocks(images []model.ImageInput) []model.TurnBlock {
 	return blocks
 }
 
-// expandInput is input sent into a running turn with its attachments: the request text with the files named,
-// and every image.
+// expandInput is input sent into a running turn with its quotes, references and attachments: the passages it
+// quoted, the context it referenced and the request text with the files named, and every image.
 func (s *Server) expandInput(in model.PromptInput) (string, []model.ImageInput) {
-	images, note, _ := s.attachmentInputs(in.Attachments)
-	prompt := strings.TrimSpace(in.Prompt)
+	return s.expandInputCtx(context.Background(), in)
+}
+
+func (s *Server) expandInputCtx(ctx context.Context, in model.PromptInput) (string, []model.ImageInput) {
+	return s.expandInputForTurnCtx(ctx, "", "", in)
+}
+
+func (s *Server) expandInputForTurnCtx(ctx context.Context, memberID, workspace string, in model.PromptInput) (string, []model.ImageInput) {
+	images, note, _ := s.attachmentInputsCtx(ctx, in.Attachments)
+	raw := strings.TrimSpace(in.Prompt)
+	if memberID != "" || workspace != "" {
+		raw = s.expandPromptSlashCommand(memberID, workspace, raw).ExpandedPrompt
+	}
+	prompt := quotedPromptCtx(ctx, in.Quotes, raw)
+	prompt = voiceInputPromptCtx(ctx, in.InputSource, prompt)
+	prompt = formatPromptWithReferences(prompt, in.References)
 	if note != "" {
 		prompt = strings.TrimSpace(prompt + "\n\n" + note)
 	}
 	return prompt, slices.Concat(in.Images, images)
+}
+
+// voiceInputPromptCtx prepends a concise speech-to-text interpretation note for the agent when the member
+// composed the request with live microphone dictation, leaving the stored chat message untouched.
+func voiceInputPromptCtx(ctx context.Context, inputSource string, prompt string) string {
+	if model.SanitizeInputSource(inputSource) != model.InputSourceVoice {
+		return prompt
+	}
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" {
+		return prompt
+	}
+	header := i18n.T(ctx,
+		"[음성 입력] 이 메시지는 실시간 음성 인식으로 작성되었습니다. 발음이 비슷한 오인식, 고유명사·기술 용어·코드 식별자 오타, 구어체 표현은 대화와 프로젝트 맥락에 맞게 자연스럽게 추론해 이해하세요.",
+		"[Voice input] This message was composed via live speech-to-text. Infer the intended meaning from context for phonetic misrecognitions, technical terms, code identifiers, or spoken phrasing.",
+	)
+	return header + "\n\n" + trimmed
+}
+
+// --- Quotes ---
+
+// quoteBlocks is how a request's quoted passages show in the conversation: a quote card each, apart from the
+// request's text.
+func quoteBlocks(quotes []model.QuoteInput) []model.TurnBlock {
+	var blocks []model.TurnBlock
+	for idx, q := range quotes {
+		blocks = append(blocks, model.TurnBlock{
+			ID:                fmt.Sprintf("blk-uquote-%d", idx),
+			Kind:              model.BlockQuote,
+			Content:           q.Text,
+			SourceMessageID:   q.SourceMessageID,
+			SourceKind:        q.SourceKind,
+			SourceBlockID:     q.SourceBlockID,
+			SourceSegmentID:   q.SourceSegmentID,
+			SourceUTF16Start:  q.SourceUTF16Start,
+			SourceUTF16Length: q.SourceUTF16Length,
+			Status:            "ok",
+		})
+	}
+	return blocks
+}
+
+// quotesFromBlocks reads a request's quoted passages back from its quote cards.
+func quotesFromBlocks(blocks []model.TurnBlock) []model.QuoteInput {
+	var quotes []model.QuoteInput
+	for _, b := range blocks {
+		if b.Kind == model.BlockQuote {
+			quotes = append(quotes, model.QuoteInput{
+				Text:              b.Content,
+				SourceMessageID:   b.SourceMessageID,
+				SourceKind:        b.SourceKind,
+				SourceBlockID:     b.SourceBlockID,
+				SourceSegmentID:   b.SourceSegmentID,
+				SourceUTF16Start:  b.SourceUTF16Start,
+				SourceUTF16Length: b.SourceUTF16Length,
+			})
+		}
+	}
+	return quotes
+}
+
+// quotedPromptCtx is prompt as the agent reads it with the passages the member quoted: each passage numbered and
+// quoted line by line, then the request. Without quotes it is prompt unchanged, and a request with no text of its
+// own is only the passages.
+func quotedPromptCtx(ctx context.Context, quotes []model.QuoteInput, prompt string) string {
+	quotes = model.SanitizeQuotes(quotes)
+	if len(quotes) == 0 {
+		return prompt
+	}
+	sections := []string{i18n.T(ctx,
+		"[인용]\n사용자가 이 대화의 앞부분에서 아래 내용을 인용함:",
+		"[Quoted]\nThe member quoted these passages from earlier in this conversation:",
+	)}
+	for i, q := range quotes {
+		sections = append(sections, fmt.Sprintf("[%d]\n%s", i+1, blockquoteLines(q.Text)))
+	}
+	if request := strings.TrimSpace(prompt); request != "" {
+		sections = append(sections, i18n.T(ctx, "[요청]\n", "[Request]\n")+request)
+	}
+	return strings.Join(sections, "\n\n")
+}
+
+// blockquoteLines quotes text line by line: "> " in front of every line, and ">" for a blank one.
+func blockquoteLines(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			lines[i] = ">"
+		} else {
+			lines[i] = "> " + line
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // --- Tool approvals ---
@@ -251,7 +404,10 @@ func (s *Server) expandInput(in model.PromptInput) (string, []model.ImageInput) 
 const planApprovalKind = "plan_approval"
 
 // harnessDenyReason is what the agent reads when the member's permission rules block a tool call.
-const harnessDenyReason = "하네스 권한 규칙(deny)에 의해 차단되었습니다."
+const (
+	harnessDenyReason   = "하네스 권한 규칙(deny)에 의해 차단되었습니다."
+	harnessDenyReasonEN = "Blocked by harness permission rule (deny)."
+)
 
 // planChoices carries the execution mode and context a member picked on a plan approval from the decision to
 // the turn waiting on it, keyed by server and approval.
@@ -273,13 +429,16 @@ type planChoice struct {
 // prefix rule allows it at once, and anything else shows an approval card with the command, diff or plan and
 // waits for the decision and the member's feedback.
 func (s *Server) requestToolApproval(ctx context.Context, req harness.ToolApprovalRequest) (harness.ApprovalOutcome, error) {
+	if req.ActionKind == planApprovalKind && s.isSideChat(req.ThreadID) {
+		return harness.ApprovalOutcome{Decision: model.ApprovalDenied, Reason: i18n.T(ctx, sideChatPlanDeniedKO, sideChatPlanDeniedEN)}, nil
+	}
 	preview := harness.NormalizeCommandPreview(req.CommandPreview)
 	alwaysAsk := false
 	// A plan approval is the member's review of the agent's plan, never a tool call a rule decides.
 	if req.ActionKind != planApprovalKind {
 		switch s.harnessPermission(req.MemberID, req.ProjectID, approvalToolNames(req), approvalTarget(req, preview)) {
 		case "deny":
-			return harness.ApprovalOutcome{Decision: model.ApprovalDenied, Reason: harnessDenyReason}, nil
+			return harness.ApprovalOutcome{Decision: model.ApprovalDenied, Reason: i18n.T(ctx, harnessDenyReason, harnessDenyReasonEN)}, nil
 		case "allow":
 			if !model.SensitiveActionKinds[req.ActionKind] {
 				return harness.ApprovalOutcome{Decision: model.ApprovalAllowOnce}, nil
@@ -303,7 +462,11 @@ func (s *Server) requestToolApproval(ctx context.Context, req harness.ToolApprov
 	if prefix == "" && preview != "" {
 		prefix = harness.CommandPrefixOf(preview)
 	}
+	aprID := fmt.Sprintf("capr-%d-%d", time.Now().UnixNano(), s.seq.Add(1))
+	decisions := s.watchApproval(aprID)
+	defer s.unwatchApproval(aprID, decisions)
 	apr, err := s.store.CreateApproval(model.Approval{
+		ID:                 aprID,
 		ThreadID:           req.ThreadID,
 		ProjectID:          req.ProjectID,
 		MemberID:           req.MemberID,
@@ -317,12 +480,12 @@ func (s *Server) requestToolApproval(ctx context.Context, req harness.ToolApprov
 		PlanContent:        req.PlanContent,
 		CommandPrefix:      prefix,
 		AllowPrefixAllowed: model.AllowsPrefixApproval(req.ActionKind) && prefix != "",
+		InTurn:             true,
+		Source:             model.ApprovalSourceInTurn,
 	})
 	if err != nil {
 		return harness.ApprovalOutcome{Decision: model.ApprovalDenied}, err
 	}
-	decisions := s.watchApproval(apr.ID)
-	defer s.unwatchApproval(apr.ID, decisions)
 	choiceKey := planChoiceKey{server: s, approvalID: apr.ID}
 	defer planChoices.Delete(choiceKey)
 
@@ -334,8 +497,9 @@ func (s *Server) requestToolApproval(ctx context.Context, req harness.ToolApprov
 		Approval:  &apr,
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 	})
+	s.notifyApproval(apr)
 	if runner := s.turnHookRunner(req.MemberID, req.ProjectID); runner != nil {
-		go runner(context.Background(), harness.HookInvocation{
+		go runner(s.langContext(req.MemberID), harness.HookInvocation{
 			Event:     "Notification",
 			ToolName:  req.ToolName,
 			Message:   apr.Title + ": " + apr.Summary,
@@ -361,7 +525,33 @@ func (s *Server) requestToolApproval(ctx context.Context, req harness.ToolApprov
 		}
 		return outcome, nil
 	case <-ctx.Done():
-		_, _ = s.store.DecideApproval(apr.ID, model.ApprovalDenied, "system-cancel")
+		lt := s.turnFor(req.ThreadID)
+		pausing := s.isShuttingDown() || lt.isPaused()
+		continuing := pausing || (lt != nil && lt.ctx.Err() == nil)
+		decidedBy := "system-cancel"
+		if pausing {
+			decidedBy = "system-restart"
+		} else if continuing {
+			decidedBy = "system-switch"
+		}
+		updated, decErr := s.store.DecideApprovalWithOptions(apr.ID, model.ApprovalDenied, decidedBy, store.DecideApprovalOptions{
+			KeepRunning: continuing,
+		})
+		if continuing && !pausing && decErr == nil {
+			var thread *model.Thread
+			if th, tErr := s.store.GetThread(req.ThreadID); tErr == nil {
+				thread = &th
+			}
+			decidedBlock := approvalBlock(updated)
+			s.publish(model.StreamEvent{
+				Type:      "approval_decided",
+				ThreadID:  req.ThreadID,
+				Approval:  &updated,
+				Block:     &decidedBlock,
+				Thread:    thread,
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+			})
+		}
 		return harness.ApprovalOutcome{Decision: model.ApprovalDenied}, errors.New("approval cancelled")
 	}
 }
@@ -408,16 +598,17 @@ func approvalTarget(req harness.ToolApprovalRequest, preview string) string {
 // approvalBlock is the inline card for an approval.
 func approvalBlock(apr model.Approval) model.TurnBlock {
 	return model.TurnBlock{
-		ID:                 "blk-apr-" + apr.ID,
-		Kind:               model.BlockLocalApproval,
-		Title:              apr.Title,
-		Content:            apr.Summary,
-		Status:             string(apr.Status),
-		ApprovalID:         apr.ID,
-		ActionKind:         apr.ActionKind,
-		AllowThreadAllowed: apr.AllowThreadAllowed,
-		Command:            apr.CommandPreview,
-		Diff:               apr.DiffPreview,
+		ID:                    "blk-apr-" + apr.ID,
+		Kind:                  model.BlockLocalApproval,
+		Title:                 apr.Title,
+		Content:               apr.Summary,
+		Status:                string(apr.Status),
+		ApprovalID:            apr.ID,
+		ActionKind:            apr.ActionKind,
+		AllowThreadAllowed:    apr.AllowThreadAllowed,
+		RequiresVaultPasscode: apr.RequiresVaultPasscode,
+		Command:               apr.CommandPreview,
+		Diff:                  apr.DiffPreview,
 	}
 }
 
@@ -516,14 +707,19 @@ func (s *Server) handleCompactThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.broadcast(model.StreamEvent{
-		Type:      "compacted",
-		ThreadID:  id,
-		Message:   &out.note,
-		Thread:    &out.thread,
-		Usage:     out.usage,
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Type:          "compacted",
+		ThreadID:      id,
+		Message:       &out.note,
+		PrevMessageID: out.prevMessageID,
+		MessageCount:  out.messageCount,
+		Thread:        &out.thread,
+		Usage:         out.usage,
+		Timestamp:     time.Now().UTC().Format(time.RFC3339),
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "native": out.native, "summary": out.summary, "message": out.note, "thread": out.thread, "usage": out.usage})
+	if !out.thread.TitleLocked && out.thread.TitleStyle != model.TitleStyleRequest && !s.isReportThread(out.thread.ID) && s.opts.Titler != nil {
+		go s.refreshThreadTitle(id, memberFromReq(r), "")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "native": out.native, "summary": out.summary, "message": wireMessage(out.note), "thread": wireThread(out.thread), "usage": out.usage})
 }
 
 // errNothingToCompact reports a thread with no conversation to compact.
@@ -532,11 +728,13 @@ var errNothingToCompact = errors.New("nothing_to_compact")
 // compactResult is what compacting a thread left: the note in the conversation, the summary of a fallback
 // compaction, and the thread with its new context size.
 type compactResult struct {
-	native  bool
-	summary string
-	note    model.Message
-	thread  model.Thread
-	usage   *model.TokenUsage
+	native        bool
+	summary       string
+	note          model.Message
+	prevMessageID string
+	messageCount  int
+	thread        model.Thread
+	usage         *model.TokenUsage
 }
 
 // compactThread shrinks a thread's context natively when its provider can compact the session, otherwise by
@@ -594,28 +792,31 @@ func (s *Server) compactThread(ctx context.Context, th model.Thread, memberID, t
 				updatedUsage = cur.Usage
 			}
 		}
+		_, prevBeforeNote := s.store.MessageSummary(id)
 		note, err := s.store.AppendMessage(model.Message{
 			ThreadID:   id,
 			Role:       "system",
-			Content:    compactMarkerContent,
+			Content:    i18n.T(ctx, compactMarkerContent, compactMarkerContentEN),
 			Compaction: meta,
 		})
 		if err != nil {
 			return compactResult{}, err
 		}
-		return compactResult{native: true, note: note, thread: updated, usage: updatedUsage}, nil
+		totalCount, _ := s.store.MessageSummary(id)
+		return compactResult{native: true, note: note, prevMessageID: prevBeforeNote, messageCount: totalCount, thread: updated, usage: updatedUsage}, nil
 	}
 	if !errors.Is(nativeErr, harness.ErrCompactUnsupported) {
 		log.Printf("compact: thread %s: native compaction failed, summarizing instead: %v", id, nativeErr)
 	}
 
-	summary := buildCompactSummary(msgs)
+	summary := buildCompactSummaryCtx(ctx, msgs)
 	s.resetThreadSessions(id)
 	postTokens := harness.EstimateTokens(summary)
+	_, prevBeforeNote := s.store.MessageSummary(id)
 	note, err := s.store.AppendMessage(model.Message{
 		ThreadID: id,
 		Role:     "system",
-		Content:  compactMarkerContent,
+		Content:  i18n.T(ctx, compactMarkerContent, compactMarkerContentEN),
 		Compaction: &model.CompactionMeta{
 			Trigger:    trigger,
 			Native:     false,
@@ -627,6 +828,7 @@ func (s *Server) compactThread(ctx context.Context, th model.Thread, memberID, t
 	if err != nil {
 		return compactResult{}, err
 	}
+	totalCount, _ := s.store.MessageSummary(id)
 	usage := model.TokenUsage{}
 	if th.Usage != nil {
 		usage = *th.Usage
@@ -637,7 +839,7 @@ func (s *Server) compactThread(ctx context.Context, th model.Thread, memberID, t
 	}
 	updated, _ := s.store.MarkThread(id, func(t *model.Thread) { t.Usage = &usage })
 	s.broadcast(model.StreamEvent{Type: "token_usage", ThreadID: id, Usage: &usage, Thread: &updated, Timestamp: time.Now().UTC().Format(time.RFC3339)})
-	return compactResult{summary: summary, note: note, thread: updated, usage: &usage}, nil
+	return compactResult{summary: summary, note: note, prevMessageID: prevBeforeNote, messageCount: totalCount, thread: updated, usage: &usage}, nil
 }
 
 // MaybeAutoCompact compacts a member's thread whose context has reached the auto-compaction threshold in the
@@ -646,7 +848,7 @@ func (s *Server) compactThread(ctx context.Context, th model.Thread, memberID, t
 // sessions, so Morph leaves them alone instead of resetting their sessions.
 func (s *Server) MaybeAutoCompact(ctx context.Context, memberID, threadID string) (bool, error) {
 	th, err := s.store.GetThread(threadID)
-	if err != nil || !ownedBy(th.MemberID, memberID) {
+	if err != nil || !s.recordOwnedBy(th.MemberID, memberID) {
 		return false, errThreadNotFound
 	}
 	if s.threadUsesNativeAutoCompact(th) {
@@ -677,13 +879,18 @@ func (s *Server) MaybeAutoCompact(ctx context.Context, memberID, threadID string
 		return false, err
 	}
 	s.broadcast(model.StreamEvent{
-		Type:      "auto_compacted",
-		ThreadID:  threadID,
-		Message:   &out.note,
-		Thread:    &out.thread,
-		Usage:     out.usage,
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Type:          "auto_compacted",
+		ThreadID:      threadID,
+		Message:       &out.note,
+		PrevMessageID: out.prevMessageID,
+		MessageCount:  out.messageCount,
+		Thread:        &out.thread,
+		Usage:         out.usage,
+		Timestamp:     time.Now().UTC().Format(time.RFC3339),
 	})
+	if !out.thread.TitleLocked && out.thread.TitleStyle != model.TitleStyleRequest && !s.isReportThread(out.thread.ID) && s.opts.Titler != nil {
+		go s.refreshThreadTitle(threadID, memberID, "")
+	}
 	return true, nil
 }
 
@@ -732,34 +939,37 @@ func (s *Server) sessionTurnRequest(th model.Thread, memberID string) harness.Tu
 	if provider == "" {
 		provider, _ = router.ResolveModelProvider(th.Model, "")
 	}
-	settings := s.LoadHarnessSettings(memberID, th.ProjectID)
+	settings := s.threadHarnessSettings(memberID, th)
 	req := harness.TurnRequest{
-		MemberID:               memberID,
-		ProjectID:              th.ProjectID,
-		WorkspacePath:          workDir,
-		ThreadID:               th.ID,
-		ModelID:                th.Model,
-		Provider:               provider,
-		ExecutionTarget:        th.ExecutionTarget.Normalized(),
-		AccessMode:             th.AccessMode,
-		ReasoningEffort:        th.ReasoningEffort,
-		ServiceTier:        th.ServiceTier,
-		DataRoot:           s.opts.DataRoot,
-		MCPConfigPath:      filepath.Join(s.memberStateRoot(memberID), "mcp.json"),
-		ProviderSessions:   maps.Clone(th.ProviderSessions),
-		NetworkSandbox:     settings.NetworkSandbox,
-		AutoCompactEnabled: settings.AutoCompactEnabled,
-		AutoCompactTokens:  settings.AutoCompactTokens,
-		ProviderHarnesses:  settings.ProviderHarnesses,
-		OrchestratorModel:  settings.OrchestratorModel,
-		WorkerDefaultModel: settings.WorkerDefaultModel,
-		WorkerEffort:       model.ReasoningEffort(settings.WorkerEffort),
-		WorkerHarnesses:    settings.WorkerHarnesses,
-		HookRunner:         s.turnHookRunner(memberID, th.ProjectID),
+		MemberID:                 memberID,
+		ProjectID:                th.ProjectID,
+		WorkspacePath:            workDir,
+		ThreadID:                 th.ID,
+		ModelID:                  th.Model,
+		Provider:                 provider,
+		ExecutionTarget:          th.ExecutionTarget.Normalized(),
+		AccessMode:               th.AccessMode,
+		ReasoningEffort:          th.ReasoningEffort,
+		ServiceTier:              th.ServiceTier,
+		DataRoot:                 s.opts.DataRoot,
+		MCPConfigPath:            filepath.Join(s.opts.DataRoot, "members", memberID, "mcp.json"),
+		ProviderSessions:         maps.Clone(th.ProviderSessions),
+		SideChat:                 th.IsSide(),
+		IncludeAmbientHomeSkills: true,
+		NetworkSandbox:           settings.NetworkSandbox,
+		AutoCompactEnabled:       settings.AutoCompactEnabled,
+		AutoCompactTokens:        settings.AutoCompactTokens,
+		ProviderHarnesses:        settings.ProviderHarnesses,
+		OrchestratorModel:        settings.OrchestratorModel,
+		WorkerDefaultModel:       settings.WorkerDefaultModel,
+		WorkerEffort:             model.ReasoningEffort(settings.WorkerEffort),
+		WorkerHarnesses:          settings.WorkerHarnesses,
+		HookRunner:               s.turnHookRunner(memberID, th.ProjectID),
 		OnSessionID: func(p model.Provider, sessionID, accountID string) {
 			s.persistProviderSession(th.ID, p, sessionID, accountID)
 		},
 	}
+	s.attachGlobalInstructions(&req)
 	s.attachPlugins(&req)
 	return req
 }
@@ -774,8 +984,11 @@ func isCompactionMessage(m model.Message) bool {
 	}
 	trimmed := strings.TrimSpace(m.Content)
 	return strings.HasPrefix(trimmed, compactSummaryPrefix) ||
+		strings.HasPrefix(trimmed, compactSummaryPrefixEN) ||
 		trimmed == legacyNativeCompactContent ||
-		trimmed == compactMarkerContent
+		trimmed == legacyNativeCompactContentEN ||
+		trimmed == compactMarkerContent ||
+		trimmed == compactMarkerContentEN
 }
 
 // compactSummaryText returns the internal handoff summary carried by a fallback compaction message,
@@ -788,6 +1001,9 @@ func compactSummaryText(m model.Message) string {
 		trimmed := strings.TrimSpace(m.Content)
 		if strings.HasPrefix(trimmed, compactSummaryPrefix) {
 			return strings.TrimSpace(strings.TrimPrefix(trimmed, compactSummaryPrefix))
+		}
+		if strings.HasPrefix(trimmed, compactSummaryPrefixEN) {
+			return strings.TrimSpace(strings.TrimPrefix(trimmed, compactSummaryPrefixEN))
 		}
 	}
 	return ""
@@ -816,6 +1032,10 @@ func compactedHistory(msgs []model.Message, end int) []model.Message {
 // buildCompactSummary sums up a conversation for a session that starts over: what was asked, what was decided or
 // answered, which files changed, and the to-dos the latest plan left open.
 func buildCompactSummary(msgs []model.Message) string {
+	return buildCompactSummaryCtx(context.Background(), msgs)
+}
+
+func buildCompactSummaryCtx(ctx context.Context, msgs []model.Message) string {
 	msgs = compactedHistory(msgs, len(msgs))
 	var earlier string
 	var requests, decisions []string
@@ -826,8 +1046,11 @@ func buildCompactSummary(msgs []model.Message) string {
 		switch {
 		case isCompactSummary(m):
 			earlier = compactSummaryText(m)
-		case m.Role == "user" && text != "":
-			requests = append(requests, clipLine(text))
+		case m.Role == "user":
+			// A request keeps the opening of the passages it quoted, which its text may only point at.
+			if request := compactRequestLineCtx(ctx, m, text); request != "" {
+				requests = append(requests, request)
+			}
 		case m.Role == "assistant" && text != "":
 			decisions = append(decisions, clipLine(text))
 		}
@@ -861,20 +1084,20 @@ func buildCompactSummary(msgs []model.Message) string {
 		b.WriteString("\n")
 	}
 	if earlier != "" {
-		b.WriteString("## 이전 요약\n" + earlier + "\n\n")
+		b.WriteString(i18n.T(ctx, "## 이전 요약\n", "## Previous Summary\n") + earlier + "\n\n")
 	}
-	section("요청", lastN(requests, compactRequestLimit))
-	section("결정과 결과", lastN(decisions, compactDecisionLimit))
+	section(i18n.T(ctx, "요청", "Requests"), lastN(requests, compactRequestLimit))
+	section(i18n.T(ctx, "결정과 결과", "Decisions & Outcomes"), lastN(decisions, compactDecisionLimit))
 	paths := make([]string, 0, len(files))
 	for p := range files {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
 	if len(paths) > compactFileLimit {
-		paths = append(paths[:compactFileLimit], fmt.Sprintf("외 %d개", len(paths)-compactFileLimit))
+		paths = append(paths[:compactFileLimit], i18n.Tf(ctx, "외 %d개", "and %d more", len(paths)-compactFileLimit))
 	}
-	section("수정한 파일", paths)
-	section("남은 할 일", openTodos)
+	section(i18n.T(ctx, "수정한 파일", "Modified Files"), paths)
+	section(i18n.T(ctx, "남은 할 일", "Remaining Tasks"), openTodos)
 	return strings.TrimSpace(b.String())
 }
 
@@ -884,6 +1107,20 @@ func clipLine(text string) string {
 		text = string(runes[:compactLineChars]) + "…"
 	}
 	return text
+}
+
+// compactRequestLineCtx is a request on one line for a compaction summary: the opening of the passages it
+// quoted, clipped to compactQuoteChars so the request's own text keeps its room, then its text.
+func compactRequestLineCtx(ctx context.Context, m model.Message, text string) string {
+	request := clipLine(text)
+	quotes := strings.Join(quoteSummaryLinesCtx(ctx, m.Blocks), " ")
+	if quotes == "" {
+		return request
+	}
+	if runes := []rune(quotes); len(runes) > compactQuoteChars {
+		quotes = string(runes[:compactQuoteChars]) + "…"
+	}
+	return strings.TrimSpace(quotes + " " + request)
 }
 
 func lastN(items []string, n int) []string {

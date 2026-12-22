@@ -3,6 +3,10 @@ import XCTest
 @testable import MorphCore
 
 final class CodeTurnSummaryTests: XCTestCase {
+    override func invokeTest() {
+        MorphLocalization.withLanguage(.en) { super.invokeTest() }
+    }
+
     func testStepSummaryCountsFilesCommandsAndFailures() {
         let steps = [
             CodeTurnBlock(id: "r1", kind: "tool_call", toolKind: "read", filePath: "/repo/a.go"),
@@ -313,7 +317,7 @@ final class CodeTurnSummaryTests: XCTestCase {
         let nativeWeb = CodeTurnBlock(id: "blk-2", kind: "tool_call", status: "running", toolName: "WebSearch", toolKind: "web")
 
         XCTAssertEqual(CodeTurnSummary.liveProvider(entries: [read, search], approval: nil), "github")
-        XCTAssertEqual(CodeTurnSummary.liveStatus(entries: [read, search], approval: nil), "Searching web · GitHub API pricing")
+        XCTAssertEqual(CodeTurnSummary.liveStatus(entries: [read, search], approval: nil), "web search · GitHub API pricing")
         XCTAssertNil(CodeTurnSummary.liveProvider(entries: [search, nativeWeb], approval: nil))
         XCTAssertNil(CodeTurnSummary.liveProvider(entries: [read], approval: nil))
         XCTAssertNil(CodeTurnSummary.liveProvider(entries: [search], approval: nil, isCancelling: true))
@@ -333,7 +337,7 @@ final class CodeTurnSummaryTests: XCTestCase {
         let structuredMsg = try decoder.decode(CodeMessage.self, from: Data(structuredJSON.utf8))
         XCTAssertTrue(structuredMsg.isCompactionMarker)
         XCTAssertEqual(structuredMsg.compaction?.trigger, "auto")
-        XCTAssertEqual(CodeTurnSummary.compactionLabel(for: structuredMsg.compaction), "컨텍스트 압축됨 · 182k → 31k")
+        XCTAssertEqual(CodeTurnSummary.compactionLabel(for: structuredMsg.compaction), "Context compacted · 182k → 31k")
 
         // Legacy fallback summary notes and native notes also identify as compaction markers (never shown as raw prose).
         let legacySummary = CodeMessage(id: "m-leg1", threadId: "t1", role: "system", content: "[대화 요약]\n## 요청\n- 로그인 추가", createdAt: "x")
@@ -342,22 +346,28 @@ final class CodeTurnSummaryTests: XCTestCase {
         XCTAssertTrue(legacySummary.isCompactionMarker)
         XCTAssertTrue(legacyNative.isCompactionMarker)
         XCTAssertFalse(revertNote.isCompactionMarker)
-        XCTAssertEqual(CodeTurnSummary.compactionLabel(for: nil), "컨텍스트 압축됨")
-        XCTAssertEqual(CodeTurnSummary.compactionLabel(for: CodeCompactionMeta(preTokens: 1_200_000, postTokens: 42_000)), "컨텍스트 압축됨 · 1.2m → 42k")
+        XCTAssertEqual(CodeTurnSummary.compactionLabel(for: nil), "Context compacted")
+        XCTAssertEqual(CodeTurnSummary.compactionLabel(for: CodeCompactionMeta(preTokens: 1_200_000, postTokens: 42_000)), "Context compacted · 1.2m → 42k")
 
-        // Live timeline updates a compaction block in place and reports "컨텍스트 압축 중" while running.
+        // Live timeline updates a compaction block in place and reports "Compacting context" while running.
         var live = CodeLiveTimeline()
         let runningBlock = CodeTurnBlock(id: "blk-cmp-1", kind: "compaction", title: "컨텍스트 압축 중", status: "running", compaction: CodeCompactionMeta(trigger: "auto", native: true, preTokens: 205_000))
         live.apply(CodeStreamEvent(type: "compaction", block: runningBlock))
-        XCTAssertEqual(CodeTurnSummary.liveStatus(entries: live.entries, approval: nil), "컨텍스트 압축 중")
-        XCTAssertEqual(CodeTurnSummary.activity(live.entries, approval: nil), "컨텍스트 압축 중")
+        XCTAssertEqual(CodeTurnSummary.liveStatus(entries: live.entries, approval: nil), "Compacting context")
+        XCTAssertEqual(CodeTurnSummary.activity(live.entries, approval: nil), "Compacting context")
+
+        MorphLocalization.withLanguage(.ko) {
+            XCTAssertEqual(CodeTurnSummary.compactionLabel(for: structuredMsg.compaction), "컨텍스트 압축됨 · 182k → 31k")
+            XCTAssertEqual(CodeTurnSummary.compactionLabel(for: nil), "컨텍스트 압축됨")
+            XCTAssertEqual(CodeTurnSummary.liveStatus(entries: live.entries, approval: nil), "컨텍스트 압축 중")
+        }
 
         let doneBlock = CodeTurnBlock(id: "blk-cmp-1", kind: "compaction", title: "컨텍스트 압축됨", status: "ok", compaction: CodeCompactionMeta(trigger: "auto", native: true, preTokens: 205_000, postTokens: 33_000))
         live.apply(CodeStreamEvent(type: "compaction", block: doneBlock))
         XCTAssertEqual(live.entries.count, 1)
         XCTAssertEqual(live.entries[0].compaction?.postTokens, 33_000)
-        // Compaction blocks stay inline instead of folding into the collapsed work log.
-        XCTAssertTrue(CodeTurnSummary.workItems(live.entries).isEmpty)
+        // Compaction blocks remain in workItems in chronological position so dividers align with the steps before/after compaction.
+        XCTAssertEqual(CodeTurnSummary.workItems(live.entries), [.compaction(live.entries[0])])
 
         // TokenUsage decodes optional reasoningTokens cleanly while keeping older payloads compatible.
         let usageJSON = #"{"inputTokens":100000,"outputTokens":25000,"reasoningTokens":24000,"contextTokens":101000,"contextWindow":272000}"#
@@ -539,19 +549,18 @@ final class CodeTurnSummaryTests: XCTestCase {
         let own = CodeTurnBlock(id: "o1", kind: "tool_call", title: "mcp morph-plugins morph thread list", status: "ok", toolName: "mcp_morph-plugins_morph_thread_list", toolKind: "other")
         let nativeWeb = CodeTurnBlock(id: "w2", kind: "tool_call", title: "pricing", status: "ok", toolName: "WebSearch", toolKind: "web")
 
-        // A step that reached a service names the service in place of "Tool" or "Web", once.
-        XCTAssertEqual(linear.stepVerb, "Linear")
-        XCTAssertEqual(linear.stepRowDetail, "Search issues · plugin icons")
-        XCTAssertEqual(github.stepVerb, "GitHub")
-        XCTAssertEqual(github.stepRowDetail, "List checks")
-        XCTAssertEqual(gmail.stepVerb, "Gmail")
-        XCTAssertEqual(gmail.stepRowDetail, "Search threads")
+        // Plugin/tool steps extract the concise action verb and target separately while the icon carries the service mark.
+        XCTAssertEqual(linear.stepVerb, "Search")
+        XCTAssertEqual(linear.stepRowDetail, "plugin icons")
+        XCTAssertEqual(github.stepVerb, "Checks")
+        XCTAssertEqual(github.stepRowDetail, "")
+        XCTAssertEqual(gmail.stepVerb, "Search")
+        XCTAssertEqual(gmail.stepRowDetail, "")
         XCTAssertEqual(bare.stepVerb, "Notion")
         XCTAssertEqual(bare.stepRowDetail, "")
 
-        // The agent's own tools keep their kind word and full detail.
-        XCTAssertEqual(own.stepVerb, "Tool")
-        XCTAssertEqual(own.stepRowDetail, "Morph · Thread list")
+        XCTAssertEqual(own.stepVerb, "Threads")
+        XCTAssertEqual(own.stepRowDetail, "")
         XCTAssertEqual(nativeWeb.stepVerb, "Web")
         XCTAssertEqual(nativeWeb.stepRowDetail, "pricing")
     }

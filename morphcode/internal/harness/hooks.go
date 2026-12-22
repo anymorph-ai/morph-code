@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
@@ -31,6 +32,7 @@ type HookInvocation struct {
 	ProjectID     string
 	ThreadID      string
 	Provider      model.Provider
+	OSIsolation   bool
 	// ScopeFilter, when non-empty, runs only hooks of that scope (e.g. "project" for Claude turns whose
 	// global hooks already run natively via claude/settings.json).
 	ScopeFilter string
@@ -172,7 +174,7 @@ func ExecuteHooks(ctx context.Context, hooks []model.HarnessHook, inv HookInvoca
 		}
 
 		if inv.Event == "PreToolUse" {
-			if blocked, reason := parseHookBlockDecision(stdoutStr, stderrStr, err); blocked {
+			if blocked, reason := parseHookBlockDecision(ctx, stdoutStr, stderrStr, err); blocked {
 				outcome.Blocked = true
 				outcome.Reason = reason
 				return outcome
@@ -184,7 +186,7 @@ func ExecuteHooks(ctx context.Context, hooks []model.HarnessHook, inv HookInvoca
 	return outcome
 }
 
-func parseHookBlockDecision(stdoutStr, stderrStr string, runErr error) (bool, string) {
+func parseHookBlockDecision(ctx context.Context, stdoutStr, stderrStr string, runErr error) (bool, string) {
 	if strings.HasPrefix(stdoutStr, "{") {
 		var parsed struct {
 			Decision string `json:"decision"`
@@ -195,7 +197,7 @@ func parseHookBlockDecision(stdoutStr, stderrStr string, runErr error) (bool, st
 			if strings.EqualFold(parsed.Decision, "block") || strings.EqualFold(parsed.Decision, "deny") || (parsed.Continue != nil && !*parsed.Continue) {
 				reason := strings.TrimSpace(parsed.Reason)
 				if reason == "" {
-					reason = "하네스 훅(PreToolUse)에 의해 차단되었습니다."
+					reason = i18n.T(ctx, "하네스 훅(PreToolUse)에 의해 차단되었습니다.", "Blocked by harness hook (PreToolUse).")
 				}
 				return true, reason
 			}
@@ -209,7 +211,7 @@ func parseHookBlockDecision(stdoutStr, stderrStr string, runErr error) (bool, st
 				reason = stdoutStr
 			}
 			if reason == "" {
-				reason = "하네스 훅(PreToolUse)이 실행을 차단했습니다 (exit 2)."
+				reason = i18n.T(ctx, "하네스 훅(PreToolUse)이 실행을 차단했습니다 (exit 2).", "Harness hook (PreToolUse) blocked execution (exit 2).")
 			}
 			return true, truncateStr(reason, 400)
 		}

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
@@ -52,34 +53,52 @@ func toolErr(format string, args ...any) ToolOutput {
 
 // SubagentRequest configures one delegated worker execution launched by the orchestrator.
 type SubagentRequest struct {
-	Role            string
-	Task            string
-	ReadOnly        bool
-	ModelOverride   string
-	HarnessOverride string // "", "morphcode", or "native"
+	ParentToolCallID string
+	Role             string
+	Task             string
+	ReadOnly         bool
+	ModelOverride    string
+	EffortOverride   string // "", "low", "medium", "high", "xhigh", or "max"
+	WorkspacePath    string // optional subdir/worktree inside parent workspace
+	HarnessOverride  string           // "", "morphcode", or "native"
+	AccessMode       model.AccessMode // current effective access mode
 }
 
 // ToolEnv provides workspace context and interactive callbacks to tool implementations.
 type ToolEnv struct {
-	WorkspacePath     string
-	DataRoot          string
-	MemberID          string
-	ProjectID         string
-	ThreadID          string
-	AccessMode        model.AccessMode
-	RestrictedNetwork bool
-	BgJobs            *BackgroundProcessManager
-	FileTracker       *FileReadTracker
-	ScheduleOps       ScheduleOps
-	BuildCommandEnv   func(base []string) []string
-	ApplyIsolation    func(cmd *exec.Cmd) error
-	SaveProjectEnv    func(values map[string]string, source string) error
-	OnProgress        func(stdout, stderr string)
-	SetTodos          func(todos []TodoItem)
-	GetTodos          func() []TodoItem
-	AskUser           func(ctx context.Context, title, message string, questions []model.QuestionItem) (model.QuestionResponse, error)
-	SubmitPlan        func(ctx context.Context, title, plan string) (approved bool, targetMode model.AccessMode, clearContext bool, reason string, err error)
-	RunSubagent       func(ctx context.Context, req SubagentRequest) (string, error)
+	WorkspacePath       string
+	DataRoot            string
+	MemberID            string
+	ProjectID           string
+	ThreadID            string
+	ToolCallID          string
+	AccessMode          model.AccessMode
+	RestrictedNetwork   bool
+	MemoryDisabled      bool
+	MemoryReadOnly      bool
+	MemoryTeamOnly      bool
+	EnforceMemoryConfig bool
+	BgJobs              *BackgroundProcessManager
+	FileTracker         *FileReadTracker
+	ScheduleOps         ScheduleOps
+	BuildCommandEnv     func(base []string) []string
+	ApplyIsolation      func(cmd *exec.Cmd) error
+	SaveProjectEnv      func(values map[string]string, source string) error
+	OnProgress          func(stdout, stderr string)
+	// SteerPending reports that the user queued new instructions mid-turn; long waits return early.
+	SteerPending func() bool
+	SetTodos     func(todos []TodoItem)
+	GetTodos     func() []TodoItem
+	AskUser      func(ctx context.Context, title, message string, questions []model.QuestionItem) (model.QuestionResponse, error)
+	SubmitPlan   func(ctx context.Context, title, plan string) (approved bool, targetMode model.AccessMode, clearContext bool, reason string, err error)
+	RunSubagent  func(ctx context.Context, req SubagentRequest) (string, error)
+	// RenameThread renames the current thread and returns the stored title (nil outside a thread turn).
+	RenameThread func(ctx context.Context, title string) (string, error)
+	// ThreadOps reads the member's other threads for read_thread and list_threads (nil outside a thread turn).
+	ThreadOps   ThreadOps
+	StartThread ThreadStarter
+	// OpenPreview starts or reuses the managed lightweight preview runtime and opens Morph's Preview sidebar.
+	OpenPreview PreviewOpener
 }
 
 // ToolHandler executes one tool call.
@@ -106,6 +125,24 @@ func NewDefaultRegistry(includeSubagent bool) *ToolRegistry {
 	registerScheduleTools(r)
 	registerMemoryTools(r)
 	registerEnvTools(r)
+	registerThreadTools(r)
+	registerPreviewTools(r)
+	if !includeSubagent {
+		r.Remove("subagent")
+	}
+	return r
+}
+
+// NewStaffRegistry constructs a non-coding built-in tool suite excluding local filesystem/shell tools.
+func NewStaffRegistry(includeSubagent bool) *ToolRegistry {
+	r := &ToolRegistry{
+		defs:     make(map[string]ToolDef),
+		handlers: make(map[string]ToolHandler),
+	}
+	registerWebTools(r)
+	registerCollabTools(r)
+	registerScheduleTools(r)
+	r.Remove("submit_plan")
 	if !includeSubagent {
 		r.Remove("subagent")
 	}
@@ -169,6 +206,16 @@ func (r *ToolRegistry) Get(name string) (ToolDef, ToolHandler, bool) {
 
 // ToolDisplayTitle produces a concise human-readable label for Morph Code's timeline block.
 func ToolDisplayTitle(name string, rawArgs json.RawMessage) string {
+	return ToolDisplayTitleForLang(i18n.DefaultLang, name, rawArgs)
+}
+
+// ToolDisplayTitleCtx produces a localized human-readable label using the language in ctx.
+func ToolDisplayTitleCtx(ctx context.Context, name string, rawArgs json.RawMessage) string {
+	return ToolDisplayTitleForLang(i18n.FromContext(ctx), name, rawArgs)
+}
+
+// ToolDisplayTitleForLang produces a concise human-readable label localized for lang.
+func ToolDisplayTitleForLang(lang i18n.Lang, name string, rawArgs json.RawMessage) string {
 	var m map[string]any
 	_ = json.Unmarshal(rawArgs, &m)
 	str := func(k string) string {
@@ -280,6 +327,28 @@ func ToolDisplayTitle(name string, rawArgs json.RawMessage) string {
 		return "List schedules"
 	case "schedule_delete":
 		return "Stop schedule"
+	case StartThreadToolName:
+		return i18n.Pick(lang, "새 스레드 시작 · ", "Start thread · ") + truncateText(str("project"), 48)
+	case RenameThreadToolName:
+		if t := str("title"); t != "" {
+			return i18n.Pick(lang, "채팅방 제목 변경 · ", "Rename thread · ") + truncateText(t, 48)
+		}
+		return i18n.Pick(lang, "채팅방 제목 변경", "Rename thread")
+	case ReadThreadToolName:
+		if id := model.ThreadIDFromLinkOrID(str("thread_id")); id != "" {
+			return i18n.Pick(lang, "스레드 읽기 · ", "Read thread · ") + truncateText(id, 48)
+		}
+		return i18n.Pick(lang, "스레드 읽기", "Read thread")
+	case ListThreadsToolName:
+		if q := str("query"); q != "" {
+			return i18n.Pick(lang, "스레드 찾기 · ", "Find threads · ") + truncateText(q, 48)
+		}
+		return i18n.Pick(lang, "스레드 목록", "List threads")
+	case OpenPreviewToolName:
+		if p := str("path"); p != "" {
+			return i18n.Pick(lang, "프리뷰 열기 · ", "Open preview · ") + truncateText(p, 48)
+		}
+		return i18n.Pick(lang, "프리뷰 열기", "Open preview")
 	case "memory_read":
 		return "Read memory"
 	case "memory_write":
@@ -289,7 +358,7 @@ func ToolDisplayTitle(name string, rawArgs json.RawMessage) string {
 			parts := strings.SplitN(strings.TrimPrefix(name, "mcp__"), "__", 2)
 			if len(parts) == 2 {
 				serverName, toolName := parts[0], parts[1]
-				if friendly := friendlyMCPToolTitle(serverName, toolName, str); friendly != "" {
+				if friendly := friendlyMCPToolTitle(lang, serverName, toolName, str); friendly != "" {
 					return friendly
 				}
 				return serverName + " · " + toolName
@@ -299,67 +368,82 @@ func ToolDisplayTitle(name string, rawArgs json.RawMessage) string {
 	}
 }
 
-func friendlyMCPToolTitle(serverName, toolName string, str func(string) string) string {
+func friendlyMCPToolTitle(lang i18n.Lang, serverName, toolName string, str func(string) string) string {
 	switch toolName {
+	case "slack_read_file":
+		if f := str("file_id"); f != "" {
+			return i18n.Pick(lang, "Slack 파일 읽기 · ", "Read Slack file · ") + truncateText(f, 28)
+		}
+		return i18n.Pick(lang, "Slack 파일 읽기", "Read Slack file")
+	case "slack_upload_file":
+		if f := str("filename"); f != "" {
+			return i18n.Pick(lang, "Slack 파일 업로드 · ", "Upload Slack file · ") + truncateText(f, 28)
+		}
+		return i18n.Pick(lang, "Slack 파일 업로드", "Upload Slack file")
 	case "staff_list_inbox":
 		if ch := str("channel"); ch != "" {
-			return "받은 대화 확인 · " + ch
+			return i18n.Pick(lang, "받은 대화 확인 · ", "Check inbox · ") + ch
 		}
-		return "받은 대화 확인"
+		return i18n.Pick(lang, "받은 대화 확인", "Check inbox")
 	case "staff_read_conversation":
-		return "대화 상세 읽기"
+		return i18n.Pick(lang, "대화 상세 읽기", "Read conversation")
 	case "staff_search_messages":
 		if q := str("query"); q != "" {
-			return "메시지 검색 · " + truncateText(q, 36)
+			return i18n.Pick(lang, "메시지 검색 · ", "Search messages · ") + truncateText(q, 36)
 		}
-		return "메시지 검색"
+		return i18n.Pick(lang, "메시지 검색", "Search messages")
 	case "staff_sync_channels":
-		return "연동 채널 동기화"
+		return i18n.Pick(lang, "연동 채널 동기화", "Sync connected channels")
 	case "staff_draft_reply":
-		return "답장 초안 작성"
+		return i18n.Pick(lang, "답장 초안 작성", "Draft reply")
 	case "staff_mark_thread":
-		return "대화 상태 변경"
+		return i18n.Pick(lang, "대화 상태 변경", "Update conversation status")
 	case "staff_list_tasks":
-		return "할 일 목록 확인"
+		return i18n.Pick(lang, "할 일 목록 확인", "Check tasks")
 	case "staff_create_task":
 		if t := str("title"); t != "" {
-			return "할 일 추가 · " + truncateText(t, 36)
+			return i18n.Pick(lang, "할 일 추가 · ", "Add task · ") + truncateText(t, 36)
 		}
-		return "할 일 추가"
+		return i18n.Pick(lang, "할 일 추가", "Add task")
 	case "staff_complete_task":
-		return "할 일 완료 처리"
+		return i18n.Pick(lang, "할 일 완료 처리", "Complete task")
 	case "staff_list_approvals":
-		return "승인 대기 확인"
+		return i18n.Pick(lang, "승인 대기 확인", "Check pending approvals")
 	case "staff_list_memories":
-		return "기억 확인"
+		return i18n.Pick(lang, "기억 확인", "Check memories")
 	case "staff_save_memory":
 		if t := str("title"); t != "" {
-			return "기억 저장 · " + truncateText(t, 36)
+			return i18n.Pick(lang, "기억 저장 · ", "Save memory · ") + truncateText(t, 36)
 		}
-		return "기억 저장"
+		return i18n.Pick(lang, "기억 저장", "Save memory")
 	case "staff_delete_memory":
-		return "기억 삭제"
+		return i18n.Pick(lang, "기억 삭제", "Delete memory")
 	case "staff_search_space":
 		if q := str("query"); q != "" {
-			return "Space 검색 · " + truncateText(q, 36)
+			return i18n.Pick(lang, "Space 검색 · ", "Search Space · ") + truncateText(q, 36)
 		}
-		return "Search workspace docs"
+		return i18n.Pick(lang, "Space 문서 검색", "Search Space docs")
+	case "morph_request_login":
+		if svc := str("service"); svc != "" {
+			return i18n.Pick(lang, "로그인 요청 · ", "Request login · ") + svc
+		}
+		return i18n.Pick(lang, "로그인 요청", "Request login")
 	}
 	if serverName == "morph-browser" {
 		switch toolName {
 		case "browser_navigate":
 			if u := str("url"); u != "" {
-				return "웹 열기 · " + truncateText(u, 42)
+				return i18n.Pick(lang, "웹 열기 · ", "Open URL · ") + truncateText(u, 42)
 			}
-			return "웹 페이지 이동"
+			return i18n.Pick(lang, "웹 페이지 이동", "Navigate web page")
 		case "browser_snapshot":
-			return "화면 읽기"
+			return i18n.Pick(lang, "화면 읽기", "Read page")
 		case "browser_click":
-			return "버튼 클릭"
+			return i18n.Pick(lang, "버튼 클릭", "Click element")
 		case "browser_type":
-			return "텍스트 입력"
+			return i18n.Pick(lang, "텍스트 입력", "Type text")
 		case "browser_wait_for":
-			return "화면 대기"
+			return i18n.Pick(lang, "화면 대기", "Wait for page")
 		}
 	}
 	return ""

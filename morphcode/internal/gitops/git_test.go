@@ -38,6 +38,52 @@ func initTestRepo(t *testing.T) string {
 	return dir
 }
 
+func TestHunkProofRejectsShiftedHunk(t *testing.T) {
+	for _, action := range []string{"stage", "unstage", "discard"} {
+		t.Run(action, func(t *testing.T) {
+			dir, ctx := initTestRepo(t), context.Background()
+			path := filepath.Join(dir, "app.txt")
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			staged := action == "unstage"
+			write := func(contents string) {
+				if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if staged {
+					if err := StageFile(ctx, dir, "app.txt", false); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			lastEdit := strings.Replace(string(original), "line15", "last-edit", 1)
+			write(lastEdit)
+			shown, err := FileDiff(ctx, dir, "app.txt", staged)
+			if err != nil || len(shown.Hunks) != 1 || shown.Hunks[0].HunkProof == "" {
+				t.Fatalf("displayed diff: %+v, %v", shown, err)
+			}
+			write("first-edit" + strings.TrimPrefix(lastEdit, "line1"))
+			before, err := FileDiff(ctx, dir, "app.txt", staged)
+			if err != nil || len(before.Hunks) != 2 {
+				t.Fatalf("current diff: %+v, %v", before, err)
+			}
+			for _, proof := range []string{"", shown.Hunks[0].HunkProof, before.Hunks[1].HunkProof} {
+				if err := ApplyHunk(ctx, dir, "app.txt", 0, action, proof); err == nil {
+					t.Fatalf("accepted incorrect proof %q", proof)
+				}
+			}
+			after, err := FileDiff(ctx, dir, "app.txt", staged)
+			if err != nil || before.Diff != after.Diff {
+				t.Fatalf("diff changed after rejection: %+v, %v", after, err)
+			}
+			if err := ApplyHunk(ctx, dir, "app.txt", 0, action, after.Hunks[0].HunkProof); err != nil {
+				t.Fatalf("valid proof rejected: %v", err)
+			}
+		})
+	}
+}
 func TestFileDiffAndHunkStageUnstageDiscardAndCommit(t *testing.T) {
 	dir := initTestRepo(t)
 	ctx := context.Background()
@@ -61,7 +107,7 @@ func TestFileDiffAndHunkStageUnstageDiscardAndCommit(t *testing.T) {
 	}
 
 	// Stage only hunk 0.
-	if err := ApplyHunk(ctx, dir, "app.txt", 0, "stage"); err != nil {
+	if err := ApplyHunk(ctx, dir, "app.txt", 0, "stage", diff.Hunks[0].HunkProof); err != nil {
 		t.Fatalf("ApplyHunk stage failed: %v", err)
 	}
 	st, err := Status(ctx, dir)
@@ -73,7 +119,11 @@ func TestFileDiffAndHunkStageUnstageDiscardAndCommit(t *testing.T) {
 	}
 
 	// Discard remaining unstaged hunk (hunk 0 of unstaged diff = line15-edited).
-	if err := ApplyHunk(ctx, dir, "app.txt", 0, "discard"); err != nil {
+	remaining, err := FileDiff(ctx, dir, "app.txt", false)
+	if err != nil || len(remaining.Hunks) != 1 {
+		t.Fatalf("remaining diff: %+v, %v", remaining, err)
+	}
+	if err := ApplyHunk(ctx, dir, "app.txt", 0, "discard", remaining.Hunks[0].HunkProof); err != nil {
 		t.Fatalf("ApplyHunk discard failed: %v", err)
 	}
 	raw, _ := os.ReadFile(filepath.Join(dir, "app.txt"))

@@ -2,6 +2,10 @@ import XCTest
 @testable import MorphCore
 
 final class CodeLoopCommandTests: XCTestCase {
+    override func invokeTest() {
+        MorphLocalization.withLanguage(.ko) { super.invokeTest() }
+    }
+
     func testNonLoopTextReturnsNil() {
         XCTAssertNil(CodeLoopCommand.parse("일반 질문입니다"))
         XCTAssertNil(CodeLoopCommand.parse("/compact"))

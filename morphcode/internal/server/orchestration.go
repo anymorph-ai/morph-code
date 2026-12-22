@@ -3,12 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/gitops"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/router"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/store"
@@ -76,7 +76,7 @@ func (s *Server) handleDelegateThread(w http.ResponseWriter, r *http.Request) {
 		title = titleFromPrompt(brief)
 	}
 	if title == "" {
-		title = "위임 작업"
+		title = i18n.T(r.Context(), "위임 작업", "Delegated Task")
 	}
 
 	childID := store.NewThreadID()
@@ -91,6 +91,8 @@ func (s *Server) handleDelegateThread(w http.ResponseWriter, r *http.Request) {
 		ExecutionTarget: parent.ExecutionTarget,
 		AccessMode:      accessMode,
 		ReasoningEffort: effort,
+		TitleStyle:      parent.TitleStyle,
+		TitleFormat:     parent.TitleFormat,
 	}
 
 	if useWorktree && proj.WorkspacePath != "" {
@@ -111,7 +113,7 @@ func (s *Server) handleDelegateThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lt, reserved := s.reserveTurn(child.ID)
+	lt, reserved := s.reserveTurnForMember(child.ID, memberID)
 	if !reserved {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "thread_busy"})
 		return
@@ -143,6 +145,7 @@ func (s *Server) handleDelegateThread(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) notifyParentDelegateDone(parentID, childID, memberID string, wakeParent bool) {
+	ctx := s.langContext(memberID)
 	child, err := s.store.GetThread(childID)
 	if err != nil {
 		return
@@ -152,7 +155,7 @@ func (s *Server) notifyParentDelegateDone(parentID, childID, memberID string, wa
 		return
 	}
 	summary := latestThreadSummary(s.store.ListMessages(childID))
-	note := formatDelegateHandoff(child, summary)
+	note := formatDelegateHandoffCtx(ctx, child, summary)
 	msg, err := s.store.AppendMessage(model.Message{
 		ThreadID: parentID,
 		Role:     "system",
@@ -170,12 +173,16 @@ func (s *Server) notifyParentDelegateDone(parentID, childID, memberID string, wa
 	if !wakeParent {
 		return
 	}
-	lt, ok := s.reserveTurn(parentID)
+	lt, ok := s.reserveTurnForMember(parentID, memberID)
 	if !ok {
 		return
 	}
 	started, err := s.startTurn(lt, parent, memberID, model.PromptInput{
-		Prompt: fmt.Sprintf("하위 스레드(%s) 작업이 완료되었습니다. 아래 결과를 바탕으로 후속 작업을 진행해 주세요:\n\n%s", child.Title, note),
+		Prompt: i18n.Tf(ctx,
+			"하위 스레드(%s) 작업이 완료되었습니다. 아래 결과를 바탕으로 후속 작업을 진행해 주세요:\n\n%s",
+			"Child thread (%s) completed. Continue follow-up work based on the result below:\n\n%s",
+			child.Title, note,
+		),
 	})
 	if err == nil && started.run != nil {
 		go started.run()
@@ -197,7 +204,7 @@ func (s *Server) handleListChildThreads(w http.ResponseWriter, r *http.Request) 
 	}
 	children := make([]childView, 0)
 	for _, th := range s.store.ListThreads(memberID, "") {
-		if th.ParentThreadID != parentID {
+		if th.ParentThreadID != parentID || th.IsHiddenChild() {
 			continue
 		}
 		children = append(children, childView{
@@ -252,9 +259,9 @@ func (s *Server) handleMergeBackThread(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	handoff := formatDelegateHandoff(source, summary)
+	handoff := formatDelegateHandoffCtx(r.Context(), source, summary)
 	if len(changedFiles) > 0 {
-		handoff += "\n변경 파일: " + strings.Join(changedFiles, ", ")
+		handoff += i18n.T(r.Context(), "\n변경 파일: ", "\nChanged files: ") + strings.Join(changedFiles, ", ")
 	}
 	msg, err := s.store.AppendMessage(model.Message{
 		ThreadID: targetID,
@@ -298,15 +305,19 @@ func latestThreadSummary(msgs []model.Message) string {
 }
 
 func formatDelegateHandoff(child model.Thread, summary string) string {
+	return formatDelegateHandoffCtx(context.Background(), child, summary)
+}
+
+func formatDelegateHandoffCtx(ctx context.Context, child model.Thread, summary string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[하위 작업 핸드오프: %s (%s)]\n", child.Title, child.Status)
+	b.WriteString(i18n.Tf(ctx, "[하위 작업 핸드오프: %s (%s)]\n", "[Subtask Handoff: %s (%s)]\n", child.Title, child.Status))
 	if child.Branch != "" {
-		fmt.Fprintf(&b, "브랜치: %s\n", child.Branch)
+		b.WriteString(i18n.Tf(ctx, "브랜치: %s\n", "Branch: %s\n", child.Branch))
 	}
 	if summary != "" {
 		b.WriteString(summary)
 	} else {
-		b.WriteString("(응답 요약 없음)")
+		b.WriteString(i18n.T(ctx, "(응답 요약 없음)", "(No response summary)"))
 	}
 	return b.String()
 }

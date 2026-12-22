@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "MorphCore",
+    defaultLocalization: "en",
     platforms: [
         .macOS(.v15)
     ],
@@ -15,6 +16,9 @@ let package = Package(
     targets: [
         .target(
             name: "MorphCore",
+            resources: [
+                .process("Resources")
+            ],
             linkerSettings: [
                 .linkedLibrary("sqlite3")
             ]

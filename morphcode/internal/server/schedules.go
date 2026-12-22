@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/agent"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/router"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/schedule"
@@ -32,12 +33,16 @@ const (
 var errThreadBusy = errors.New("thread busy")
 
 // RunScheduler starts scheduled tasks as they come due until ctx ends. A run missed while the daemon was down starts
-// once when it comes back, and the task then continues from its next run.
+// once when it comes back, and the task then continues from its next run. It also wakes expired pure time-based snoozes
+// and prunes stale completed one-shot snooze-wakeup schedules.
 func (s *Server) RunScheduler(ctx context.Context) {
 	ticker := time.NewTicker(schedulerTick)
 	defer ticker.Stop()
 	for {
-		s.runDueSchedules(time.Now())
+		now := time.Now()
+		s.runDueSchedules(now)
+		s.wakeDueSnoozes(now)
+		s.store.PruneCompletedSnoozeWakeups(now.Add(-7 * 24 * time.Hour))
 		select {
 		case <-ctx.Done():
 			return
@@ -49,6 +54,26 @@ func (s *Server) RunScheduler(ctx context.Context) {
 func (s *Server) runDueSchedules(now time.Time) {
 	for _, sc := range s.store.ClaimDueSchedules(now, nextRunAt) {
 		s.startScheduledRun(sc, "schedule")
+	}
+}
+
+func (s *Server) wakeDueSnoozes(now time.Time) {
+	_ = s.store.WakeDueTimeSnoozes(now)
+}
+
+func clearThreadReview(t *model.Thread) {
+	t.ReviewRequestedAt = ""
+	t.ReviewReason = ""
+	t.ReviewScheduleID = ""
+	t.ReviewRunID = ""
+}
+
+func (s *Server) cleanupSnoozeWakeupSchedule(scheduleID string) {
+	if strings.TrimSpace(scheduleID) == "" {
+		return
+	}
+	if sc, err := s.store.GetSchedule(scheduleID); err == nil && sc.Purpose == model.SchedulePurposeSnoozeWakeup {
+		s.store.DeleteSchedule(scheduleID)
 	}
 }
 
@@ -86,14 +111,49 @@ func nextRunAt(sc model.Schedule, after time.Time) string {
 // startScheduledRun runs a task once, in its thread or in a new thread of its project, and records the run. A thread
 // still busy with an earlier turn skips the run.
 func (s *Server) startScheduledRun(sc model.Schedule, trigger string) model.ScheduleRun {
-	run := model.ScheduleRun{Trigger: trigger, Status: model.ScheduleRunStarted}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	run := model.ScheduleRun{
+		ID:        store.NewScheduleRunID(),
+		Trigger:   trigger,
+		Status:    model.ScheduleRunStarted,
+		StartedAt: nowStr,
+	}
 	if err := s.launchScheduledRun(sc, &run); err != nil {
 		if errors.Is(err, errThreadBusy) {
 			run.Status = model.ScheduleRunSkipped
-			run.Note = "이전 실행이 아직 끝나지 않아 건너뛰었습니다."
+			run.Note = i18n.T(s.langContext(sc.MemberID), "이전 실행이 아직 끝나지 않아 건너뛰었습니다.", "Skipped because the previous run has not finished yet.")
+			// Defensively clear snooze if a busy thread was somehow still snoozed on this schedule.
+			if sc.ThreadID != "" {
+				if th, getErr := s.store.GetThread(sc.ThreadID); getErr == nil && th.SnoozedScheduleID == sc.ID {
+					_, _ = s.store.MarkThread(th.ID, func(t *model.Thread) {
+						t.SnoozedUntil = ""
+						t.SnoozedScheduleID = ""
+					})
+				}
+			}
 		} else {
 			run.Status = model.ScheduleRunFailed
 			run.Note = redactCredentials(err.Error())
+			// Never leave a snoozed thread silently buried when its scheduled wakeup fails to launch.
+			if sc.ThreadID != "" {
+				if th, getErr := s.store.GetThread(sc.ThreadID); getErr == nil {
+					wasLinked := th.SnoozedScheduleID == sc.ID
+					if wasLinked || sc.EffectiveReviewOnRun() {
+						_, _ = s.store.UpdateThread(th.ID, func(t *model.Thread) {
+							t.SnoozedUntil = ""
+							t.SnoozedScheduleID = ""
+							t.ReviewRequestedAt = nowStr
+							if wasLinked {
+								t.ReviewReason = model.ReviewReasonSnoozeWakeup
+							} else {
+								t.ReviewReason = model.ReviewReasonScheduledRun
+							}
+							t.ReviewScheduleID = sc.ID
+							t.ReviewRunID = run.ID
+						})
+					}
+				}
+			}
 		}
 		log.Printf("schedule %s: run %s: %v", sc.ID, run.Status, err)
 	}
@@ -121,7 +181,7 @@ func (s *Server) launchScheduledRun(sc model.Schedule, run *model.ScheduleRun) e
 		target = th.ExecutionTarget
 	} else {
 		provider, _ := router.ResolveModelProvider(modelID, sc.Prompt)
-		th, err = s.createThread(context.Background(), proj, model.Thread{
+		th, err = s.createThread(s.langContext(sc.MemberID), proj, model.Thread{
 			ProjectID:       proj.ID,
 			MemberID:        sc.MemberID,
 			Title:           sc.Title,
@@ -137,7 +197,7 @@ func (s *Server) launchScheduledRun(sc model.Schedule, run *model.ScheduleRun) e
 		}
 		run.ThreadID = th.ID
 	}
-	lt, ok := s.reserveTurn(th.ID)
+	lt, ok := s.reserveTurnForMember(th.ID, sc.MemberID)
 	if !ok {
 		return errThreadBusy
 	}
@@ -148,6 +208,7 @@ func (s *Server) launchScheduledRun(sc model.Schedule, run *model.ScheduleRun) e
 		AccessMode:      firstNonEmpty(sc.AccessMode, model.AccessDefaultPermissions),
 		ReasoningEffort: firstNonEmpty(sc.ReasoningEffort, model.EffortMedium),
 		ScheduleID:      sc.ID,
+		ScheduleRunID:   run.ID,
 	})
 	if err != nil {
 		return err
@@ -185,6 +246,9 @@ type scheduleInput struct {
 	ReasoningEffort *model.ReasoningEffort `json:"reasoningEffort"`
 	AccessMode      *model.AccessMode      `json:"accessMode"`
 	Enabled         *bool                  `json:"enabled"`
+	Purpose         *model.SchedulePurpose `json:"purpose"`
+	ReviewOnRun     *bool                  `json:"reviewOnRun"`
+	SnoozeThread    *bool                  `json:"snoozeThread"`
 	// CreatedBy is "agent" when the member's plugin gateway creates the task after the member approved it.
 	CreatedBy string `json:"createdBy"`
 }
@@ -267,6 +331,18 @@ func (s *Server) applySchedule(sc *model.Schedule, in scheduleInput, now time.Ti
 	if in.Enabled != nil {
 		sc.Enabled = *in.Enabled
 	}
+	if in.Purpose != nil {
+		switch *in.Purpose {
+		case model.SchedulePurposeRoutine, model.SchedulePurposeSnoozeWakeup:
+			sc.Purpose = *in.Purpose
+		default:
+			return fmt.Errorf("purpose %q is not supported", *in.Purpose)
+		}
+	}
+	if in.ReviewOnRun != nil {
+		v := *in.ReviewOnRun
+		sc.ReviewOnRun = &v
+	}
 	sc.NextRunAt = ""
 	if sc.Enabled {
 		if sc.CreatedAt == "" {
@@ -281,11 +357,7 @@ func (s *Server) applySchedule(sc *model.Schedule, in scheduleInput, now time.Ti
 }
 
 func (s *Server) handleListSchedules(w http.ResponseWriter, r *http.Request) {
-	out := s.store.ListSchedules(memberFromReq(r))
-	if out == nil {
-		out = []model.Schedule{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"schedules": out})
+	writeJSON(w, http.StatusOK, map[string]any{"schedules": s.store.ListSchedules(memberFromReq(r))})
 }
 
 func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
@@ -342,7 +414,163 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"schedule": created})
+	resp := map[string]any{"schedule": created}
+	if in.SnoozeThread != nil && *in.SnoozeThread && created.ThreadID != "" && created.Enabled && created.NextRunAt != "" {
+		if snoozed, sErr := s.snoozeThreadUntilSchedule(created.ThreadID, created); sErr == nil {
+			resp["thread"] = snoozed
+		}
+	}
+	writeJSON(w, http.StatusCreated, resp)
+}
+
+func (s *Server) snoozeThreadUntilSchedule(threadID string, sc model.Schedule) (model.Thread, error) {
+	var orphanWakeupID string
+	updated, err := s.store.MarkThread(threadID, func(t *model.Thread) {
+		if t.SnoozedScheduleID != "" && t.SnoozedScheduleID != sc.ID {
+			orphanWakeupID = t.SnoozedScheduleID
+		}
+		t.SnoozedScheduleID = sc.ID
+		t.SnoozedUntil = sc.NextRunAt
+		clearThreadReview(t)
+	})
+	if err != nil {
+		return model.Thread{}, err
+	}
+	if orphanWakeupID != "" {
+		s.cleanupSnoozeWakeupSchedule(orphanWakeupID)
+	}
+	return updated, nil
+}
+
+// handleSnoozeThread atomically snoozes a thread by time, until an existing bound schedule, or by creating
+// a one-shot snooze-wakeup schedule with an optional prompt so the agent runs and surfaces the thread in Review.
+func (s *Server) handleSnoozeThread(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	th, ok := s.memberThread(r, id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "thread_not_found"})
+		return
+	}
+	memberID := memberFromReq(r)
+	var in struct {
+		Until           string                 `json:"until"`
+		AfterSeconds    int                    `json:"afterSeconds"`
+		ScheduleID      string                 `json:"scheduleId"`
+		Prompt          string                 `json:"prompt"`
+		Title           string                 `json:"title"`
+		Timezone        string                 `json:"timezone"`
+		Model           string                 `json:"model"`
+		ReasoningEffort *model.ReasoningEffort `json:"reasoningEffort"`
+		AccessMode      *model.AccessMode      `json:"accessMode"`
+		ReviewOnRun     *bool                  `json:"reviewOnRun"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json"})
+		return
+	}
+
+	// Mode 1: Link snooze to an existing enabled schedule bound to this thread.
+	if schedID := strings.TrimSpace(in.ScheduleID); schedID != "" {
+		sc, err := s.store.GetSchedule(schedID)
+		if err != nil || sc.MemberID != memberID {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "schedule_not_found"})
+			return
+		}
+		if sc.ThreadID != th.ID {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "schedule_not_bound_to_thread"})
+			return
+		}
+		if !sc.Enabled || strings.TrimSpace(sc.NextRunAt) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "schedule_has_no_upcoming_run"})
+			return
+		}
+		updated, err := s.snoozeThreadUntilSchedule(th.ID, sc)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"thread": updated, "schedule": sc})
+		return
+	}
+
+	now := time.Now()
+	fireAt, err := schedule.ParseOneShot(in.Until, in.AfterSeconds, now)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	fireISO := fireAt.UTC().Format(time.RFC3339)
+
+	// Mode 2: Smart snooze with a prompt -> create a one-shot snooze_wakeup schedule + link thread.
+	if prompt := strings.TrimSpace(in.Prompt); prompt != "" {
+		reviewOnRun := true
+		if in.ReviewOnRun != nil {
+			reviewOnRun = *in.ReviewOnRun
+		}
+		purpose := model.SchedulePurposeSnoozeWakeup
+		sc := model.Schedule{
+			MemberID:        memberID,
+			ProjectID:       th.ProjectID,
+			ThreadID:        th.ID,
+			Model:           firstNonEmpty(strings.TrimSpace(in.Model), th.Model),
+			ReasoningEffort: th.ReasoningEffort,
+			AccessMode:      th.AccessMode,
+			Enabled:         true,
+			Purpose:         purpose,
+			ReviewOnRun:     &reviewOnRun,
+			CreatedBy:       "member",
+		}
+		si := scheduleInput{
+			Prompt:          &prompt,
+			RunAt:           &fireISO,
+			Purpose:         &purpose,
+			ReviewOnRun:     &reviewOnRun,
+			ReasoningEffort: in.ReasoningEffort,
+			AccessMode:      in.AccessMode,
+		}
+		if t := strings.TrimSpace(in.Title); t != "" {
+			si.Title = &t
+		}
+		if tz := strings.TrimSpace(in.Timezone); tz != "" {
+			si.Timezone = &tz
+		}
+		if err := s.applySchedule(&sc, si, now); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		created, err := s.store.CreateSchedule(sc)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		updated, err := s.snoozeThreadUntilSchedule(th.ID, created)
+		if err != nil {
+			s.store.DeleteSchedule(created.ID)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"thread": updated, "schedule": created})
+		return
+	}
+
+	// Mode 3: Pure time snooze (server wakes thread into Review when fireISO expires).
+	var orphanWakeupID string
+	updated, err := s.store.MarkThread(th.ID, func(t *model.Thread) {
+		if t.SnoozedScheduleID != "" {
+			orphanWakeupID = t.SnoozedScheduleID
+		}
+		t.SnoozedScheduleID = ""
+		t.SnoozedUntil = fireISO
+		clearThreadReview(t)
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if orphanWakeupID != "" {
+		s.cleanupSnoozeWakeupSchedule(orphanWakeupID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"thread": updated})
 }
 
 // memberSchedule is the member's own task, or false after writing 404.
@@ -432,7 +660,8 @@ func (o *turnScheduleOps) Create(_ context.Context, in agent.ScheduleCreateInput
 	}
 	prompt := in.Prompt
 	si := scheduleInput{
-		Prompt: &prompt,
+		Prompt:      &prompt,
+		ReviewOnRun: in.ReviewOnRun,
 	}
 	if strings.TrimSpace(in.Title) != "" {
 		t := strings.TrimSpace(in.Title)
@@ -448,10 +677,21 @@ func (o *turnScheduleOps) Create(_ context.Context, in agent.ScheduleCreateInput
 		rr := strings.TrimSpace(in.RRule)
 		si.RRule = &rr
 	}
+	if in.SnoozeThread && sc.ThreadID != "" && (si.RunAt != nil || si.AfterSeconds != nil) {
+		p := model.SchedulePurposeSnoozeWakeup
+		si.Purpose = &p
+	}
 	if err := o.srv.applySchedule(&sc, si, time.Now()); err != nil {
 		return model.Schedule{}, err
 	}
-	return o.srv.store.CreateSchedule(sc)
+	created, err := o.srv.store.CreateSchedule(sc)
+	if err != nil {
+		return model.Schedule{}, err
+	}
+	if in.SnoozeThread && created.ThreadID != "" && created.Enabled && created.NextRunAt != "" {
+		_, _ = o.srv.snoozeThreadUntilSchedule(created.ThreadID, created)
+	}
+	return created, nil
 }
 
 func (o *turnScheduleOps) List(_ context.Context) ([]model.Schedule, error) {

@@ -25,8 +25,8 @@ public enum CodeExecutionTarget: String, CaseIterable, Codable, Sendable, Identi
 
     public var label: String {
         switch self {
-        case .local: return "Local Mac"
-        case .cloud: return "Remote"
+        case .local: return L("Local Mac")
+        case .cloud: return L("Remote")
         }
     }
 
@@ -49,19 +49,22 @@ public enum CodeExecutionTarget: String, CaseIterable, Codable, Sendable, Identi
     }
 }
 
-/// How a new thread works, picked on the new-thread screen before its first request.
+/// How a new thread works, picked on the new-thread screen before its first request as in Codex.
 public enum CodeNewThreadMode: String, CaseIterable, Sendable, Identifiable {
     /// Directly in the project's local folder on this Mac.
     case local
     /// In a new isolated git worktree on a dedicated branch.
     case worktree
+    /// On a remote daemon.
+    case cloud
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
-        case .local: return "Local folder"
-        case .worktree: return "New worktree"
+        case .local: return L("Local folder")
+        case .worktree: return L("New worktree")
+        case .cloud: return L("Remote")
         }
     }
 
@@ -69,13 +72,35 @@ public enum CodeNewThreadMode: String, CaseIterable, Sendable, Identifiable {
         switch self {
         case .local: return "laptopcomputer"
         case .worktree: return "arrow.triangle.branch"
+        case .cloud: return "server.rack"
         }
     }
 
-    public var target: CodeExecutionTarget { .local }
+    public var target: CodeExecutionTarget {
+        self == .cloud ? .cloud : .local
+    }
 
     public static func choices(projectOnMac: Bool, isGitRepo: Bool, onGitHub: Bool = false) -> [CodeNewThreadMode] {
         isGitRepo ? [.local, .worktree] : [.local]
+    }
+
+    /// The way a new thread starts working out of `choices`: the one the member picked last time when it is offered
+    /// (MR-0004), else the project's configured default when it is offered, else the first choice. `configured` is
+    /// the raw `defaultThreadEnvMode` string from the project's settings or `morph.json`.
+    public static func preferred(
+        choices: [CodeNewThreadMode],
+        remembered: CodeNewThreadMode?,
+        configured: String?
+    ) -> CodeNewThreadMode {
+        if let remembered, choices.contains(remembered) {
+            return remembered
+        }
+        if let configured,
+           let mode = CodeNewThreadMode(rawValue: configured.trimmingCharacters(in: .whitespaces).lowercased()),
+           choices.contains(mode) {
+            return mode
+        }
+        return choices.first ?? .local
     }
 }
 
@@ -84,42 +109,67 @@ public enum CodeNewThreadMode: String, CaseIterable, Sendable, Identifiable {
 public struct CodeNewThreadDraft: Equatable, Sendable {
     public var projectId: String?
     public var mode: CodeNewThreadMode
+    /// Whether `mode` is the default the app worked out rather than one the member or a device switch set, so it
+    /// may be worked out again once the project's git status says a worktree is offered.
+    public var followsDefaultMode: Bool
 
-    public init(projectId: String?, mode: CodeNewThreadMode) {
+    public init(projectId: String?, mode: CodeNewThreadMode, followsDefaultMode: Bool = false) {
         self.projectId = projectId
         self.mode = mode
+        self.followsDefaultMode = followsDefaultMode
     }
 }
 
 /// Execution permission mode.
+/// Sensitive actions stay behind per-action approval.
+/// Cases are listed in menu order, Full access first.
 public enum CodeAccessMode: String, CaseIterable, Codable, Sendable, Identifiable {
-    case defaultPermissions = "default_permissions"
     case fullAccess = "full_access"
+    case defaultPermissions = "default_permissions"
     case plan = "plan"
+
+    /// The mode new threads and new scheduled tasks start in until the member picks another in Settings.
+    public static let newThreadDefault: CodeAccessMode = .fullAccess
 
     public var id: String { rawValue }
 
+    /// Normalizes shorthand aliases (e.g. `full`) and falls back to `defaultPermissions` for unknown values
+    /// so one unexpected thread mode never breaks decoding of the entire workspace snapshot.
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        switch raw {
+        case Self.fullAccess.rawValue, "full", "full-access", "fullaccess":
+            self = .fullAccess
+        case Self.plan.rawValue:
+            self = .plan
+        default:
+            self = .defaultPermissions
+        }
+    }
+
     public var label: String {
         switch self {
-        case .defaultPermissions: return "Default permissions"
-        case .fullAccess: return "Full access"
-        case .plan: return "Plan"
+        case .defaultPermissions: return L("Default permissions")
+        case .fullAccess: return L("Full access")
+        case .plan: return L("Plan")
         }
     }
 
     public var shortLabel: String {
         switch self {
-        case .defaultPermissions: return "Default"
-        case .fullAccess: return "Full access"
-        case .plan: return "Plan"
+        case .defaultPermissions: return L("Default")
+        case .fullAccess: return L("Full access")
+        case .plan: return L("Plan")
         }
     }
 
     public var detail: String {
         switch self {
-        case .defaultPermissions: return "Run workspace reads automatically and ask before risky commands"
-        case .fullAccess: return "Run commands and tools without approval prompts"
-        case .plan: return "Read-only analysis and implementation planning"
+        case .defaultPermissions: return L("Runs directly inside the workspace folder; asks for approval for risky commands and local actions")
+        case .fullAccess: return L("Runs commands and tools without approval. Financial actions and external sends still require approval.")
+        case .plan: return L("Reads and analyzes files to build an execution plan only")
         }
     }
 
@@ -147,21 +197,21 @@ public enum CodeReasoningEffort: String, CaseIterable, Codable, Sendable, Identi
 
     public var label: String {
         switch self {
-        case .low: return "Low"
-        case .medium: return "Medium"
-        case .high: return "High"
-        case .xhigh: return "Extra high"
-        case .max: return "Max"
+        case .low: return L("Low")
+        case .medium: return L("Medium")
+        case .high: return L("High")
+        case .xhigh: return L("Extra high")
+        case .max: return L("Max")
         }
     }
 
     public var shortLabel: String {
         switch self {
-        case .low: return "Low"
-        case .medium: return "Med"
-        case .high: return "High"
-        case .xhigh: return "XHigh"
-        case .max: return "Max"
+        case .low: return L("Low")
+        case .medium: return L("Med")
+        case .high: return L("High")
+        case .xhigh: return L("XHigh")
+        case .max: return L("Max")
         }
     }
 
@@ -214,23 +264,67 @@ public struct CodeModelOption: Identifiable, Codable, Sendable, Hashable {
         return CodeReasoningEffort.allCases.filter { efforts.contains($0.rawValue) }
     }
 
-    /// Claude and Codex support every effort level; DeepSeek supports low, high, and max.
+    /// Claude and Codex run their models at every level, and DeepSeek's API takes low, high and max. agy's tiers come
+    /// with its live list.
     private static let allEfforts = CodeReasoningEffort.allCases.map(\.rawValue)
 
-    public static let catalog: [CodeModelOption] = [
-        CodeModelOption(id: "auto", name: "Auto", provider: "auto", detail: "Automatic routing across configured engines", efforts: allEfforts),
-        CodeModelOption(id: "orchestrator", name: "Orchestrator", provider: "orchestrator", detail: "Decomposes tasks and delegates to parallel workers", efforts: allEfforts),
-        CodeModelOption(id: "claude/claude-opus-5-5", name: "Claude Opus 5.5", provider: "claude", detail: "Complex debugging and deep reasoning", efforts: allEfforts),
-        CodeModelOption(id: "claude/claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "claude", detail: "Fast everyday coding and reviews", efforts: allEfforts),
-        CodeModelOption(id: "claude/claude-fable-5-2", name: "Claude Fable 5.2", provider: "claude", detail: "Architecture and long autonomous runs", efforts: allEfforts),
-        CodeModelOption(id: "codex/gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "codex", detail: "Deep research and multi-step coding", efforts: allEfforts),
-        CodeModelOption(id: "codex/gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "codex", detail: "Balanced coding and fast edits", efforts: allEfforts),
-        CodeModelOption(id: "deepseek/deepseek-v4.1-flash-eco", name: "DeepSeek 4.1 Flash Eco", provider: "deepseek", detail: "Lightweight edits via low-cost API", efforts: ["low", "high", "max"]),
-    ]
+    private struct CachedCatalog: Sendable {
+        let options: [CodeModelOption]
+        let displayNameById: [String: String]
+    }
+
+    private static let enStringsTable: [String: String] = MorphLocalization.stringsTable(for: "en") ?? [:]
+    private static let koStringsTable: [String: String] = MorphLocalization.stringsTable(for: "ko") ?? [:]
+    private static let enCatalogCache: CachedCatalog = buildCatalogCache(code: "en")
+    private static let koCatalogCache: CachedCatalog = buildCatalogCache(code: "ko")
+
+    private static func buildCatalogCache(code: String) -> CachedCatalog {
+        let primary = code == "ko" ? koStringsTable : enStringsTable
+        @inline(__always)
+        func lookup(_ key: String) -> String {
+            primary[key] ?? enStringsTable[key] ?? key
+        }
+        let options: [CodeModelOption] = [
+            CodeModelOption(id: "auto", name: lookup("Auto"), provider: "auto", detail: lookup("Auto-routes to an available AI Engine"), efforts: allEfforts),
+            CodeModelOption(id: "orchestrator", name: lookup("Orchestrator"), provider: "orchestrator", detail: lookup("Breaks down tasks and delegates to workers in parallel__v2"), efforts: allEfforts),
+            CodeModelOption(id: "agy/gemini-4-neon-medium", name: "Gemini 4 Neon", provider: "antigravity", detail: lookup("Official agy ACP · Balanced default")),
+            CodeModelOption(id: "agy/gemini-4-neon-high", name: "Gemini 4 Neon", provider: "antigravity", detail: lookup("Official agy ACP · Multi-account isolation")),
+            CodeModelOption(id: "agy/gemini-4-neon-xhigh", name: "Gemini 4 Neon XHigh", provider: "antigravity", detail: lookup("Top reasoning · agy ACP")),
+            CodeModelOption(id: "agy/gemini-helium-high", name: "Gemini Helium", provider: "antigravity", detail: lookup("Standard coding · agy ACP")),
+            CodeModelOption(id: "agy/gemini-3.8-flash-high", name: "Gemini 3.8 Flash", provider: "antigravity", detail: lookup("Ultra-fast responses · agy ACP")),
+            CodeModelOption(id: "claude/claude-fable-5-2", name: "Claude Fable 5.2", provider: "claude", detail: lookup("Architecture · Long-running autonomous tasks"), efforts: allEfforts),
+            CodeModelOption(id: "claude/claude-opus-5-5", name: "Claude Opus 5.5", provider: "claude", detail: lookup("Complex debugging · Reasoning"), efforts: allEfforts),
+            CodeModelOption(id: "claude/claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "claude", detail: lookup("Fast reading · Summaries · Reports"), efforts: allEfforts),
+            CodeModelOption(id: "codex/gpt-6.3-astra", name: "GPT-6.3 Astra", provider: "codex", detail: lookup("Deep coding · Research · Analysis"), efforts: allEfforts),
+            CodeModelOption(id: "codex/gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "codex", detail: lookup("Balanced coding · Fast execution"), efforts: allEfforts),
+            CodeModelOption(id: "deepseek/deepseek-v4.1-flash-ultrafast", name: "DeepSeek Ultrafast", provider: "deepseek", detail: lookup("Ultra-fast responses · Low-latency API"), efforts: ["low", "high", "max"]),
+            CodeModelOption(id: "deepseek/deepseek-v4.1-flash-eco", name: "DeepSeek Eco", provider: "deepseek", detail: lookup("Simple edits · Low-cost API"), efforts: ["low", "high", "max"]),
+        ]
+        var names: [String: String] = [:]
+        names.reserveCapacity(options.count)
+        for option in options {
+            names[option.id] = option.name
+        }
+        return CachedCatalog(options: options, displayNameById: names)
+    }
+
+    @inline(__always)
+    private static func activeCatalogCache() -> CachedCatalog {
+        MorphLocalization.activeCode == "ko" ? koCatalogCache : enCatalogCache
+    }
+
+    public static var catalog: [CodeModelOption] {
+        activeCatalogCache().options
+    }
 
     public static func displayName(for id: String, dynamic: [CodeModelOption] = []) -> String {
-        if let found = dynamic.first(where: { $0.id == id }) { return found.name }
-        if let found = catalog.first(where: { $0.id == id }) { return found.name }
+        let id = CodeModelMenu.canonical(id)
+        if !dynamic.isEmpty, let found = dynamic.first(where: { $0.id == id }) {
+            return found.name
+        }
+        if let cached = activeCatalogCache().displayNameById[id] {
+            return cached
+        }
         let stripped = id.contains("/") ? String(id.split(separator: "/").last ?? Substring(id)) : id
         return stripped
             .split(separator: "-")
@@ -327,6 +421,26 @@ public struct CodeCompactionMeta: Codable, Sendable, Equatable {
     }
 }
 
+/// Structured mid-turn model or reasoning-effort handoff boundary metadata attached to a `model_switch` block.
+public struct CodeModelSwitchMeta: Codable, Sendable, Equatable {
+    public let fromModel: String?
+    public let toModel: String?
+    public let fromEffort: CodeReasoningEffort?
+    public let toEffort: CodeReasoningEffort?
+
+    public init(
+        fromModel: String? = nil,
+        toModel: String? = nil,
+        fromEffort: CodeReasoningEffort? = nil,
+        toEffort: CodeReasoningEffort? = nil
+    ) {
+        self.fromModel = fromModel
+        self.toModel = toModel
+        self.fromEffort = fromEffort
+        self.toEffort = toEffort
+    }
+}
+
 /// A saved reusable approval allowlist rule matching a command or action prefix.
 public struct CodeApprovalRule: Codable, Sendable, Identifiable, Equatable {
     public let id: String
@@ -354,25 +468,62 @@ public struct CodeApprovalRule: Codable, Sendable, Identifiable, Equatable {
 }
 
 /// A saved command attached to a project (setup, dev, test, lint, custom).
+/// Scripts can come from the member's project settings (`source == "project"`) or from the repository's
+/// `morph.json` (`source == "morph.json"`). The `morph.json` fields are optional so older servers still decode.
 public struct CodeProjectScript: Codable, Sendable, Identifiable, Equatable {
     public var id: String
     public var name: String
     public var command: String
     public var kind: String
     public var runOnWorktree: Bool?
+    public var icon: String?
+    /// `project` or `morph.json`.
+    public var source: String?
+    public var runOnWorktreeCreate: Bool?
+    public var `async`: Bool?
+    public var stopOnSettle: Bool?
+    public var runOnSettle: Bool?
+    public var previewUrl: String?
+    public var autoOpenPreview: Bool?
 
     public init(
         id: String = UUID().uuidString,
         name: String,
         command: String,
         kind: String = "custom",
-        runOnWorktree: Bool? = nil
+        runOnWorktree: Bool? = nil,
+        icon: String? = nil,
+        source: String? = nil,
+        runOnWorktreeCreate: Bool? = nil,
+        `async`: Bool? = nil,
+        stopOnSettle: Bool? = nil,
+        runOnSettle: Bool? = nil,
+        previewUrl: String? = nil,
+        autoOpenPreview: Bool? = nil
     ) {
         self.id = id
         self.name = name
         self.command = command
         self.kind = kind
         self.runOnWorktree = runOnWorktree
+        self.icon = icon
+        self.source = source
+        self.runOnWorktreeCreate = runOnWorktreeCreate
+        self.async = `async`
+        self.stopOnSettle = stopOnSettle
+        self.runOnSettle = runOnSettle
+        self.previewUrl = previewUrl
+        self.autoOpenPreview = autoOpenPreview
+    }
+
+    /// Whether the script is defined in the repository's `morph.json` rather than the project settings.
+    public var isFromRepoConfig: Bool {
+        source == "morph.json"
+    }
+
+    /// Whether the script runs when a new worktree is created, from either the legacy or the `morph.json` flag.
+    public var runsOnWorktreeCreate: Bool {
+        (runOnWorktree ?? false) || (runOnWorktreeCreate ?? false)
     }
 }
 
@@ -389,6 +540,12 @@ public struct CodeProject: Codable, Sendable, Identifiable, Equatable {
     public let scripts: [CodeProjectScript]?
     public let createdAt: String
     public let updatedAt: String
+    /// Removes a thread's clean worktree when the thread settles. `nil` when the server predates the setting.
+    public let autoCleanupWorktreeOnSettle: Bool?
+    /// `local` or `worktree`, from the project settings or `morph.json`.
+    public let defaultThreadEnvMode: String?
+    /// Sibling repositories attached next to `workspacePath` (ENG-7636). `nil` when none or the server predates it.
+    public var additionalRepos: [CodeProjectRepo]? = nil
 
     public init(
         id: String,
@@ -397,11 +554,13 @@ public struct CodeProject: Codable, Sendable, Identifiable, Equatable {
         kind: String? = nil,
         workspacePath: String,
         repoUrl: String? = nil,
-        defaultTarget: CodeExecutionTarget = .local,
-        defaultModel: String = "claude/claude-sonnet-5-5",
+        defaultTarget: CodeExecutionTarget = .cloud,
+        defaultModel: String = "agy/gemini-4-neon-medium",
         scripts: [CodeProjectScript]? = nil,
         createdAt: String,
-        updatedAt: String
+        updatedAt: String,
+        autoCleanupWorktreeOnSettle: Bool? = nil,
+        defaultThreadEnvMode: String? = nil
     ) {
         self.id = id
         self.memberId = memberId
@@ -414,6 +573,8 @@ public struct CodeProject: Codable, Sendable, Identifiable, Equatable {
         self.scripts = scripts
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.autoCleanupWorktreeOnSettle = autoCleanupWorktreeOnSettle
+        self.defaultThreadEnvMode = defaultThreadEnvMode
     }
 
     /// Whether this is the project the server keeps for conversations that belong to no folder. Morph Code no longer
@@ -425,12 +586,124 @@ public struct CodeProject: Codable, Sendable, Identifiable, Equatable {
     /// The GitHub repository the project's folder is a clone of, as lowercase owner/name. It pairs a Mac project with
     /// the server's clone of the same repository.
     public var gitHubRepo: String? {
-        guard let repoUrl, let url = URL(string: repoUrl), url.host?.lowercased() == "github.com" else { return nil }
-        var path = url.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if path.hasSuffix(".git") {
-            path.removeLast(4)
+        guard let repoUrl, !repoUrl.isEmpty else { return nil }
+        return Self.parseGitHubRepoUTF8(repoUrl)
+    }
+
+    private static let githubHostLower: [UInt8] = Array("github.com".utf8)
+
+    private static func parseGitHubRepoUTF8(_ raw: String) -> String? {
+        let bytes = Array(raw.utf8)
+        let n = bytes.count
+        // Find "://"
+        var schemeEnd = -1
+        var i = 0
+        while i + 2 < n {
+            let b = bytes[i]
+            if b == 0x3A && bytes[i + 1] == 0x2F && bytes[i + 2] == 0x2F {
+                schemeEnd = i
+                break
+            }
+            // RFC 3986 scheme bytes: ALPHA / DIGIT / "+" / "-" / "."
+            let isSchemeChar = (b >= 0x41 && b <= 0x5A)
+                || (b >= 0x61 && b <= 0x7A)
+                || (i > 0 && ((b >= 0x30 && b <= 0x39) || b == 0x2B || b == 0x2D || b == 0x2E))
+            if !isSchemeChar {
+                return nil
+            }
+            i += 1
         }
-        return path.split(separator: "/").count == 2 ? path : nil
+        guard schemeEnd > 0 else { return nil }
+        let authorityStart = schemeEnd + 3
+        guard authorityStart < n else { return nil }
+
+        // Authority ends at '/', '?', '#', or end of string.
+        var authorityEnd = authorityStart
+        while authorityEnd < n {
+            let b = bytes[authorityEnd]
+            if b == 0x2F || b == 0x3F || b == 0x23 { break }
+            if b <= 0x20 || b == 0x7F { return nil }
+            authorityEnd += 1
+        }
+
+        // Strip optional userinfo (`user@`) and port (`:443`).
+        var hostStart = authorityStart
+        for idx in authorityStart..<authorityEnd where bytes[idx] == 0x40 { // '@'
+            hostStart = idx + 1
+        }
+        var hostEnd = authorityEnd
+        for idx in hostStart..<authorityEnd where bytes[idx] == 0x3A { // ':'
+            hostEnd = idx
+            break
+        }
+        guard hostEnd - hostStart == githubHostLower.count else { return nil }
+        for offset in 0..<githubHostLower.count {
+            var c = bytes[hostStart + offset]
+            if c >= 0x41 && c <= 0x5A { c &+= 0x20 }
+            if c != githubHostLower[offset] { return nil }
+        }
+
+        guard authorityEnd < n, bytes[authorityEnd] == 0x2F else { return nil }
+
+        // Path ends at '?', '#', or end.
+        var pathEnd = authorityEnd
+        var hasPercentOrNonASCII = false
+        while pathEnd < n {
+            let b = bytes[pathEnd]
+            if b == 0x3F || b == 0x23 { break }
+            if b <= 0x20 || b == 0x7F { return nil }
+            if b == 0x25 || b >= 0x80 { hasPercentOrNonASCII = true }
+            pathEnd += 1
+        }
+
+        if hasPercentOrNonASCII {
+            guard let url = URL(string: raw), url.host?.lowercased() == "github.com" else { return nil }
+            var path = url.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if path.hasSuffix(".git") { path.removeLast(4) }
+            return path.split(separator: "/").count == 2 ? path : nil
+        }
+
+        // Trim leading and trailing '/'.
+        var pStart = authorityEnd
+        while pStart < pathEnd && bytes[pStart] == 0x2F { pStart += 1 }
+        var pEnd = pathEnd
+        while pEnd > pStart && bytes[pEnd - 1] == 0x2F { pEnd -= 1 }
+
+        // Strip optional case-insensitive ".git" suffix.
+        if pEnd - pStart >= 4 {
+            let b0 = bytes[pEnd - 4]
+            var b1 = bytes[pEnd - 3]; if b1 >= 0x41 && b1 <= 0x5A { b1 &+= 0x20 }
+            var b2 = bytes[pEnd - 2]; if b2 >= 0x41 && b2 <= 0x5A { b2 &+= 0x20 }
+            var b3 = bytes[pEnd - 1]; if b3 >= 0x41 && b3 <= 0x5A { b3 &+= 0x20 }
+            if b0 == 0x2E && b1 == 0x67 && b2 == 0x69 && b3 == 0x74 {
+                pEnd -= 4
+            }
+        }
+        guard pEnd > pStart else { return nil }
+
+        // Require exactly 2 non-empty '/'-delimited segments and build lowercased ASCII string in one pass.
+        var segments = 0
+        var inSegment = false
+        var out: [UInt8] = []
+        out.reserveCapacity(pEnd - pStart)
+        for idx in pStart..<pEnd {
+            var b = bytes[idx]
+            if b == 0x2F {
+                inSegment = false
+            } else {
+                if !inSegment {
+                    segments += 1
+                    if segments > 2 { return nil }
+                    inSegment = true
+                }
+                if b >= 0x41 && b <= 0x5A {
+                    b &+= 0x20
+                }
+            }
+            out.append(b)
+        }
+        guard segments == 2 else { return nil }
+        return String(decoding: out, as: UTF8.self)
     }
 }
 
@@ -635,57 +908,75 @@ public struct CodeDelegateResponse: Codable, Sendable, Equatable {
     }
 }
 
-/// Short-lived token response allowing direct connection to the organization's broker.
-public struct DirectBrokerTokenResponse: Codable, Sendable, Equatable {
-    public let baseUrl: String
-    public let token: String
-    public let expiresAt: String
+/// A worker spawned inside a harness-agnostic Morph Swarm.
+public struct CodeSwarmWorker: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { name }
+    public let name: String
+    public let threadId: String
+    public let model: String?
+    public let effort: String?
+    public let workspace: String
+    public let worktreePath: String?
+    public let branch: String?
+    public let status: String
+    public let brief: String?
+    public let latestSummary: String?
+    public let createdAt: String?
+    public let updatedAt: String?
 
-    public var url: String { baseUrl }
+    public var isWorking: Bool { status == "working" }
+    public var isKilled: Bool { status == "killed" }
+    public var isFailed: Bool { status == "failed" }
+}
 
-    private enum CodingKeys: String, CodingKey {
-        case baseUrl, url, token, expiresAt
+/// A single message posted on a Swarm's shared message board.
+public struct CodeSwarmMessage: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let from: String
+    public let mentions: [String]?
+    public let body: String
+    public let timestamp: String
+}
+
+/// Live snapshot of a coordinator thread's Morph Swarm roster and shared board.
+public struct CodeSwarmState: Codable, Sendable, Equatable {
+    public let threadId: String
+    public let memberId: String?
+    public let title: String?
+    public let goal: String?
+    public let workers: [CodeSwarmWorker]
+    public let board: [CodeSwarmMessage]
+    public let createdAt: String?
+    public let updatedAt: String?
+
+    public var activeWorkers: [CodeSwarmWorker] {
+        workers.filter { !$0.isKilled }
     }
 
-    public init(baseUrl: String, token: String, expiresAt: String) {
-        self.baseUrl = baseUrl
-        self.token = token
-        self.expiresAt = expiresAt
+    public var workingCount: Int {
+        workers.filter(\.isWorking).count
     }
+}
 
-    public init(url: String, token: String, expiresAt: String) {
-        self.init(baseUrl: url, token: token, expiresAt: expiresAt)
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        if let base = try c.decodeIfPresent(String.self, forKey: .baseUrl) {
-            self.baseUrl = base
-        } else {
-            self.baseUrl = try c.decode(String.self, forKey: .url)
-        }
-        self.token = try c.decode(String.self, forKey: .token)
-        self.expiresAt = try c.decode(String.self, forKey: .expiresAt)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(baseUrl, forKey: .baseUrl)
-        try c.encode(token, forKey: .token)
-        try c.encode(expiresAt, forKey: .expiresAt)
-    }
+/// Explains why a thread was surfaced in the Review queue.
+public enum CodeThreadReviewReason: String, Codable, Sendable, Equatable {
+    case scheduledRun = "scheduled_run"
+    case snoozeWakeup = "snooze_wakeup"
+    case snoozeExpired = "snooze_expired"
+    /// The thread asked for approval, asked a question or failed while snoozed, so its snooze ended early.
+    case snoozeInterrupted = "snooze_interrupted"
 }
 
 public struct CodeThread: Codable, Sendable, Identifiable, Equatable {
     public let id: String
     public let projectId: String
     public let memberId: String
-    public let title: String
-    public let model: String
+    public var title: String
+    public var model: String
     public let provider: String
     public let executionTarget: CodeExecutionTarget
-    public let accessMode: CodeAccessMode?
-    public let reasoningEffort: CodeReasoningEffort?
+    public var accessMode: CodeAccessMode?
+    public var reasoningEffort: CodeReasoningEffort?
     public let branch: String?
     public let baseBranch: String?
     public let worktreePath: String?
@@ -694,25 +985,69 @@ public struct CodeThread: Codable, Sendable, Identifiable, Equatable {
     public let routedAccountId: String?
     public let routedAccountLabel: String?
     public var usage: CodeTokenUsage?
-    /// The scheduled task that started this thread for one of its runs.
+    /// The scheduled task that started this thread for one of its runs. Such threads live in 예약됨.
     public let scheduleId: String?
     public var unreadCount: Int
     /// Requests sent while a turn ran, waiting to run in order once it ends.
-    public let queue: [CodeQueuedPrompt]?
+    public var queue: [CodeQueuedPrompt]?
     /// When the member put the thread away. Nil for a thread in the list.
     public var archivedAt: String?
     /// When the thread was marked settled (done for now).
     public var settledAt: String?
     /// ISO-8601 timestamp until which the thread is snoozed.
     public var snoozedUntil: String?
-    /// Parent thread id when this thread was delegated as a child task.
+    /// Bound schedule ID that will wake this thread when it runs (or fails).
+    public var snoozedScheduleId: String?
+    /// ISO-8601 timestamp when this thread entered the Review queue; nil when not pending review.
+    public var reviewRequestedAt: String?
+    /// Reason this thread entered Review (`scheduled_run`, `snooze_wakeup`, `snooze_expired`, `snooze_interrupted`).
+    public var reviewReason: String?
+    /// Schedule ID that triggered this Review entry, if any.
+    public var reviewScheduleId: String?
+    /// ScheduleRun ID that triggered this Review entry, if any.
+    public var reviewRunId: String?
+    /// Parent thread id when this thread was delegated as a child task, forked from a side chat, or is a side chat.
     public let parentThreadId: String?
+    /// Tool call id on the parent turn that spawned this subagent thread.
+    public let parentToolCallId: String?
+    /// Role name of this subagent thread (e.g. "UI Profiler", "Researcher").
+    public let subagentRole: String?
+    /// "side" for a side chat, "subagent" for a read-only subagent thread; both stay out of regular thread lists.
+    public let kind: String?
     /// Pull requests linked to this thread.
     public var linkedPRs: [CodeLinkedPR]?
     /// Issues linked to this thread.
     public var linkedIssues: [CodeLinkedIssue]?
+    /// The request the member is likely to send next, suggested after the last turn answered. The empty composer shows
+    /// it greyed out and Tab fills it in.
+    public var nextPrompt: String?
+    /// Per-thread memory override (`inherit` | `read_only` | `team_only` | `off`).
+    public var memoryMode: CodeMemoryMode?
+    /// Estimated token count of the session-fixed `<morph_memory>` snapshot injected at thread start.
+    public var memoryTokens: Int?
+    /// Estimated token count of shared team memory injected at thread start.
+    public var sharedMemoryTokens: Int?
+    /// Estimated token count of personal memory injected at thread start.
+    public var personalMemoryTokens: Int?
+    /// ISO-8601 timestamp when the thread's injected memory snapshot was last refreshed.
+    public var memoryUpdatedAt: String?
+    /// The persistent `/goal` objective (ENG-7625). Nil when the thread has none or the daemon predates goals.
+    public var goal: CodeThreadGoal?
+    /// The thread's worktrees in the project's sibling repositories (ENG-7636). `nil` when none.
+    public var additionalWorktrees: [CodeThreadWorktree]? = nil
     public let createdAt: String
     public let updatedAt: String
+    /// In-place conversation updates that do not affect thread recency; absent on older daemons.
+    public let messageRevision: UInt64?
+
+    public struct MessageVersion: Equatable, Sendable {
+        public let updatedAt: String
+        public let revision: UInt64?
+    }
+
+    public var messageVersion: MessageVersion {
+        MessageVersion(updatedAt: updatedAt, revision: messageRevision)
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -738,11 +1073,28 @@ public struct CodeThread: Codable, Sendable, Identifiable, Equatable {
         case archivedAt
         case settledAt
         case snoozedUntil
+        case snoozedScheduleId
+        case reviewRequestedAt
+        case reviewReason
+        case reviewScheduleId
+        case reviewRunId
         case parentThreadId
+        case parentToolCallId
+        case subagentRole
+        case kind
         case linkedPRs = "linkedPrs"
         case linkedIssues
+        case nextPrompt
+        case memoryMode
+        case memoryTokens
+        case sharedMemoryTokens
+        case personalMemoryTokens
+        case memoryUpdatedAt
+        case goal
+        case additionalWorktrees
         case createdAt
         case updatedAt
+        case messageRevision
     }
 
     public init(
@@ -771,9 +1123,25 @@ public struct CodeThread: Codable, Sendable, Identifiable, Equatable {
         updatedAt: String,
         settledAt: String? = nil,
         snoozedUntil: String? = nil,
+        snoozedScheduleId: String? = nil,
+        reviewRequestedAt: String? = nil,
+        reviewReason: String? = nil,
+        reviewScheduleId: String? = nil,
+        reviewRunId: String? = nil,
         parentThreadId: String? = nil,
+        parentToolCallId: String? = nil,
+        subagentRole: String? = nil,
         linkedPRs: [CodeLinkedPR]? = nil,
-        linkedIssues: [CodeLinkedIssue]? = nil
+        linkedIssues: [CodeLinkedIssue]? = nil,
+        nextPrompt: String? = nil,
+        memoryMode: CodeMemoryMode? = nil,
+        memoryTokens: Int? = nil,
+        sharedMemoryTokens: Int? = nil,
+        personalMemoryTokens: Int? = nil,
+        memoryUpdatedAt: String? = nil,
+        kind: String? = nil,
+        goal: CodeThreadGoal? = nil,
+        messageRevision: UInt64? = nil
     ) {
         self.id = id
         self.projectId = projectId
@@ -798,25 +1166,73 @@ public struct CodeThread: Codable, Sendable, Identifiable, Equatable {
         self.archivedAt = archivedAt
         self.settledAt = settledAt
         self.snoozedUntil = snoozedUntil
+        self.snoozedScheduleId = snoozedScheduleId
+        self.reviewRequestedAt = reviewRequestedAt
+        self.reviewReason = reviewReason
+        self.reviewScheduleId = reviewScheduleId
+        self.reviewRunId = reviewRunId
         self.parentThreadId = parentThreadId
+        self.parentToolCallId = parentToolCallId
+        self.subagentRole = subagentRole
+        self.kind = kind
         self.linkedPRs = linkedPRs
         self.linkedIssues = linkedIssues
+        self.nextPrompt = nextPrompt
+        self.memoryMode = memoryMode
+        self.memoryTokens = memoryTokens
+        self.sharedMemoryTokens = sharedMemoryTokens
+        self.personalMemoryTokens = personalMemoryTokens
+        self.memoryUpdatedAt = memoryUpdatedAt
+        self.goal = goal
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.messageRevision = messageRevision
+    }
+
+    /// Creates an optimistic local copy with updated mutable fields while preserving every other field on `self`.
+    public func withOptimistic(
+        title newTitle: String? = nil,
+        model newModel: String? = nil,
+        reasoningEffort newEffort: CodeReasoningEffort? = nil,
+        accessMode newAccessMode: CodeAccessMode? = nil,
+        queue newQueue: [CodeQueuedPrompt]?? = nil
+    ) -> CodeThread {
+        var copy = self
+        if let newTitle { copy.title = newTitle }
+        if let newModel { copy.model = newModel }
+        if let newEffort { copy.reasoningEffort = newEffort }
+        if let newAccessMode { copy.accessMode = newAccessMode }
+        if let newQueue { copy.queue = newQueue }
+        return copy
     }
 
     public var isPinned: Bool {
         pinned == true
     }
 
+    /// A side chat lives in its parent's side panel, never in thread lists, search or notifications.
+    public var isSideChat: Bool {
+        kind == "side"
+    }
+
+    /// A subagent thread records one delegated worker's read-only timeline for the right inspector panel.
+    public var isSubagent: Bool {
+        kind == "subagent"
+    }
+
+    /// Auxiliary child threads excluded from regular thread lists, search, archive, and notifications.
+    public var isHiddenChild: Bool {
+        isSideChat || isSubagent
+    }
+
     public var isArchived: Bool {
         guard let archivedAt else { return false }
-        return !archivedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return archivedAt.hasNonWhitespaceContent
     }
 
     public var isSettled: Bool {
         guard let settledAt else { return false }
-        return !settledAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return settledAt.hasNonWhitespaceContent
     }
 
     /// Unified archive state: treats both explicit `archivedAt` and legacy `settledAt` as archived.
@@ -826,10 +1242,10 @@ public struct CodeThread: Codable, Sendable, Identifiable, Equatable {
 
     /// Timestamp when the thread was archived or settled, for ordering the archive sheet newest-first.
     public var archiveTimestamp: String? {
-        if let archivedAt, !archivedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let archivedAt, archivedAt.hasNonWhitespaceContent {
             return archivedAt
         }
-        if let settledAt, !settledAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let settledAt, settledAt.hasNonWhitespaceContent {
             return settledAt
         }
         return nil
@@ -837,29 +1253,61 @@ public struct CodeThread: Codable, Sendable, Identifiable, Equatable {
 
     /// Parsed snooze expiration date, using a thread-safe cached ISO-8601 formatter instead of allocating per render.
     public var snoozedUntilDate: Date? {
-        guard let raw = snoozedUntil?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        guard let snoozedUntil, snoozedUntil.hasNonWhitespaceContent else {
             return nil
         }
-        return Self.parseISO8601(raw)
+        return Self.parseISO8601(snoozedUntil.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    public func isSnoozed(now: Date = Date()) -> Bool {
-        guard let raw = snoozedUntil?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+    /// Whether this thread is currently snoozed until a linked schedule fires.
+    public var isScheduleSnoozed: Bool {
+        guard let snoozedScheduleId else { return false }
+        return snoozedScheduleId.hasNonWhitespaceContent
+    }
+
+    /// Whether this thread is snoozed purely by a timer rather than waiting on a scheduled execution.
+    public func isPureTimeSnoozed(now: Date = Date(), activeScheduleIds: Set<String>? = nil) -> Bool {
+        !isScheduleSnoozed && isSnoozed(now: now, activeScheduleIds: activeScheduleIds)
+    }
+
+    /// Parsed Review reason when this thread is awaiting review.
+    public var parsedReviewReason: CodeThreadReviewReason? {
+        guard let reviewReason, reviewReason.hasNonWhitespaceContent else {
+            return nil
+        }
+        return CodeThreadReviewReason(rawValue: reviewReason.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Whether this thread is surfaced in the Review queue (not archived and has a review timestamp).
+    public var isNeedsReview: Bool {
+        guard !isEffectivelyArchived else { return false }
+        guard let reviewRequestedAt else { return false }
+        return reviewRequestedAt.hasNonWhitespaceContent
+    }
+
+    public func isSnoozed(now: Date = Date(), activeScheduleIds: Set<String>? = nil) -> Bool {
+        if let snoozedScheduleId, snoozedScheduleId.hasNonWhitespaceContent {
+            if let activeScheduleIds {
+                return activeScheduleIds.contains(snoozedScheduleId.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            return true
+        }
+        guard let snoozedUntil, snoozedUntil.hasNonWhitespaceContent else {
             return false
         }
-        if let date = Self.parseISO8601(raw) {
+        if let date = Self.parseISO8601(snoozedUntil.trimmingCharacters(in: .whitespacesAndNewlines)) {
             return date > now
         }
         return true
     }
 
     public var isSnoozed: Bool {
-        isSnoozed(now: Date())
+        isSnoozed(now: Date(), activeScheduleIds: nil)
     }
 
     /// Whether the thread belongs in the active sidebar/triage view (not archived/settled and not snoozed).
-    public func isActiveForTriage(now: Date = Date()) -> Bool {
-        !isEffectivelyArchived && !isSnoozed(now: now)
+    public func isActiveForTriage(now: Date = Date(), activeScheduleIds: Set<String>? = nil) -> Bool {
+        !isEffectivelyArchived && !isSnoozed(now: now, activeScheduleIds: activeScheduleIds)
     }
 
     /// The primary linked PR: prefers an open PR, otherwise the first linked PR.
@@ -915,12 +1363,25 @@ public struct CodeQueuedPrompt: Codable, Sendable, Identifiable, Equatable {
     public let id: String
     public let prompt: String
     public let images: [CodeQueuedImage]?
+    /// The passages the member quoted with the request.
+    public let quotes: [CodeQuote.Wire]?
+    /// Target model chosen when queueing this request, if different or explicit.
+    public let model: String?
     public let createdAt: String
 
-    public init(id: String, prompt: String, images: [CodeQueuedImage]? = nil, createdAt: String) {
+    public init(
+        id: String,
+        prompt: String,
+        images: [CodeQueuedImage]? = nil,
+        quotes: [CodeQuote.Wire]? = nil,
+        model: String? = nil,
+        createdAt: String
+    ) {
         self.id = id
         self.prompt = prompt
         self.images = images
+        self.quotes = quotes
+        self.model = model
         self.createdAt = createdAt
     }
 
@@ -947,21 +1408,53 @@ public enum CodeTitleStyle: String, Codable, CaseIterable, Identifiable, Sendabl
 
     public var label: String {
         switch self {
-        case .summary: return "Summary"
-        case .bracket: return "[Tag] Summary"
-        case .custom: return "Custom"
-        case .request: return "First Message"
+        case .summary: return L("Summary")
+        case .bracket: return L("[Tag] Summary")
+        case .custom: return L("Custom__v2")
+        case .request: return L("First Prompt")
         }
     }
 
     /// What a title in this style looks like, for the settings row.
     public var example: String {
         switch self {
-        case .summary: return "e.g. Fix OAuth callback race condition"
-        case .bracket: return "e.g. [Billing] Add webhook retries"
-        case .custom: return "Follows your custom format pattern"
-        case .request: return "Uses the opening words of the first prompt"
+        case .summary: return L("e.g., Fix login bug, [ENG-6911] Fix Mac delete 404")
+        case .bracket: return L("e.g. [Billing] Add webhook retries")
+        case .custom: return L("Formats titles with your template or style instruction")
+        case .request: return L("Uses the start of your first prompt as-is")
         }
+    }
+}
+
+/// Pure rules for validating and syncing the member's custom thread title format draft.
+public enum CodeTitleFormatPolicy {
+    /// Returns a trimmed non-empty format, or nil when the input is blank.
+    public static func normalized(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Returns true when the text field's draft should be replaced with a newly saved format.
+    /// Avoids clobbering active edits such as trailing spaces when the trimmed value already matches.
+    public static func shouldSyncDraft(_ draft: String, toSaved saved: String) -> Bool {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines) != saved
+    }
+}
+
+/// Pure rules for syncing the member's thread title auto-refresh switch between this device and the Cloud and Mac
+/// `morphcode` daemons, which keep it in the member's harness settings (ENG-7756).
+public enum CodeTitleAutoRefreshSync {
+    /// The value to take from a daemon's state, or nil to keep `current`. A daemon that never saved the switch sends
+    /// none, and a switch the member just flipped here keeps its value until the Cloud saves it.
+    public static func adoptedValue(current: Bool, remote: Bool?, hasUnsavedLocalChange: Bool) -> Bool? {
+        guard !hasUnsavedLocalChange, let remote, remote != current else { return nil }
+        return remote
+    }
+
+    /// Whether to save `value` on a daemon whose state says `daemonValue` (nil: never saved, so on). A value already
+    /// sent to that daemon is not sent again, so a daemon too old to keep the switch is not asked on every refresh.
+    public static func needsPush(value: Bool, daemonValue: Bool?, lastPushed: Bool?) -> Bool {
+        (daemonValue ?? true) != value && lastPushed != value
     }
 }
 
@@ -975,8 +1468,8 @@ public enum CodeFollowUpMode: String, Codable, CaseIterable, Identifiable, Senda
 
     public var label: String {
         switch self {
-        case .steer: return "Steer"
-        case .queue: return "Queue"
+        case .steer: return L("Steer")
+        case .queue: return L("Queue")
         }
     }
 
@@ -1021,6 +1514,27 @@ public struct CodeImageAttachment: Codable, Sendable, Identifiable, Equatable {
     }
 }
 
+public struct CodeToolPreview: Codable, Sendable, Equatable {
+    public let title: String
+    public let url: String?
+    public let text: String?
+
+    public init(title: String, url: String? = nil, text: String? = nil) {
+        self.title = title
+        self.url = url
+        self.text = text
+    }
+
+    public var sourceURL: URL? {
+        guard let url, let link = URL(string: url), let host = link.host, !host.isEmpty,
+              link.user == nil, link.password == nil else { return nil }
+        switch link.scheme?.lowercased() {
+        case "http", "https": return link
+        case "morph" where host == "space" && link.port == nil && link.path.count > 1: return link
+        default: return nil
+        }
+    }
+}
 public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
     public let id: String
     public let kind: String // text, thinking, tool_call, terminal, image, artifact, browser_live_view, local_approval; diff in older replies
@@ -1035,8 +1549,12 @@ public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
     public let subagentRole: String?
     public let subagentStatus: String?
     public let subagentSummary: String?
-    /// Optional provider identifier for a tool step (e.g. `github`, `linear`, or an MCP server name).
+    public let subagentThreadId: String?
+    public let subagentModel: String?
+    public let subagentEffort: CodeReasoningEffort?
+    /// The service the step reached, such as `github` or `figma`, so the step wears its logo.
     public let toolProvider: String?
+    public let toolPreview: [CodeToolPreview]?
     public let command: String?
     public let stdout: String?
     public let stderr: String?
@@ -1047,11 +1565,15 @@ public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
     public let mimeType: String?
     public let filePath: String?
     public let imageUrl: String?
+    public let sourceUrl: String?
+    public let imageWidth: Int?
+    public let imageHeight: Int?
     public let liveViewUrl: String?
     public let browserProfile: String?
     public let approvalId: String?
     public let actionKind: String?
     public let allowThreadAllowed: Bool?
+    public let requiresVaultPasscode: Bool?
     public let questionId: String?
     public let questions: [CodeQuestionItem]?
     public let questionAnswers: [String: [String]]?
@@ -1066,6 +1588,45 @@ public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
     public let secretReason: String?
     /// Structured compaction boundary metadata (`kind == "compaction"`).
     public let compaction: CodeCompactionMeta?
+    /// Structured mid-turn model switch metadata (`kind == "model_switch"`).
+    public let modelSwitch: CodeModelSwitchMeta?
+    /// The message a quoted passage came from (`kind == "quote"`).
+    public let sourceMessageId: String?
+    /// Where a quoted passage came from, such as `answer` or `note` (`kind == "quote"`).
+    public let sourceKind: String?
+    /// Turn block ID when a quoted passage came from a specific note block (`kind == "quote"`).
+    public let sourceBlockId: String?
+    /// Prose segment ID within the source Markdown view (`kind == "quote"`).
+    public let sourceSegmentId: Int?
+    /// UTF-16 start offset within the source prose segment (`kind == "quote"`).
+    public let sourceUtf16Start: Int?
+    /// UTF-16 length within the source prose segment (`kind == "quote"`).
+    public let sourceUtf16Length: Int?
+    /// The passages the member quoted with a message sent into the turn (`kind == "user_input"`).
+    public let quotes: [CodeTurnBlock]?
+
+    /// Approximate in-memory footprint used for byte-budgeted RAM cache eviction.
+    public var estimatedMemoryBytes: Int {
+        var bytes = 256
+        if let title { bytes += title.utf8.count }
+        if let content { bytes += content.utf8.count }
+        if let command { bytes += command.utf8.count }
+        if let stdout { bytes += stdout.utf8.count }
+        if let stderr { bytes += stderr.utf8.count }
+        if let diff { bytes += diff.utf8.count }
+        if let html { bytes += html.utf8.count }
+        if let subagentSummary { bytes += subagentSummary.utf8.count }
+        for item in toolPreview ?? [] {
+            bytes += item.title.utf8.count + (item.url?.utf8.count ?? 0) + (item.text?.utf8.count ?? 0)
+        }
+        if let images {
+            for img in images { bytes += img.estimatedMemoryBytes }
+        }
+        if let quotes {
+            for q in quotes { bytes += q.estimatedMemoryBytes }
+        }
+        return bytes
+    }
 
     public init(
         id: String,
@@ -1080,7 +1641,11 @@ public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
         subagentRole: String? = nil,
         subagentStatus: String? = nil,
         subagentSummary: String? = nil,
+        subagentThreadId: String? = nil,
+        subagentModel: String? = nil,
+        subagentEffort: CodeReasoningEffort? = nil,
         toolProvider: String? = nil,
+        toolPreview: [CodeToolPreview]? = nil,
         command: String? = nil,
         stdout: String? = nil,
         stderr: String? = nil,
@@ -1091,11 +1656,15 @@ public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
         mimeType: String? = nil,
         filePath: String? = nil,
         imageUrl: String? = nil,
+        sourceUrl: String? = nil,
+        imageWidth: Int? = nil,
+        imageHeight: Int? = nil,
         liveViewUrl: String? = nil,
         browserProfile: String? = nil,
         approvalId: String? = nil,
         actionKind: String? = nil,
         allowThreadAllowed: Bool? = nil,
+        requiresVaultPasscode: Bool? = nil,
         questionId: String? = nil,
         questions: [CodeQuestionItem]? = nil,
         questionAnswers: [String: [String]]? = nil,
@@ -1105,7 +1674,15 @@ public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
         previewHeight: Int? = nil,
         secretLabel: String? = nil,
         secretReason: String? = nil,
-        compaction: CodeCompactionMeta? = nil
+        compaction: CodeCompactionMeta? = nil,
+        modelSwitch: CodeModelSwitchMeta? = nil,
+        sourceMessageId: String? = nil,
+        sourceKind: String? = nil,
+        sourceBlockId: String? = nil,
+        sourceSegmentId: Int? = nil,
+        sourceUtf16Start: Int? = nil,
+        sourceUtf16Length: Int? = nil,
+        quotes: [CodeTurnBlock]? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -1119,7 +1696,11 @@ public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
         self.subagentRole = subagentRole
         self.subagentStatus = subagentStatus
         self.subagentSummary = subagentSummary
+        self.subagentThreadId = subagentThreadId
+        self.subagentModel = subagentModel
+        self.subagentEffort = subagentEffort
         self.toolProvider = toolProvider
+        self.toolPreview = toolPreview
         self.command = command
         self.stdout = stdout
         self.stderr = stderr
@@ -1130,11 +1711,15 @@ public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
         self.mimeType = mimeType
         self.filePath = filePath
         self.imageUrl = imageUrl
+        self.sourceUrl = sourceUrl
+        self.imageWidth = imageWidth
+        self.imageHeight = imageHeight
         self.liveViewUrl = liveViewUrl
         self.browserProfile = browserProfile
         self.approvalId = approvalId
         self.actionKind = actionKind
         self.allowThreadAllowed = allowThreadAllowed
+        self.requiresVaultPasscode = requiresVaultPasscode
         self.questionId = questionId
         self.questions = questions
         self.questionAnswers = questionAnswers
@@ -1145,17 +1730,27 @@ public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
         self.secretLabel = secretLabel
         self.secretReason = secretReason
         self.compaction = compaction
+        self.modelSwitch = modelSwitch
+        self.sourceMessageId = sourceMessageId
+        self.sourceKind = sourceKind
+        self.sourceBlockId = sourceBlockId
+        self.sourceSegmentId = sourceSegmentId
+        self.sourceUtf16Start = sourceUtf16Start
+        self.sourceUtf16Length = sourceUtf16Length
+        self.quotes = quotes
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, title, content, status, toolName, toolCallId, parentToolCallId
-        case toolKind, subagentRole, subagentStatus, subagentSummary, toolProvider
+        case toolKind, subagentRole, subagentStatus, subagentSummary, subagentThreadId, subagentModel, subagentEffort, toolProvider
+        case toolPreview
         case command, stdout, stderr, exitCode, diff
-        case artifactId, artifactKind, mimeType, filePath, imageUrl, liveViewUrl, browserProfile
-        case approvalId, actionKind, allowThreadAllowed
+        case artifactId, artifactKind, mimeType, filePath, imageUrl, sourceUrl, imageWidth, imageHeight, liveViewUrl, browserProfile
+        case approvalId, actionKind, allowThreadAllowed, requiresVaultPasscode
         case questionId, questions, questionAnswers, images
         case html, previewTitle, previewHeight, height
-        case secretLabel, secretReason, compaction
+        case secretLabel, secretReason, compaction, modelSwitch
+        case sourceMessageId, sourceKind, sourceBlockId, sourceSegmentId, sourceUtf16Start, sourceUtf16Length, quotes
     }
 
     public init(from decoder: Decoder) throws {
@@ -1172,7 +1767,11 @@ public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
         self.subagentRole = try c.decodeIfPresent(String.self, forKey: .subagentRole)
         self.subagentStatus = try c.decodeIfPresent(String.self, forKey: .subagentStatus)
         self.subagentSummary = try c.decodeIfPresent(String.self, forKey: .subagentSummary)
+        self.subagentThreadId = try c.decodeIfPresent(String.self, forKey: .subagentThreadId)
+        self.subagentModel = try c.decodeIfPresent(String.self, forKey: .subagentModel)
+        self.subagentEffort = try c.decodeIfPresent(CodeReasoningEffort.self, forKey: .subagentEffort)
         self.toolProvider = try c.decodeIfPresent(String.self, forKey: .toolProvider)
+        self.toolPreview = try c.decodeIfPresent([CodeToolPreview].self, forKey: .toolPreview)
         self.command = try c.decodeIfPresent(String.self, forKey: .command)
         self.stdout = try c.decodeIfPresent(String.self, forKey: .stdout)
         self.stderr = try c.decodeIfPresent(String.self, forKey: .stderr)
@@ -1183,11 +1782,15 @@ public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
         self.mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType)
         self.filePath = try c.decodeIfPresent(String.self, forKey: .filePath)
         self.imageUrl = try c.decodeIfPresent(String.self, forKey: .imageUrl)
+        self.sourceUrl = try c.decodeIfPresent(String.self, forKey: .sourceUrl)
+        self.imageWidth = try c.decodeIfPresent(Int.self, forKey: .imageWidth)
+        self.imageHeight = try c.decodeIfPresent(Int.self, forKey: .imageHeight)
         self.liveViewUrl = try c.decodeIfPresent(String.self, forKey: .liveViewUrl)
         self.browserProfile = try c.decodeIfPresent(String.self, forKey: .browserProfile)
         self.approvalId = try c.decodeIfPresent(String.self, forKey: .approvalId)
         self.actionKind = try c.decodeIfPresent(String.self, forKey: .actionKind)
         self.allowThreadAllowed = try c.decodeIfPresent(Bool.self, forKey: .allowThreadAllowed)
+        self.requiresVaultPasscode = try c.decodeIfPresent(Bool.self, forKey: .requiresVaultPasscode)
         self.questionId = try c.decodeIfPresent(String.self, forKey: .questionId)
         self.questions = try c.decodeIfPresent([CodeQuestionItem].self, forKey: .questions)
         self.questionAnswers = try c.decodeIfPresent([String: [String]].self, forKey: .questionAnswers)
@@ -1200,6 +1803,14 @@ public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
         self.secretLabel = try c.decodeIfPresent(String.self, forKey: .secretLabel)
         self.secretReason = try c.decodeIfPresent(String.self, forKey: .secretReason)
         self.compaction = try c.decodeIfPresent(CodeCompactionMeta.self, forKey: .compaction)
+        self.modelSwitch = try c.decodeIfPresent(CodeModelSwitchMeta.self, forKey: .modelSwitch)
+        self.sourceMessageId = try c.decodeIfPresent(String.self, forKey: .sourceMessageId)
+        self.sourceKind = try c.decodeIfPresent(String.self, forKey: .sourceKind)
+        self.sourceBlockId = try c.decodeIfPresent(String.self, forKey: .sourceBlockId)
+        self.sourceSegmentId = try c.decodeIfPresent(Int.self, forKey: .sourceSegmentId)
+        self.sourceUtf16Start = try c.decodeIfPresent(Int.self, forKey: .sourceUtf16Start)
+        self.sourceUtf16Length = try c.decodeIfPresent(Int.self, forKey: .sourceUtf16Length)
+        self.quotes = try c.decodeIfPresent([CodeTurnBlock].self, forKey: .quotes)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1216,7 +1827,11 @@ public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(subagentRole, forKey: .subagentRole)
         try c.encodeIfPresent(subagentStatus, forKey: .subagentStatus)
         try c.encodeIfPresent(subagentSummary, forKey: .subagentSummary)
+        try c.encodeIfPresent(subagentThreadId, forKey: .subagentThreadId)
+        try c.encodeIfPresent(subagentModel, forKey: .subagentModel)
+        try c.encodeIfPresent(subagentEffort, forKey: .subagentEffort)
         try c.encodeIfPresent(toolProvider, forKey: .toolProvider)
+        try c.encodeIfPresent(toolPreview, forKey: .toolPreview)
         try c.encodeIfPresent(command, forKey: .command)
         try c.encodeIfPresent(stdout, forKey: .stdout)
         try c.encodeIfPresent(stderr, forKey: .stderr)
@@ -1227,11 +1842,15 @@ public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(mimeType, forKey: .mimeType)
         try c.encodeIfPresent(filePath, forKey: .filePath)
         try c.encodeIfPresent(imageUrl, forKey: .imageUrl)
+        try c.encodeIfPresent(sourceUrl, forKey: .sourceUrl)
+        try c.encodeIfPresent(imageWidth, forKey: .imageWidth)
+        try c.encodeIfPresent(imageHeight, forKey: .imageHeight)
         try c.encodeIfPresent(liveViewUrl, forKey: .liveViewUrl)
         try c.encodeIfPresent(browserProfile, forKey: .browserProfile)
         try c.encodeIfPresent(approvalId, forKey: .approvalId)
         try c.encodeIfPresent(actionKind, forKey: .actionKind)
         try c.encodeIfPresent(allowThreadAllowed, forKey: .allowThreadAllowed)
+        try c.encodeIfPresent(requiresVaultPasscode, forKey: .requiresVaultPasscode)
         try c.encodeIfPresent(questionId, forKey: .questionId)
         try c.encodeIfPresent(questions, forKey: .questions)
         try c.encodeIfPresent(questionAnswers, forKey: .questionAnswers)
@@ -1242,6 +1861,14 @@ public struct CodeTurnBlock: Codable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(secretLabel, forKey: .secretLabel)
         try c.encodeIfPresent(secretReason, forKey: .secretReason)
         try c.encodeIfPresent(compaction, forKey: .compaction)
+        try c.encodeIfPresent(modelSwitch, forKey: .modelSwitch)
+        try c.encodeIfPresent(sourceMessageId, forKey: .sourceMessageId)
+        try c.encodeIfPresent(sourceKind, forKey: .sourceKind)
+        try c.encodeIfPresent(sourceBlockId, forKey: .sourceBlockId)
+        try c.encodeIfPresent(sourceSegmentId, forKey: .sourceSegmentId)
+        try c.encodeIfPresent(sourceUtf16Start, forKey: .sourceUtf16Start)
+        try c.encodeIfPresent(sourceUtf16Length, forKey: .sourceUtf16Length)
+        try c.encodeIfPresent(quotes, forKey: .quotes)
     }
 }
 
@@ -1268,6 +1895,9 @@ public struct CodeMessage: Codable, Sendable, Identifiable, Equatable {
     public let revertOf: String?
     /// Marks a system message as a context compaction divider instead of a revert note.
     public let compaction: CodeCompactionMeta?
+    /// The threads, pull requests, projects and models the member referenced with the request. Messages from a
+    /// daemon that predates references have none.
+    public let references: [CodeContextReference]?
     public let createdAt: String
 
     /// Whether this message represents a context compaction boundary (either structured metadata
@@ -1277,8 +1907,37 @@ public struct CodeMessage: Codable, Sendable, Identifiable, Equatable {
         guard role == "system" else { return false }
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.hasPrefix("[대화 요약]")
+            || trimmed.hasPrefix("[Conversation Summary]")
             || trimmed == "대화 컨텍스트를 압축했습니다."
+            || trimmed == "Conversation context has been compacted."
             || trimmed == "컨텍스트 압축됨"
+            || trimmed == "Context compacted"
+    }
+
+    /// Whether this reply closed a turn that the member stopped or that failed, as the server words it.
+    public var isInterruptedTurn: Bool {
+        guard role == "assistant" else { return false }
+        return content == "작업을 중지했습니다."
+            || content == "Task stopped."
+            || content.hasPrefix("작업이 실패했습니다.")
+            || content.hasPrefix("Task failed.")
+            || content.hasPrefix("Task failed:")
+    }
+
+    /// Approximate in-memory string/struct footprint used for byte-budgeted RAM cache eviction.
+    public var estimatedMemoryBytes: Int {
+        var bytes = 256 + content.utf8.count
+        if let blocks {
+            for block in blocks {
+                bytes += block.estimatedMemoryBytes
+            }
+        }
+        if let fileChanges {
+            for fc in fileChanges {
+                bytes += 96 + fc.path.utf8.count
+            }
+        }
+        return bytes
     }
 
     public init(
@@ -1298,6 +1957,7 @@ public struct CodeMessage: Codable, Sendable, Identifiable, Equatable {
         fileChanges: [CodeGitFileChange]? = nil,
         revertOf: String? = nil,
         compaction: CodeCompactionMeta? = nil,
+        references: [CodeContextReference]? = nil,
         createdAt: String
     ) {
         self.id = id
@@ -1316,6 +1976,7 @@ public struct CodeMessage: Codable, Sendable, Identifiable, Equatable {
         self.fileChanges = fileChanges
         self.revertOf = revertOf
         self.compaction = compaction
+        self.references = references
         self.createdAt = createdAt
     }
 }
@@ -1336,6 +1997,7 @@ public struct CodeApproval: Codable, Sendable, Identifiable, Equatable {
     public let commandPrefix: String?
     public let allowThreadAllowed: Bool
     public let allowPrefixAllowed: Bool?
+    public let requiresVaultPasscode: Bool?
     public var status: String
     public let decisionReason: String?
     public let targetAccessMode: CodeAccessMode?
@@ -1364,6 +2026,7 @@ public struct CodeApproval: Codable, Sendable, Identifiable, Equatable {
         planContent: String? = nil,
         commandPrefix: String? = nil,
         allowPrefixAllowed: Bool? = nil,
+        requiresVaultPasscode: Bool? = nil,
         decisionReason: String? = nil,
         targetAccessMode: CodeAccessMode? = nil,
         clearContext: Bool? = nil
@@ -1383,6 +2046,7 @@ public struct CodeApproval: Codable, Sendable, Identifiable, Equatable {
         self.commandPrefix = commandPrefix
         self.allowThreadAllowed = allowThreadAllowed
         self.allowPrefixAllowed = allowPrefixAllowed
+        self.requiresVaultPasscode = requiresVaultPasscode
         self.status = status
         self.decisionReason = decisionReason
         self.targetAccessMode = targetAccessMode
@@ -1390,6 +2054,14 @@ public struct CodeApproval: Codable, Sendable, Identifiable, Equatable {
         self.decidedBy = decidedBy
         self.decidedAt = decidedAt
         self.createdAt = createdAt
+    }
+}
+
+extension Sequence where Element == CodeApproval {
+    /// Approvals still waiting in threads the member can open. Archived or hidden threads' approvals are left out,
+    /// since their cards show nowhere the member looks.
+    public func pendingCount(inThreads threadIds: Set<String>) -> Int {
+        reduce(0) { $0 + ($1.status == "pending" && threadIds.contains($1.threadId) ? 1 : 0) }
     }
 }
 
@@ -1403,6 +2075,21 @@ public struct CodeQuestionOption: Codable, Sendable, Identifiable, Equatable, Ha
         self.value = value
         self.label = label
         self.description = description
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case value, label, description
+    }
+
+    /// Older `morphcode` `ask_user` cards sent label-only options with an empty value.
+    /// Fall back to the label so options keep distinct identities and answers stay readable.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let label = try c.decode(String.self, forKey: .label)
+        let rawValue = try c.decodeIfPresent(String.self, forKey: .value) ?? ""
+        self.value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? label : rawValue
+        self.label = label
+        self.description = try c.decodeIfPresent(String.self, forKey: .description)
     }
 }
 
@@ -1455,6 +2142,8 @@ public struct CodeUserQuestion: Codable, Sendable, Identifiable, Equatable {
     public var answers: [String: [String]]?
     public let createdAt: String
     public let answeredAt: String?
+    /// Attachment summaries (no `dataBase64`) the user sent with the answer.
+    public var attachments: [CodeQuestionAttachment]? = nil
 }
 
 public struct CodeArtifact: Codable, Sendable, Identifiable, Equatable {
@@ -1468,6 +2157,10 @@ public struct CodeArtifact: Codable, Sendable, Identifiable, Equatable {
     public let sizeBytes: Int64
     public let filePath: String
     public let contentUrl: String?
+    public let contentHash: String?
+    public let sourceUrl: String?
+    public let imageWidth: Int?
+    public let imageHeight: Int?
     public let previewText: String?
     public let createdAt: String
 }
@@ -1499,13 +2192,25 @@ public struct CodeAccountView: Codable, Sendable, Identifiable, Equatable {
     public let isOwnerSeat: Bool
     public let ownerMemberId: String?
     public let paused: Bool
+    public let preferDrain: Bool?
+    public let lastWarmupAt: String?
     public let pinned: Bool?
     public let healthy: Bool
     public let needsReauth: Bool?
     public let proxyDuplicate: Bool?
     public let cooldownUntil: String?
     public let lastError: String?
-    /// Optional external source identifier when an account was imported from a local CLI.
+    /// Quota window ("5h" or "7d") that excluded this account from routing when not in cooldown.
+    public let cutoffWindow: String?
+    /// Used-percentage threshold that triggered the quota cutoff (e.g. 60, 80, 90, 98, 99, 100).
+    public let cutoffLimitPct: Double?
+    /// Whether the provider holds the account until its owner passes an identity check, as Google does with
+    /// "Verify your account" for Antigravity. Routing skips the account until a usage check passes again.
+    public let needsVerification: Bool?
+    /// The page the provider named for the identity check. Nil when it named none.
+    public let verificationUrl: String?
+    /// The source an account was mirrored or synced from, such as "cloud:aaron" or "maclogin:aaron@mac".
+    /// The originating daemon renews its token. Nil for an account signed in to this Morph Code daemon directly.
     public let syncSource: String?
 
     public init(
@@ -1524,12 +2229,18 @@ public struct CodeAccountView: Codable, Sendable, Identifiable, Equatable {
         isOwnerSeat: Bool = false,
         ownerMemberId: String? = nil,
         paused: Bool = false,
+        preferDrain: Bool? = nil,
+        lastWarmupAt: String? = nil,
         pinned: Bool? = nil,
         healthy: Bool = true,
         needsReauth: Bool? = nil,
         proxyDuplicate: Bool? = nil,
         cooldownUntil: String? = nil,
         lastError: String? = nil,
+        cutoffWindow: String? = nil,
+        cutoffLimitPct: Double? = nil,
+        needsVerification: Bool? = nil,
+        verificationUrl: String? = nil,
         syncSource: String? = nil
     ) {
         self.id = id
@@ -1547,12 +2258,18 @@ public struct CodeAccountView: Codable, Sendable, Identifiable, Equatable {
         self.isOwnerSeat = isOwnerSeat
         self.ownerMemberId = ownerMemberId
         self.paused = paused
+        self.preferDrain = preferDrain
+        self.lastWarmupAt = lastWarmupAt
         self.pinned = pinned
         self.healthy = healthy
         self.needsReauth = needsReauth
         self.proxyDuplicate = proxyDuplicate
         self.cooldownUntil = cooldownUntil
         self.lastError = lastError
+        self.cutoffWindow = cutoffWindow
+        self.cutoffLimitPct = cutoffLimitPct
+        self.needsVerification = needsVerification
+        self.verificationUrl = verificationUrl
         self.syncSource = syncSource
     }
 }
@@ -1566,8 +2283,8 @@ public enum CodeAccountPoolScope: String, CaseIterable, Identifiable, Hashable, 
 
     public var label: String {
         switch self {
-        case .cloud: return "클라우드 공용"
-        case .local: return "이 Mac 로컬"
+        case .cloud: return L("Shared Cloud")
+        case .local: return L("This Mac (Local)")
         }
     }
 }
@@ -1609,6 +2326,22 @@ public struct CodeAccountLoginResponse: Codable, Sendable, Equatable {
 public struct CodeAccountsResponse: Codable, Sendable, Equatable {
     public let accounts: [CodeAccountView]
     public let pins: [String: String]?
+    public let clockWarmupEnabled: Bool?
+}
+
+public struct CodeClockWarmupResult: Codable, Sendable, Equatable {
+    public let accountId: String
+    public let provider: String
+    public let reason: String
+    public let model: String?
+    public let ok: Bool
+    public let error: String?
+}
+
+public struct CodeClockWarmupResponse: Codable, Sendable, Equatable {
+    public let clockWarmupEnabled: Bool
+    public let results: [CodeClockWarmupResult]?
+    public let accounts: [CodeAccountView]?
 }
 
 public struct CodeQuotaRefreshResult: Codable, Sendable, Equatable {
@@ -1625,6 +2358,45 @@ public struct CodeQuotaRefreshResponse: Codable, Sendable, Equatable {
     public let accounts: [CodeAccountView]
 }
 
+/// What one account pool changed during a sync or cloud mirror pass.
+public struct CodeAccountSyncResult: Codable, Sendable, Equatable {
+    public let added: [String]
+    public let updated: [String]
+    public let removed: [String]
+    public let unchanged: Int
+    /// Accounts the pool already holds through their own sign-in, which the sync leaves alone.
+    public let skipped: [CodeAccountSyncSkip]?
+
+    public var changedAnything: Bool { !(added.isEmpty && updated.isEmpty && removed.isEmpty) }
+}
+
+public struct CodeAccountSyncSkip: Codable, Sendable, Equatable {
+    public let provider: String
+    public let email: String
+    public let reason: String
+}
+
+/// The Mac bridge's answer to a cloud account sync: the change to its copy of the cloud pool, the Gemini accounts
+/// signed in on this Mac that it uploaded to the cloud, and the ones it could not upload.
+public struct CloudAccountMirrorResponse: Codable, Sendable, Equatable {
+    public let local: CodeAccountSyncResult
+    public let uploaded: [String]
+    public let uploadSkipped: [CodeAccountSyncSkip]?
+    public let uploadErrors: [String]?
+}
+
+public struct CodeDirectAccess: Codable, Sendable, Equatable {
+    public let baseUrl: String
+    public let token: String
+    public let expiresAt: String
+
+    public init(baseUrl: String, token: String, expiresAt: String) {
+        self.baseUrl = baseUrl
+        self.token = token
+        self.expiresAt = expiresAt
+    }
+}
+
 public struct MorphCodeStateSnapshot: Codable, Sendable, Equatable {
     public let memberId: String
     public let memberOsUser: String?
@@ -1638,11 +2410,20 @@ public struct MorphCodeStateSnapshot: Codable, Sendable, Equatable {
     public let artifacts: [CodeArtifact]
     public let plugins: [CodePluginConnection]
     public let accounts: [CodeAccountView]
+    public let clockWarmupEnabled: Bool?
     public let availableModels: [CodeModelOption]?
+    public let directAccess: CodeDirectAccess?
+    /// Scheduled tasks; servers older than ENG-6879 do not send them.
     public let schedules: [CodeSchedule]?
+    /// What the daemon takes beyond the base API, such as `quotes`; older daemons send none.
+    public let capabilities: [String]?
+    /// Member-scoped default model and per-engine effort preferences synced across devices.
+    public let composerDefaults: CodeComposerDefaults?
+    /// The member's thread title auto-refresh switch, once saved on this daemon; nil means never saved (on).
+    public let titleAutoRefresh: Bool?
 
     public init(
-        memberId: String = "local",
+        memberId: String,
         memberOsUser: String? = nil,
         hostRuntime: String? = nil,
         daemonVersion: String? = nil,
@@ -1652,10 +2433,15 @@ public struct MorphCodeStateSnapshot: Codable, Sendable, Equatable {
         questions: [CodeUserQuestion]? = nil,
         approvalRules: [CodeApprovalRule]? = nil,
         artifacts: [CodeArtifact],
-        plugins: [CodePluginConnection] = [],
-        accounts: [CodeAccountView] = [],
+        plugins: [CodePluginConnection],
+        accounts: [CodeAccountView],
+        clockWarmupEnabled: Bool? = nil,
         availableModels: [CodeModelOption]? = nil,
-        schedules: [CodeSchedule]? = nil
+        directAccess: CodeDirectAccess? = nil,
+        schedules: [CodeSchedule]? = nil,
+        capabilities: [String]? = nil,
+        composerDefaults: CodeComposerDefaults? = nil,
+        titleAutoRefresh: Bool? = nil
     ) {
         self.memberId = memberId
         self.memberOsUser = memberOsUser
@@ -1669,19 +2455,54 @@ public struct MorphCodeStateSnapshot: Codable, Sendable, Equatable {
         self.artifacts = artifacts
         self.plugins = plugins
         self.accounts = accounts
+        self.clockWarmupEnabled = clockWarmupEnabled
         self.availableModels = availableModels
+        self.directAccess = directAccess
         self.schedules = schedules
+        self.capabilities = capabilities
+        self.composerDefaults = composerDefaults
+        self.titleAutoRefresh = titleAutoRefresh
     }
 
-    /// The workspace with a thread as its server sent it last: in its place, or first when it is new.
-    public func replacingThread(_ thread: CodeThread) -> MorphCodeStateSnapshot {
+    /// Whether the daemon behind this workspace takes the passages a request quotes.
+    public var takesQuotes: Bool {
+        capabilities?.contains("quotes") == true
+    }
+
+    /// Whether the daemon behind this workspace takes the threads, pull requests, projects and models a request
+    /// references as their own field. An older daemon gets them written into the prompt (`CodeContextReference.inlined`).
+    public var takesReferences: Bool {
+        capabilities?.contains(CodeContextReference.daemonCapability) == true
+    }
+
+    /// Whether the daemon behind this workspace runs checkpointed workflows and general webhooks (`/v1/code/workflows`).
+    public var takesWorkflows: Bool {
+        capabilities?.contains("workflows") == true
+    }
+
+    /// Whether the daemon behind this workspace takes `inputSource` (e.g. `"voice"`) natively.
+    public var takesVoiceInput: Bool {
+        capabilities?.contains(VoiceInputHint.daemonCapability) == true
+    }
+
+    /// The workspace with a thread as its server sent it last: in its place, or first when it is new and
+    /// `insertIfMissing` is true. Pass `insertIfMissing: false` when rolling back optimistic mutations so deleted
+    /// or cross-host threads are never resurrected.
+    public func replacingThread(_ thread: CodeThread, insertIfMissing: Bool = true) -> MorphCodeStateSnapshot {
         var threads = self.threads
         if let index = threads.firstIndex(where: { $0.id == thread.id }) {
             threads[index] = thread
-        } else {
+        } else if insertIfMissing {
             threads.insert(thread, at: 0)
+        } else {
+            return self
         }
         return changing(threads: threads)
+    }
+
+    /// Returns a copy of this workspace snapshot with its thread list replaced while preserving all other fields.
+    public func replacingThreads(_ threads: [CodeThread]) -> MorphCodeStateSnapshot {
+        changing(threads: threads)
     }
 
     /// The workspace with a project as its server sent it last: in its place, or first when it is new.
@@ -1740,8 +2561,13 @@ public struct MorphCodeStateSnapshot: Codable, Sendable, Equatable {
             artifacts: artifacts ?? self.artifacts,
             plugins: plugins,
             accounts: accounts,
+            clockWarmupEnabled: clockWarmupEnabled,
             availableModels: availableModels,
-            schedules: schedules ?? self.schedules
+            directAccess: directAccess,
+            schedules: schedules ?? self.schedules,
+            capabilities: capabilities,
+            composerDefaults: composerDefaults,
+            titleAutoRefresh: titleAutoRefresh
         )
     }
 }
@@ -1767,6 +2593,7 @@ public struct CodeGitDiffHunk: Codable, Sendable, Identifiable, Equatable {
     public let newLines: Int
     public let patch: String
     public let lines: [String]
+    public let hunkProof: String?
 }
 
 public struct CodeGitFileDiff: Codable, Sendable, Equatable {
@@ -1802,11 +2629,37 @@ public struct CodeForkThreadResponse: Codable, Sendable, Equatable {
     public let thread: CodeThread
     public let messages: [CodeMessage]
     public let nativeFork: Bool?
+    /// The source thread was running, so the fork left the running turn's request and its work out. Older servers
+    /// leave it out.
+    public let excludedRunningTurn: Bool?
 
-    public init(thread: CodeThread, messages: [CodeMessage], nativeFork: Bool? = nil) {
+    public init(thread: CodeThread, messages: [CodeMessage], nativeFork: Bool? = nil, excludedRunningTurn: Bool? = nil) {
         self.thread = thread
         self.messages = messages
         self.nativeFork = nativeFork
+        self.excludedRunningTurn = excludedRunningTurn
+    }
+}
+
+/// Where a thread can branch while a turn runs on it. A branch copies the finished conversation, so the running
+/// request and everything stored after it are no point to branch at, as the server refuses them
+/// (`message_in_running_turn`).
+public enum CodeBranchPoint {
+    /// The ids of `messages` that belong to the running turn: its stored request, `runningRequestId` when known or
+    /// otherwise the latest request, and every message after it. `requestPending` is a request the server has not
+    /// stored yet, which leaves every stored message finished.
+    public static func unfinishedMessageIds(
+        in messages: [CodeMessage],
+        isRunning: Bool,
+        runningRequestId: String?,
+        requestPending: Bool
+    ) -> Set<String> {
+        guard isRunning else { return [] }
+        if let runningRequestId, let at = messages.firstIndex(where: { $0.id == runningRequestId }) {
+            return Set(messages[at...].map(\.id))
+        }
+        guard !requestPending, let at = messages.lastIndex(where: { $0.role == "user" }) else { return [] }
+        return Set(messages[at...].map(\.id))
     }
 }
 
@@ -1817,6 +2670,18 @@ public struct CodeCompactThreadResponse: Codable, Sendable, Equatable {
     public let usage: CodeTokenUsage?
 }
 
+/// Branch comparisons and commit lists belong to a worktree, not just its project.
+public struct CodeGitHistoryScope: Hashable, Sendable {
+    public let projectId: String
+    public let threadId: String?
+    public let base: String?
+
+    public init(projectId: String, threadId: String?, base: String? = nil) {
+        self.projectId = projectId
+        self.threadId = threadId
+        self.base = base
+    }
+}
 public struct CodeGitCheckRun: Codable, Sendable, Identifiable, Equatable {
     public var id: String { name }
     public let name: String
@@ -1824,6 +2689,10 @@ public struct CodeGitCheckRun: Codable, Sendable, Identifiable, Equatable {
     public let conclusion: String
     public let url: String?
     public let runId: Int64?
+
+    public func matchesLog(_ response: CodeGitCILogResponse) -> Bool {
+        response.ok && response.check == name && (runId == nil || response.runId == runId)
+    }
 
     public init(name: String, status: String, conclusion: String, url: String? = nil, runId: Int64? = nil) {
         self.name = name
@@ -2112,20 +2981,435 @@ public struct CodeWorkspaceTreeResponse: Codable, Sendable, Equatable {
     public let entries: [CodeWorkspaceTreeEntry]
 }
 
+public enum CodeSkillValidation {
+    public static let reservedSlugs: Set<String> = ["sync", "team"]
+
+    public static func isValidSlug(_ raw: String) -> Bool {
+        let slug = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !slug.isEmpty, slug.count <= 64, !reservedSlugs.contains(slug) else { return false }
+        var scalars = slug.unicodeScalars.makeIterator()
+        guard let first = scalars.next(), isLowerAlphaNum(first) else { return false }
+        while let scalar = scalars.next() {
+            guard isLowerAlphaNum(scalar) || scalar == "-" else { return false }
+        }
+        return true
+    }
+
+    public static func normalizeSlug(_ raw: String) -> String {
+        let lowered = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var out = ""
+        var prevHyphen = false
+        for scalar in lowered.unicodeScalars {
+            if isLowerAlphaNum(scalar) {
+                out.unicodeScalars.append(scalar)
+                prevHyphen = false
+            } else if scalar == "-" || scalar == "_" || scalar == " " || scalar == "." {
+                if !out.isEmpty && !prevHyphen {
+                    out.append("-")
+                    prevHyphen = true
+                }
+            }
+        }
+        while out.hasSuffix("-") {
+            out.removeLast()
+        }
+        if out.count > 64 {
+            out = String(out.prefix(64))
+            while out.hasSuffix("-") {
+                out.removeLast()
+            }
+        }
+        return out
+    }
+
+    /// Resolves a collision-free slug when copying a teammate's skill into the caller's account.
+    /// Keeps `baseSlug` when available; otherwise appends `-<ownerMemberId>` (and `-2`, `-3`, … if needed)
+    /// while staying within the 64-character slug limit.
+    public static func resolveCopySlug(
+        baseSlug: String,
+        ownerMemberId: String,
+        existingSlugs: Set<String>
+    ) -> String {
+        let normalizedBase = normalizeSlug(baseSlug)
+        let base = normalizedBase.isEmpty ? "custom-skill" : normalizedBase
+        if !reservedSlugs.contains(base) && !existingSlugs.contains(base) && isValidSlug(base) {
+            return base
+        }
+
+        let normalizedOwner = normalizeSlug(ownerMemberId)
+        let ownerSuffix = normalizedOwner.isEmpty ? "copy" : normalizedOwner
+        let withOwner = joinWithMaxLength(base: base, suffix: ownerSuffix, maxLength: 64)
+        if !reservedSlugs.contains(withOwner) && !existingSlugs.contains(withOwner) && isValidSlug(withOwner) {
+            return withOwner
+        }
+
+        var counter = 2
+        while counter < 10_000 {
+            let numbered = joinWithMaxLength(base: base, suffix: "\(ownerSuffix)-\(counter)", maxLength: 64)
+            if !reservedSlugs.contains(numbered) && !existingSlugs.contains(numbered) && isValidSlug(numbered) {
+                return numbered
+            }
+            counter += 1
+        }
+        return joinWithMaxLength(base: base, suffix: "copy", maxLength: 64)
+    }
+
+    private static func joinWithMaxLength(base: String, suffix: String, maxLength: Int) -> String {
+        let cleanSuffix = String(suffix.prefix(max(1, maxLength - 2)))
+        let suffixPart = "-\(cleanSuffix)"
+        let maxBaseLen = max(1, maxLength - suffixPart.count)
+        var trimmedBase = String(base.prefix(maxBaseLen))
+        while trimmedBase.hasSuffix("-") {
+            trimmedBase.removeLast()
+        }
+        if trimmedBase.isEmpty {
+            trimmedBase = "s"
+        }
+        return "\(trimmedBase)\(suffixPart)"
+    }
+
+    private static func isLowerAlphaNum(_ scalar: UnicodeScalar) -> Bool {
+        (scalar >= "a" && scalar <= "z") || (scalar >= "0" && scalar <= "9")
+    }
+}
+
 public struct CodeSkillItem: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var id: String { "\(source):\(name)" }
+    public let slug: String?
     public let name: String
     public let description: String
     public let source: String
+    public let scope: String?
+    public let editable: Bool?
+    public let shared: Bool?
+    public let autoInvoke: Bool?
     public let path: String
+    public let updatedAt: String?
+    public let body: String?
     public let content: String?
 
-    public init(name: String, description: String, source: String, path: String, content: String? = nil) {
+    public var effectiveSlug: String {
+        if let slug, !slug.isEmpty { return slug }
+        return name
+    }
+
+    /// Single whitespace-free token used to invoke this skill via `/<token>` across Local and Cloud targets.
+    public var slashToken: String {
+        if let slug, !slug.isEmpty, !slug.contains(where: \.isWhitespace) {
+            return slug
+        }
+        if !name.isEmpty, !name.contains(where: \.isWhitespace) {
+            return name
+        }
+        return effectiveSlug
+    }
+
+    public var effectiveScope: String {
+        if let scope, !scope.isEmpty { return scope }
+        return source == "project" ? "project" : "local"
+    }
+
+    public var isEditable: Bool {
+        editable == true || effectiveScope == "account"
+    }
+
+    public var isShared: Bool {
+        shared == true
+    }
+
+    public var isAutoInvokeEnabled: Bool {
+        autoInvoke == true
+    }
+
+    public init(
+        slug: String? = nil,
+        name: String,
+        description: String,
+        source: String,
+        scope: String? = nil,
+        editable: Bool? = nil,
+        shared: Bool? = nil,
+        autoInvoke: Bool? = nil,
+        path: String,
+        updatedAt: String? = nil,
+        body: String? = nil,
+        content: String? = nil
+    ) {
+        self.slug = slug
         self.name = name
         self.description = description
         self.source = source
+        self.scope = scope
+        self.editable = editable
+        self.shared = shared
+        self.autoInvoke = autoInvoke
         self.path = path
+        self.updatedAt = updatedAt
+        self.body = body
         self.content = content
+    }
+}
+
+public struct CodeSkillDetail: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public var id: String { "\(scope):\(slug)" }
+    public let slug: String
+    public let name: String
+    public let description: String
+    public let source: String
+    public let scope: String
+    public let editable: Bool
+    public let shared: Bool?
+    public let autoInvoke: Bool?
+    public let path: String
+    public let updatedAt: String?
+    public let body: String
+    public let content: String?
+
+    public var isShared: Bool {
+        shared == true
+    }
+
+    public var isAutoInvokeEnabled: Bool {
+        autoInvoke == true
+    }
+
+    public init(
+        slug: String,
+        name: String,
+        description: String,
+        source: String,
+        scope: String,
+        editable: Bool,
+        shared: Bool? = nil,
+        autoInvoke: Bool? = nil,
+        path: String,
+        updatedAt: String? = nil,
+        body: String,
+        content: String? = nil
+    ) {
+        self.slug = slug
+        self.name = name
+        self.description = description
+        self.source = source
+        self.scope = scope
+        self.editable = editable
+        self.shared = shared
+        self.autoInvoke = autoInvoke
+        self.path = path
+        self.updatedAt = updatedAt
+        self.body = body
+        self.content = content
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedName = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        let decodedSlug = try c.decodeIfPresent(String.self, forKey: .slug)
+        self.slug = (decodedSlug?.isEmpty == false) ? decodedSlug! : decodedName
+        self.name = decodedName.isEmpty ? self.slug : decodedName
+        self.description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        self.source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+        self.scope = try c.decodeIfPresent(String.self, forKey: .scope) ?? "account"
+        self.editable = try c.decodeIfPresent(Bool.self, forKey: .editable) ?? false
+        self.shared = try c.decodeIfPresent(Bool.self, forKey: .shared)
+        self.autoInvoke = try c.decodeIfPresent(Bool.self, forKey: .autoInvoke)
+        self.path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+        let decodedContent = try c.decodeIfPresent(String.self, forKey: .content)
+        self.body = try c.decodeIfPresent(String.self, forKey: .body) ?? decodedContent ?? ""
+        self.content = decodedContent
+    }
+
+    public var asItem: CodeSkillItem {
+        CodeSkillItem(
+            slug: slug,
+            name: name,
+            description: description,
+            source: source,
+            scope: scope,
+            editable: editable,
+            shared: shared,
+            autoInvoke: autoInvoke,
+            path: path,
+            updatedAt: updatedAt,
+            body: body,
+            content: content
+        )
+    }
+}
+
+public struct CodeSkillSyncEntry: Codable, Sendable, Equatable, Hashable {
+    public let slug: String
+    public let description: String
+    public let body: String
+    public let content: String?
+    public let shared: Bool?
+    public let autoInvoke: Bool?
+
+    public init(
+        slug: String,
+        description: String,
+        body: String,
+        content: String? = nil,
+        shared: Bool? = nil,
+        autoInvoke: Bool? = nil
+    ) {
+        self.slug = slug
+        self.description = description
+        self.body = body
+        self.content = content
+        self.shared = shared
+        self.autoInvoke = autoInvoke
+    }
+}
+
+public enum CodeSkillSelection: Hashable, Sendable {
+    case account(slug: String)
+    case newSkill
+}
+
+public struct CodeSkillEditorDraft: Equatable, Sendable {
+    public let isNew: Bool
+    public let originalSlug: String
+    public let originalDescription: String
+    public let originalBody: String
+    public let originalShared: Bool
+    public let originalAutoInvoke: Bool
+
+    public var slug: String
+    public var description: String
+    public var body: String
+    public var shared: Bool
+    public var autoInvoke: Bool
+
+    public init(
+        isNew: Bool,
+        slug: String,
+        description: String,
+        body: String,
+        shared: Bool = false,
+        autoInvoke: Bool = false
+    ) {
+        self.isNew = isNew
+        self.originalSlug = slug
+        self.originalDescription = description
+        self.originalBody = body
+        self.originalShared = shared
+        self.originalAutoInvoke = autoInvoke
+        self.slug = slug
+        self.description = description
+        self.body = body
+        self.shared = shared
+        self.autoInvoke = autoInvoke
+    }
+
+    public static func new() -> CodeSkillEditorDraft {
+        CodeSkillEditorDraft(isNew: true, slug: "", description: "", body: "", shared: false, autoInvoke: false)
+    }
+
+    public static func editing(
+        slug: String,
+        description: String,
+        body: String,
+        shared: Bool,
+        autoInvoke: Bool
+    ) -> CodeSkillEditorDraft {
+        CodeSkillEditorDraft(
+            isNew: false,
+            slug: slug,
+            description: description,
+            body: body,
+            shared: shared,
+            autoInvoke: autoInvoke
+        )
+    }
+
+    public var trimmedSlug: String {
+        slug.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var isSlugValid: Bool {
+        CodeSkillValidation.isValidSlug(trimmedSlug)
+    }
+
+    public var canSave: Bool {
+        isSlugValid && !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public func willOverwriteExisting(in existingSlugs: Set<String>) -> Bool {
+        isNew && isSlugValid && existingSlugs.contains(trimmedSlug)
+    }
+
+    public var hasUnsavedChanges: Bool {
+        if isNew {
+            return !trimmedSlug.isEmpty
+                || !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || shared
+                || autoInvoke
+        }
+        return description != originalDescription
+            || body != originalBody
+            || shared != originalShared
+            || autoInvoke != originalAutoInvoke
+    }
+}
+
+public enum CodeSkillBrowser {
+    public static func filterAccountSkills(_ skills: [CodeSkillItem], query: String) -> [CodeSkillItem] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return skills }
+        return skills.filter { skill in
+            skill.effectiveSlug.lowercased().contains(trimmed)
+                || skill.name.lowercased().contains(trimmed)
+                || skill.description.lowercased().contains(trimmed)
+                || (skill.body?.lowercased().contains(trimmed) ?? false)
+        }
+    }
+
+    public static func reconcileSelection(
+        _ current: CodeSkillSelection?,
+        accountSkills: [CodeSkillItem]
+    ) -> CodeSkillSelection? {
+        switch current {
+        case .newSkill:
+            return .newSkill
+        case .account(let slug):
+            if accountSkills.contains(where: { $0.effectiveSlug == slug }) {
+                return current
+            }
+        case nil:
+            break
+        }
+        if let first = accountSkills.first {
+            return .account(slug: first.effectiveSlug)
+        }
+        return nil
+    }
+
+    public static func stepSelection(
+        from current: CodeSkillSelection?,
+        delta: Int,
+        accountSkills: [CodeSkillItem]
+    ) -> CodeSkillSelection? {
+        let ordered: [CodeSkillSelection] = accountSkills.map { .account(slug: $0.effectiveSlug) }
+        guard !ordered.isEmpty else { return nil }
+        guard let current, let idx = ordered.firstIndex(of: current) else {
+            return delta >= 0 ? ordered.first : ordered.last
+        }
+        let nextIdx = max(0, min(ordered.count - 1, idx + delta))
+        return ordered[nextIdx]
+    }
+
+    public static func nextSelectionAfterDelete(
+        remainingAccountSkills: [CodeSkillItem],
+        previousIndex: Int?
+    ) -> CodeSkillSelection? {
+        if !remainingAccountSkills.isEmpty {
+            let targetIndex = max(0, min(previousIndex ?? 0, remainingAccountSkills.count - 1))
+            return .account(slug: remainingAccountSkills[targetIndex].effectiveSlug)
+        }
+        return nil
     }
 }
 
@@ -2167,6 +3451,30 @@ public struct CodeMCPServerConfig: Codable, Sendable, Identifiable, Equatable {
         self.envKeys = envKeys
         self.enabled = enabled
         self.source = source
+    }
+}
+
+/// Member-scoped Worker plugin gateway token pushed to the Mac's local `morphcode bridge` so local
+/// agy, Claude, and Codex turns share the exact same common plugins as cloud turns.
+public struct CodePluginGatewayToken: Codable, Sendable, Equatable {
+    public let pluginsUrl: String
+    public let token: String
+    public let expiresAt: String
+    public let connectedProviders: [String]
+    public let revision: String?
+
+    public init(
+        pluginsUrl: String,
+        token: String,
+        expiresAt: String,
+        connectedProviders: [String] = [],
+        revision: String? = nil
+    ) {
+        self.pluginsUrl = pluginsUrl
+        self.token = token
+        self.expiresAt = expiresAt
+        self.connectedProviders = connectedProviders
+        self.revision = revision
     }
 }
 
@@ -2226,7 +3534,7 @@ public enum CodeProviderHarnessMode: String, Codable, CaseIterable, Identifiable
     public var label: String {
         switch self {
         case .morphcode: return "morphcode"
-        case .native: return "Native CLI"
+        case .native: return L("Native CLI")
         }
     }
 }
@@ -2234,8 +3542,6 @@ public enum CodeProviderHarnessMode: String, Codable, CaseIterable, Identifiable
 public struct CodeHarnessConfig: Codable, Sendable, Equatable {
     public var agentsMd: String
     public let agentsMdPath: String?
-    public var projectAgentsMd: String?
-    public let projectAgentsPath: String?
     public var mcpServers: [CodeMCPServerConfig]
     public var hooks: [CodeHarnessHook]?
     public var permissionRules: [CodeHarnessPermissionRule]?
@@ -2248,12 +3554,16 @@ public struct CodeHarnessConfig: Codable, Sendable, Equatable {
     public var workerDefaultModel: String?
     public var workerEffort: String?
     public var workerHarnesses: [String: String]?
+    /// Whether threads are retitled on their own mid-conversation; nil, never saved, means on.
+    public var titleAutoRefresh: Bool?
+
+    /// Compatibility accessors retained until project AGENTS.md editing moves to workspace files.
+    public var projectAgentsMd: String? { nil }
+    public var projectAgentsPath: String? { nil }
 
     public init(
         agentsMd: String = "",
         agentsMdPath: String? = nil,
-        projectAgentsMd: String? = nil,
-        projectAgentsPath: String? = nil,
         mcpServers: [CodeMCPServerConfig] = [],
         hooks: [CodeHarnessHook]? = nil,
         permissionRules: [CodeHarnessPermissionRule]? = nil,
@@ -2265,12 +3575,11 @@ public struct CodeHarnessConfig: Codable, Sendable, Equatable {
         orchestratorModel: String? = nil,
         workerDefaultModel: String? = nil,
         workerEffort: String? = nil,
-        workerHarnesses: [String: String]? = nil
+        workerHarnesses: [String: String]? = nil,
+        titleAutoRefresh: Bool? = nil
     ) {
         self.agentsMd = agentsMd
         self.agentsMdPath = agentsMdPath
-        self.projectAgentsMd = projectAgentsMd
-        self.projectAgentsPath = projectAgentsPath
         self.mcpServers = mcpServers
         self.hooks = hooks
         self.permissionRules = permissionRules
@@ -2283,10 +3592,14 @@ public struct CodeHarnessConfig: Codable, Sendable, Equatable {
         self.workerDefaultModel = workerDefaultModel
         self.workerEffort = workerEffort
         self.workerHarnesses = workerHarnesses
+        self.titleAutoRefresh = titleAutoRefresh
     }
 
     public func harnessMode(for provider: String) -> CodeProviderHarnessMode {
         let key = provider.lowercased()
+        if key == "agy" {
+            return .native
+        }
         let raw = providerHarnesses?[key]?.lowercased() ?? "morphcode"
         return CodeProviderHarnessMode(rawValue: raw) ?? .morphcode
     }
@@ -2317,6 +3630,39 @@ public struct CodeDaemonHealth: Codable, Sendable, Equatable {
     public let minAppVersion: String?
     public let protocolVersion: Int?
     public let capabilities: [String]?
+    public let activeTurns: Int?
+    public let executableIdentity: String?
+    public let executableStale: Bool?
+
+    public init(
+        status: String? = nil,
+        version: String? = nil,
+        minAppVersion: String? = nil,
+        protocolVersion: Int? = nil,
+        capabilities: [String]? = nil,
+        activeTurns: Int? = nil,
+        executableIdentity: String? = nil,
+        executableStale: Bool? = nil
+    ) {
+        self.status = status
+        self.version = version
+        self.minAppVersion = minAppVersion
+        self.protocolVersion = protocolVersion
+        self.capabilities = capabilities
+        self.activeTurns = activeTurns
+        self.executableIdentity = executableIdentity
+        self.executableStale = executableStale
+    }
+
+    /// Whether this daemon takes the threads, pull requests, projects and models a request references.
+    public var takesReferences: Bool {
+        capabilities?.contains(CodeContextReference.daemonCapability) == true
+    }
+
+    /// Whether this daemon runs checkpointed workflows and general webhooks (`/v1/code/workflows`).
+    public var takesWorkflows: Bool {
+        capabilities?.contains("workflows") == true
+    }
 }
 
 public struct CodeGitCommitResponse: Codable, Sendable, Equatable {
@@ -2331,6 +3677,36 @@ public struct CodeGitWorktree: Codable, Sendable, Identifiable, Equatable {
     public let branch: String
     public let head: String
     public let isMain: Bool?
+}
+
+/// One Mac connected to the server's relay for multi-Mac targeting.
+public struct MacFolder: Codable, Sendable, Identifiable, Hashable {
+    public var id: String { path }
+    public let name: String
+    public let path: String
+    public let isGitRepo: Bool
+
+    public init(name: String, path: String, isGitRepo: Bool) {
+        self.name = name
+        self.path = path
+        self.isGitRepo = isGitRepo
+    }
+}
+
+/// The folders inside one folder of the member's Mac. The Mac lists folders under its home folder only.
+public struct MacFolderListing: Codable, Sendable, Equatable {
+    public let path: String
+    /// The folder above, or empty at the home folder.
+    public let parent: String
+    public let home: String
+    public let folders: [MacFolder]
+
+    public init(path: String, parent: String, home: String, folders: [MacFolder]) {
+        self.path = path
+        self.parent = parent
+        self.home = home
+        self.folders = folders
+    }
 }
 
 public struct CodeGitStatus: Codable, Sendable, Equatable {
@@ -2402,42 +3778,157 @@ public struct CodeThreadMessagesResponse: Codable, Sendable, Equatable {
     public let thread: CodeThread
     public let messages: [CodeMessage]
     public let artifacts: [CodeArtifact]
+    public let approvals: [CodeApproval]?
     public let hasMore: Bool?
     public let totalCount: Int?
+    public let cursorInvalidated: Bool?
+    public let isDelta: Bool?
 
     public init(
         thread: CodeThread,
         messages: [CodeMessage],
         artifacts: [CodeArtifact],
+        approvals: [CodeApproval]? = nil,
         hasMore: Bool? = nil,
-        totalCount: Int? = nil
+        totalCount: Int? = nil,
+        cursorInvalidated: Bool? = nil,
+        isDelta: Bool? = nil
     ) {
         self.thread = thread
         self.messages = messages
         self.artifacts = artifacts
+        self.approvals = approvals
         self.hasMore = hasMore
         self.totalCount = totalCount
+        self.cursorInvalidated = cursorInvalidated
+        self.isDelta = isDelta
+    }
+}
+
+/// Response for conditional/delta Code message fetches (`?after=<messageId>` or standard paged fetch).
+/// When `isDelta` is `true`, `thread` and `artifacts` may be omitted by the server and only messages
+/// strictly newer than `after` are included.
+public struct CodeMessagesDeltaResponse: Codable, Sendable, Equatable {
+    public let thread: CodeThread?
+    public let messages: [CodeMessage]
+    public let artifacts: [CodeArtifact]
+    public let approvals: [CodeApproval]?
+    public let hasMore: Bool?
+    public let totalCount: Int?
+    public let cursorInvalidated: Bool?
+    public let isDelta: Bool
+
+    public init(
+        thread: CodeThread? = nil,
+        messages: [CodeMessage],
+        artifacts: [CodeArtifact] = [],
+        approvals: [CodeApproval]? = nil,
+        hasMore: Bool? = nil,
+        totalCount: Int? = nil,
+        cursorInvalidated: Bool? = nil,
+        isDelta: Bool = false
+    ) {
+        self.thread = thread
+        self.messages = messages
+        self.artifacts = artifacts
+        self.approvals = approvals
+        self.hasMore = hasMore
+        self.totalCount = totalCount
+        self.cursorInvalidated = cursorInvalidated
+        self.isDelta = isDelta
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case thread, messages, artifacts, approvals, hasMore, totalCount, cursorInvalidated, isDelta
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.thread = try c.decodeIfPresent(CodeThread.self, forKey: .thread)
+        self.messages = try c.decodeIfPresent([CodeMessage].self, forKey: .messages) ?? []
+        self.artifacts = try c.decodeIfPresent([CodeArtifact].self, forKey: .artifacts) ?? []
+        self.approvals = try c.decodeIfPresent([CodeApproval].self, forKey: .approvals)
+        self.hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore)
+        self.totalCount = try c.decodeIfPresent(Int.self, forKey: .totalCount)
+        self.cursorInvalidated = try c.decodeIfPresent(Bool.self, forKey: .cursorInvalidated)
+        self.isDelta = try c.decodeIfPresent(Bool.self, forKey: .isDelta) ?? false
     }
 }
 
 public struct CodeSendMessageResponse: Codable, Sendable, Equatable {
     public let thread: CodeThread
+    /// The stored request. A `/goal` control answer (`goalControl == true`) stores no message; decoding then fills
+    /// an empty placeholder (`id == ""`), so check `isGoalControl` before appending it to the conversation.
     public let userMessage: CodeMessage
     /// The stored reply when the server waited for the turn; a background send answers before the reply
     /// exists, and the reply then arrives on the thread's stream.
     public let reply: CodeMessage?
     public let approval: CodeApproval?
+    /// True when the prompt was a `/goal` slash command the daemon handled without running a turn (ENG-7625).
+    public var goalControl: Bool? = nil
+    /// The `/goal` action the daemon applied (`set`, `status`, `pause`, `resume`, `done`, `clear`).
+    public var action: String? = nil
+    /// The thread goal after the `/goal` command; nil when cleared or absent.
+    public var goal: CodeThreadGoal? = nil
+    /// Localized summary of the goal state to show the member.
+    public var notice: String? = nil
+
+    public var isGoalControl: Bool { goalControl == true }
+
+    public var goalAction: CodeGoalSlashAction? { action.flatMap(CodeGoalSlashAction.init(rawValue:)) }
+
+    private enum CodingKeys: String, CodingKey {
+        case thread, userMessage, reply, approval, goalControl, action, goal, notice
+    }
+}
+
+extension CodeSendMessageResponse {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let thread = try c.decode(CodeThread.self, forKey: .thread)
+        let goalControl = try c.decodeIfPresent(Bool.self, forKey: .goalControl)
+        let userMessage: CodeMessage
+        if goalControl == true, !c.contains(.userMessage) {
+            userMessage = CodeMessage(id: "", threadId: thread.id, role: "user", content: "", createdAt: thread.updatedAt)
+        } else {
+            userMessage = try c.decode(CodeMessage.self, forKey: .userMessage)
+        }
+        self.init(
+            thread: thread,
+            userMessage: userMessage,
+            reply: try c.decodeIfPresent(CodeMessage.self, forKey: .reply),
+            approval: try c.decodeIfPresent(CodeApproval.self, forKey: .approval),
+            goalControl: goalControl,
+            action: try c.decodeIfPresent(String.self, forKey: .action),
+            goal: try c.decodeIfPresent(CodeThreadGoal.self, forKey: .goal),
+            notice: try c.decodeIfPresent(String.self, forKey: .notice)
+        )
+    }
 }
 
 /// What the server did with a request sent while a turn may be running: it went into that turn, waits in the
 /// queue, or started a turn of its own when none ran.
 public struct CodeFollowUpResponse: Codable, Sendable, Equatable {
     public let steered: Bool?
+    public let switched: Bool?
     public let queued: Bool?
     public let thread: CodeThread?
     public let userMessage: CodeMessage?
     public let reply: CodeMessage?
     public let approval: CodeApproval?
+}
+
+/// Response from `POST /v1/code/threads/{id}/switch-model`.
+public struct CodeSwitchModelResponse: Codable, Sendable, Equatable {
+    public let switched: Bool?
+    public let running: Bool?
+    public let thread: CodeThread?
+
+    public init(switched: Bool? = nil, running: Bool? = nil, thread: CodeThread? = nil) {
+        self.switched = switched
+        self.running = running
+        self.thread = thread
+    }
 }
 
 /// An edited request started from the conversation before it.
@@ -2464,6 +3955,55 @@ public struct CodeExecResponse: Codable, Sendable, Equatable {
     public let exitCode: Int
 }
 
+public struct MorphAuthSession: Codable, Sendable, Equatable {
+    public let memberId: String
+    public let email: String
+    public let displayName: String
+    public let avatarUrl: String?
+
+    public init(memberId: String, email: String, displayName: String, avatarUrl: String? = nil) {
+        self.memberId = memberId
+        self.email = email
+        self.displayName = displayName
+        self.avatarUrl = avatarUrl
+    }
+
+    /// Extracts the unsigned `memberId` claim from a `morph_sess_v1.<payload>.<sig>` token so the app can restore
+    /// the member's identity on cold launch before `/v1/auth/me` returns. The server still verifies the HMAC signature.
+    public static func memberId(fromSessionToken token: String?) -> String? {
+        guard let raw = token?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.hasPrefix("morph_sess_v1.") else {
+            return nil
+        }
+        let parts = raw.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3 else { return nil }
+        var b64 = String(parts[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem > 0 {
+            b64 += String(repeating: "=", count: 4 - rem)
+        }
+        guard let data = Data(base64Encoded: b64),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = json["memberId"] as? String else {
+            return nil
+        }
+        let cleaned = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return cleaned.isEmpty ? nil : cleaned
+    }
+}
+
+public struct MorphAuthMeResponse: Codable, Sendable, Equatable {
+    public let authenticated: Bool
+    public let authMode: String
+    public let session: MorphAuthSession
+}
+
+public struct GoogleLoginStartResponse: Codable, Sendable, Equatable {
+    public let authUrl: String
+}
+
 public struct CodeStreamEvent: Codable, Sendable, Equatable {
     public let type: String
     public let threadId: String?
@@ -2478,8 +4018,16 @@ public struct CodeStreamEvent: Codable, Sendable, Equatable {
     public let usage: CodeTokenUsage?
     /// The stored reply on done and error, and the turn so far on snapshot.
     public let message: CodeMessage?
+    /// The stored user request that started the turn (on user_message, snapshot, done, and error).
+    public let userMessage: CodeMessage?
+    /// Stored message ID immediately preceding the first message carried by this event (empty for first message).
+    public let prevMessageId: String?
+    /// Total stored messages in the thread right after the event's message(s) were persisted.
+    public let messageCount: Int?
     /// The thread's state on ready, done and error.
     public let thread: CodeThread?
+    /// The managed preview session on preview_open.
+    public let preview: CodePreviewSession?
     public let timestamp: String?
 
     public init(
@@ -2495,7 +4043,11 @@ public struct CodeStreamEvent: Codable, Sendable, Equatable {
         question: CodeUserQuestion? = nil,
         usage: CodeTokenUsage? = nil,
         message: CodeMessage? = nil,
+        userMessage: CodeMessage? = nil,
+        prevMessageId: String? = nil,
+        messageCount: Int? = nil,
         thread: CodeThread? = nil,
+        preview: CodePreviewSession? = nil,
         timestamp: String? = nil
     ) {
         self.type = type
@@ -2510,14 +4062,60 @@ public struct CodeStreamEvent: Codable, Sendable, Equatable {
         self.question = question
         self.usage = usage
         self.message = message
+        self.userMessage = userMessage
+        self.prevMessageId = prevMessageId
+        self.messageCount = messageCount
         self.thread = thread
+        self.preview = preview
         self.timestamp = timestamp
     }
 }
 
 extension CodeStreamEvent {
-    /// What a thread's stream ends with when the daemon no longer has the thread.
+    /// What a thread's stream ends with when the server no longer has the thread. The transport makes it from the
+    /// server's 404 thread_not_found. No server sends it.
     static func gone(threadId: String) -> CodeStreamEvent {
         CodeStreamEvent(type: "gone", threadId: threadId)
+    }
+}
+
+/// The suggested next request as the composer shows it.
+public enum CodeNextPrompt {
+    /// The suggestion to show greyed out, or nil: it shows only in an empty composer with nothing attached, while no
+    /// turn runs and no dictation records.
+    public static func shown(
+        _ nextPrompt: String?,
+        composerText: String,
+        hasAttachments: Bool,
+        isBusy: Bool,
+        isDictating: Bool
+    ) -> String? {
+        guard !isBusy, !isDictating, !hasAttachments,
+              !composerText.hasNonWhitespaceContent,
+              let prompt = nextPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty
+        else { return nil }
+        return prompt
+    }
+}
+
+/// The composer's Resume button, which picks a stopped or failed turn back up by sending `continue`.
+public enum CodeTurnResume {
+    /// What Resume sends as the next request.
+    public static let prompt = "continue"
+
+    /// Whether the empty composer offers Resume: the thread's last message is a stopped or failed reply, nothing
+    /// runs, nothing records and nothing waits in the composer.
+    public static func isOffered(
+        messages: [CodeMessage],
+        composerText: String,
+        hasAttachments: Bool,
+        isBusy: Bool,
+        isDictating: Bool
+    ) -> Bool {
+        guard !isBusy, !isDictating, !hasAttachments,
+              !composerText.hasNonWhitespaceContent,
+              let last = messages.last
+        else { return false }
+        return last.isInterruptedTurn
     }
 }

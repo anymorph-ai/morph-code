@@ -14,21 +14,147 @@ import (
 	"sync"
 	"time"
 
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
 // --- ClaudeCLIAdapter ---
 
-// ClaudeCLIAdapter runs the official `claude -p --output-format stream-json --verbose` directly using
-// the user's own local CLI authentication, with `--resume` session continuity and tool-call streaming. When the turn can
+// ClaudeCLIAdapter runs the official `claude -p --output-format stream-json --verbose` pointed at morphcode's
+// local Go 1:1 passthrough router with `--resume` session continuity and tool-call streaming. When the turn can
 // ask the member (approvals or questions), it runs Claude Code's bidirectional stream-json protocol: the prompt
 // and any mid-turn input travel on stdin, and permission prompts arrive as `control_request` messages answered
 // with `control_response` (`--permission-prompt-tool stdio`).
 type ClaudeCLIAdapter struct {
 	BinaryPath string
 	mu         sync.Mutex
-	sessionMap map[string]string      // morphThreadID -> claude session_id (or ForkSessionPrefix+source)
-	live       map[string]*claudeLive // morphThreadID -> running interactive process
+	sessionMap map[string]string            // morphThreadID -> claude session_id (or ForkSessionPrefix+source)
+	live       map[string]*claudeLive       // morphThreadID -> running interactive process
+	warm       map[string]*warmClaudeWorker // morphThreadID -> persistent warm interactive process
+}
+
+// claudeWarmIdleTTL shuts down an idle persistent Claude CLI process after this long without a turn.
+var claudeWarmIdleTTL = 10 * time.Minute
+
+const claudeMaxWarmWorkers = 16
+
+type claudeWorkerSpec struct {
+	binaryPath              string
+	workspacePath           string
+	memberID                string
+	configDir               string
+	wireModel               string
+	accessMode              model.AccessMode
+	reasoningEffort         model.ReasoningEffort
+	networkSandbox          string
+	autoCompactKey          string
+	projectEnvKey           string
+	mcpConfigKey            string
+	disableClaudeAutoMemory bool
+}
+
+type claudeRawLine struct {
+	text string
+	err  error
+}
+
+type warmClaudeWorker struct {
+	adapter       *ClaudeCLIAdapter
+	threadID      string
+	spec          claudeWorkerSpec
+	plugins       pluginBinding
+	cmd           *exec.Cmd
+	cancel        context.CancelFunc
+	live          *claudeLive
+	mcpConfigPath string
+	stderrBuf     *cappedBuffer
+	lines         chan claudeRawLine
+	done          chan struct{}
+	waitErr       error
+
+	mu        sync.Mutex
+	busy      bool
+	sessionID string
+	lastUsed  time.Time
+	idleTimer *time.Timer
+	closeOnce sync.Once
+}
+
+func (w *warmClaudeWorker) isAlive() bool {
+	select {
+	case <-w.done:
+		return false
+	default:
+		return true
+	}
+}
+
+func (w *warmClaudeWorker) closeGraceful() {
+	w.closeOnce.Do(func() {
+		w.mu.Lock()
+		if w.idleTimer != nil {
+			w.idleTimer.Stop()
+			w.idleTimer = nil
+		}
+		w.mu.Unlock()
+		if w.live != nil {
+			w.live.close()
+		}
+		// Give the CLI a brief window to exit on stdin EOF before forcing kill.
+		select {
+		case <-w.done:
+		case <-time.After(1500 * time.Millisecond):
+			if w.cancel != nil {
+				w.cancel()
+			}
+			<-w.done
+		}
+	})
+}
+
+func (w *warmClaudeWorker) killNow() {
+	w.closeOnce.Do(func() {
+		w.mu.Lock()
+		if w.idleTimer != nil {
+			w.idleTimer.Stop()
+			w.idleTimer = nil
+		}
+		w.mu.Unlock()
+		if w.live != nil {
+			w.live.close()
+		}
+		if w.cancel != nil {
+			w.cancel()
+		}
+		<-w.done
+	})
+}
+
+func (w *warmClaudeWorker) armIdleEviction() {
+	ttl := claudeWarmIdleTTL
+	if ttl <= 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.busy || !w.isAlive() {
+		return
+	}
+	if w.idleTimer != nil {
+		w.idleTimer.Stop()
+	}
+	w.idleTimer = time.AfterFunc(ttl, func() {
+		w.adapter.evictWarmIfIdle(w.threadID, w)
+	})
+}
+
+func (w *warmClaudeWorker) stopIdleEviction() {
+	w.mu.Lock()
+	if w.idleTimer != nil {
+		w.idleTimer.Stop()
+		w.idleTimer = nil
+	}
+	w.mu.Unlock()
 }
 
 // claudeSteerIdle closes an interactive run's stdin when it has been silent this long while a steered message
@@ -42,16 +168,31 @@ var claudeSteerPostResultIdle = 20 * time.Second
 
 var errClaudeInputClosed = errors.New("claude input closed")
 
-// claudeLive is the stdin side of one interactive Claude run. Every user message gets one result; stdin closes
-// once each has its result, so the CLI exits.
+// claudeLive is the stdin side of one interactive Claude run. In one-shot mode stdin closes once every user
+// message has its result; in persistent keepAlive mode onResult signals turnDone so the CLI stays warm.
 type claudeLive struct {
-	mu       sync.Mutex
-	stdin    io.WriteCloser
-	sent     int
-	results  int
-	controls int
-	closed   bool
-	idle     *time.Timer
+	mu        sync.Mutex
+	stdin     io.WriteCloser
+	sent      int
+	results   int
+	controls  int
+	closed    bool
+	keepAlive bool
+	turnDone  chan struct{}
+	idle      *time.Timer
+}
+
+func (l *claudeLive) beginTurn() chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.idle != nil {
+		l.idle.Stop()
+	}
+	l.sent = 0
+	l.results = 0
+	l.controls = 0
+	l.turnDone = make(chan struct{})
+	return l.turnDone
 }
 
 func (l *claudeLive) writeLocked(v any) error {
@@ -103,12 +244,26 @@ func (l *claudeLive) close() {
 	l.closeLocked()
 }
 
-// onResult counts a finished user message and closes stdin once every message sent has finished.
+// onResult counts a finished user message. In keepAlive mode it signals turnDone without closing stdin
+// once every sent message has its result; otherwise it closes stdin so the CLI exits.
 func (l *claudeLive) onResult() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.results++
 	if l.results >= l.sent {
+		if l.keepAlive {
+			if l.idle != nil {
+				l.idle.Stop()
+			}
+			if l.turnDone != nil {
+				select {
+				case <-l.turnDone:
+				default:
+					close(l.turnDone)
+				}
+			}
+			return
+		}
 		l.closeLocked()
 		return
 	}
@@ -174,6 +329,7 @@ func NewClaudeCLIAdapter(binaryPath string) *ClaudeCLIAdapter {
 		BinaryPath: binaryPath,
 		sessionMap: make(map[string]string),
 		live:       make(map[string]*claudeLive),
+		warm:       make(map[string]*warmClaudeWorker),
 	}
 }
 
@@ -187,6 +343,10 @@ type claudeRunInfo struct {
 // HasNativeAutoCompact reports that Claude Code CLI performs automatic context compaction natively
 // using CLAUDE_CODE_AUTO_COMPACT_WINDOW / DISABLE_AUTO_COMPACT.
 func (c *ClaudeCLIAdapter) HasNativeAutoCompact() bool { return true }
+
+// SupportsDeferredPreTurnSnapshot reports that ClaudeCLIAdapter waits for the pre-turn snapshot
+// right before starting the Claude CLI process.
+func (c *ClaudeCLIAdapter) SupportsDeferredPreTurnSnapshot() bool { return true }
 
 // Compact runs Claude Code's native `/compact` command inside the thread's active CLI session via `--resume`,
 // keeping the session alive and returning the updated token usage.
@@ -210,9 +370,12 @@ func (c *ClaudeCLIAdapter) Compact(ctx context.Context, req TurnRequest) (*Compa
 		}
 	}
 	compactReq.Images = nil
+	compactReq.HistoryImages = nil
+	compactReq.MemoryPrefetchHints = ""
 	compactReq.ApprovalHandler = nil
 	compactReq.ApprovalFeedbackHandler = nil
 	compactReq.QuestionHandler = nil
+	c.dropWarmWorker(req.ThreadID)
 	res, info, err := c.runOnce(ctx, compactReq, nil, sessionID, "")
 	if err != nil {
 		if isUnknownSessionError(err) {
@@ -275,18 +438,493 @@ func isUnknownSessionError(err error) bool {
 		(strings.Contains(lower, "not found") || strings.Contains(lower, "expired") || strings.Contains(lower, "invalid") || strings.Contains(lower, "does not exist"))
 }
 
-func (c *ClaudeCLIAdapter) runOnce(ctx context.Context, req TurnRequest, emit EmitFunc, resumeID, forkFrom string) (*TurnResult, claudeRunInfo, error) {
+func (c *ClaudeCLIAdapter) buildWorkerSpec(req TurnRequest, configDir string, mcpCfg *mcpFileFormat) claudeWorkerSpec {
+	var mcpKey string
+	if mcpCfg != nil {
+		// Key on server names + URLs + non-volatile headers so per-turn local thread headers or unchanged
+		// configs still reuse the warm worker; plugin revision/token expiry are tracked via pluginBinding.
+		if raw, err := json.Marshal(mcpCfg); err == nil {
+			mcpKey = string(raw)
+		}
+	}
+	autoKey := "default"
+	if req.AutoCompactEnabled != nil && !*req.AutoCompactEnabled {
+		autoKey = "disabled"
+	} else if req.AutoCompactTokens > 0 {
+		autoKey = fmt.Sprintf("tokens:%d", req.AutoCompactTokens)
+	}
+	var envKey string
+	if projEnv := req.currentProjectEnv(); len(projEnv) > 0 {
+		if raw, err := json.Marshal(projEnv); err == nil {
+			envKey = string(raw)
+		}
+	}
+	return claudeWorkerSpec{
+		binaryPath:              resolveOfficialCLI(c.BinaryPath),
+		workspacePath:           req.WorkspacePath,
+		memberID:                req.MemberID,
+		configDir:               configDir,
+		wireModel:               req.WireModel,
+		accessMode:              req.AccessMode,
+		reasoningEffort:         req.ReasoningEffort,
+		networkSandbox:          req.NetworkSandbox,
+		autoCompactKey:          autoKey,
+		projectEnvKey:           envKey,
+		mcpConfigKey:            mcpKey,
+		disableClaudeAutoMemory: req.DisableClaudeAutoMemory,
+	}
+}
+
+func (c *ClaudeCLIAdapter) evictWarmIfIdle(threadID string, w *warmClaudeWorker) {
+	c.mu.Lock()
+	cur := c.warm[threadID]
+	if cur != w {
+		c.mu.Unlock()
+		return
+	}
+	w.mu.Lock()
+	busy := w.busy
+	w.mu.Unlock()
+	if busy {
+		c.mu.Unlock()
+		return
+	}
+	delete(c.warm, threadID)
+	c.mu.Unlock()
+	w.closeGraceful()
+}
+
+func (c *ClaudeCLIAdapter) dropWarmWorker(threadID string) {
+	if threadID == "" {
+		return
+	}
+	c.mu.Lock()
+	w := c.warm[threadID]
+	delete(c.warm, threadID)
+	c.mu.Unlock()
+	if w != nil {
+		w.closeGraceful()
+	}
+}
+
+func (c *ClaudeCLIAdapter) evictOldestIdleWarmLocked() *warmClaudeWorker {
+	var oldestKey string
+	var oldest *warmClaudeWorker
+	for k, w := range c.warm {
+		w.mu.Lock()
+		busy := w.busy
+		lu := w.lastUsed
+		w.mu.Unlock()
+		if busy {
+			continue
+		}
+		if oldest == nil || lu.Before(oldest.lastUsed) {
+			oldestKey = k
+			oldest = w
+		}
+	}
+	if oldest != nil {
+		delete(c.warm, oldestKey)
+	}
+	return oldest
+}
+
+func (c *ClaudeCLIAdapter) runInteractiveWarm(ctx context.Context, req TurnRequest, emit EmitFunc, resumeID, forkFrom string) (*TurnResult, claudeRunInfo, error) {
 	var info claudeRunInfo
 	configDir := claudeConfigDir(req)
 	_ = os.MkdirAll(configDir, 0o700)
-	interactive := req.hasApprovalHandler() || req.QuestionHandler != nil
+
+	var mcpCfg *mcpFileFormat
+	if cfg, err := turnMCPConfig(req); err == nil {
+		mcpCfg = &cfg
+	}
+	spec := c.buildWorkerSpec(req, configDir, mcpCfg)
+
+	var w *warmClaudeWorker
+	var reused bool
+	var stale *warmClaudeWorker
+
+	if req.ThreadID != "" {
+		c.mu.Lock()
+		if existing, ok := c.warm[req.ThreadID]; ok && existing != nil {
+			existing.mu.Lock()
+			canReuse := !existing.busy &&
+				existing.isAlive() &&
+				forkFrom == "" &&
+				existing.spec == spec &&
+				!pluginsStale(existing.plugins, req) &&
+				(resumeID == "" || existing.sessionID == "" || existing.sessionID == resumeID)
+			if canReuse {
+				existing.busy = true
+				existing.lastUsed = time.Now()
+				w = existing
+				reused = true
+			} else if !existing.busy {
+				delete(c.warm, req.ThreadID)
+				stale = existing
+			}
+			existing.mu.Unlock()
+		}
+		c.mu.Unlock()
+	}
+	if stale != nil {
+		stale.closeGraceful()
+	}
+	if w != nil {
+		w.stopIdleEviction()
+	}
 
 	promptText := req.Prompt
-	if !interactive && len(req.Images) > 0 {
-		promptText = withImagePathNote(promptText, req.Images)
+	turnImages := req.Images
+	if !reused && resumeID == "" && forkFrom == "" {
+		promptText = PromptWithHistoryCtx(ctx, req.HistorySummary, promptText)
+		turnImages = MergeTurnImages(req.HistoryImages, req.Images)
+	}
+	promptText = prependMemoryPrefetchHints(req, promptText)
+
+	if w == nil {
+		args := []string{
+			"-p",
+			"--output-format", "stream-json",
+			"--verbose",
+			"--include-partial-messages",
+			"--permission-mode", ClaudePermissionMode(req.AccessMode),
+			"--input-format", "stream-json",
+			"--permission-prompt-tool", "stdio",
+		}
+		if resumeID != "" {
+			args = append(args, "--resume", resumeID)
+		} else if forkFrom != "" {
+			args = append(args, "--resume", forkFrom, "--fork-session")
+		}
+		if req.WireModel != "" {
+			args = append(args, "--model", req.WireModel)
+		}
+		if req.ReasoningEffort != "" {
+			args = append(args, "--effort", string(req.ReasoningEffort))
+		}
+		if resumeID == "" && forkFrom == "" {
+			if appendPrompt := claudeAppendSystemPrompt(req, configDir); appendPrompt != "" {
+				args = append(args, "--append-system-prompt", appendPrompt)
+			}
+		} else {
+		}
+		var mcpConfigPath string
+		if mcpCfg != nil {
+			configPath, err := writeTurnMCPConfig(configDir, *mcpCfg)
+			if err != nil {
+				return nil, info, fmt.Errorf("write claude mcp config: %w", err)
+			}
+			mcpConfigPath = configPath
+			args = append(args, "--mcp-config", configPath)
+			if _, ok := mcpCfg.MCPServers[MemoryMCPServerName]; ok {
+				args = append(args, "--allowedTools",
+					"mcp__"+MemoryMCPServerName+"__memory_search,mcp__"+MemoryMCPServerName+"__memory_read,mcp__"+MemoryMCPServerName+"__memory_list")
+			}
+			if _, ok := mcpCfg.MCPServers[SwarmMCPServerName]; ok {
+				args = append(args, "--allowedTools", "mcp__"+SwarmMCPServerName)
+			}
+			if _, ok := mcpCfg.MCPServers[FigmaMCPServerName]; ok {
+				if req.AccessMode == model.AccessFullAccess {
+					args = append(args, "--allowedTools", "mcp__"+FigmaMCPServerName)
+				} else {
+					args = append(args, "--allowedTools", claudeAutoApprovedFigmaTools())
+				}
+			}
+			if _, ok := mcpCfg.MCPServers[WorkerMCPServerName]; ok {
+				if req.IsOrchestrator || req.AccessMode == model.AccessFullAccess {
+					args = append(args, "--allowedTools", "mcp__"+WorkerMCPServerName)
+				} else {
+					args = append(args, "--allowedTools", claudeAutoApprovedWorkerTools())
+				}
+			}
+		}
+
+		workerCtx, workerCancel := context.WithCancel(context.Background())
+		cmd := exec.CommandContext(workerCtx, spec.binaryPath, args...)
+		cmd.WaitDelay = 300 * time.Millisecond
+		if req.WorkspacePath != "" {
+			cmd.Dir = req.WorkspacePath
+		}
+		cmd.Env = applyClaudeCompactionEnv(
+			AugmentMemberToolchainEnv(
+				MergeProjectEnv(
+					ApplyNetworkSandbox(BuildClaudeEnv(req.APIKey, req.MemberID, req.ThreadID, os.Environ()), req.NetworkSandbox),
+					req.currentProjectEnv(),
+				),
+				"",
+			),
+			req,
+		)
+		if req.DisableClaudeAutoMemory {
+			cmd.Env = append(cmd.Env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+		}
+
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			workerCancel()
+			if mcpConfigPath != "" {
+				_ = os.Remove(mcpConfigPath)
+			}
+			return nil, info, err
+		}
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			workerCancel()
+			if mcpConfigPath != "" {
+				_ = os.Remove(mcpConfigPath)
+			}
+			return nil, info, err
+		}
+		stderrBuf := &cappedBuffer{max: 4096}
+		cmd.Stderr = stderrBuf
+		req.waitPreTurnSnapshot()
+		if err := cmd.Start(); err != nil {
+			workerCancel()
+			if mcpConfigPath != "" {
+				_ = os.Remove(mcpConfigPath)
+			}
+			return nil, info, fmt.Errorf("start claude cli: %w", err)
+		}
+
+		w = &warmClaudeWorker{
+			adapter:       c,
+			threadID:      req.ThreadID,
+			spec:          spec,
+			plugins:       pluginBindingOf(req),
+			cmd:           cmd,
+			cancel:        workerCancel,
+			live:          &claudeLive{stdin: stdin, keepAlive: true},
+			mcpConfigPath: mcpConfigPath,
+			stderrBuf:     stderrBuf,
+			lines:         make(chan claudeRawLine, 64),
+			done:          make(chan struct{}),
+			busy:          true,
+			sessionID:     resumeID,
+			lastUsed:      time.Now(),
+		}
+		go func() {
+			defer close(w.done)
+			defer close(w.lines)
+			defer func() {
+				if w.mcpConfigPath != "" {
+					_ = os.Remove(w.mcpConfigPath)
+				}
+			}()
+			reader := bufio.NewReaderSize(stdout, 64*1024)
+			for {
+				rawLine, rErr := reader.ReadBytes('\n')
+				if len(rawLine) > 0 {
+					w.lines <- claudeRawLine{text: strings.TrimSpace(string(rawLine))}
+				}
+				if rErr != nil {
+					if !errors.Is(rErr, io.EOF) {
+						w.lines <- claudeRawLine{err: rErr}
+					}
+					break
+				}
+			}
+			w.waitErr = w.cmd.Wait()
+		}()
+
+		if req.ThreadID != "" {
+			var evicted *warmClaudeWorker
+			c.mu.Lock()
+			if c.warm == nil {
+				c.warm = make(map[string]*warmClaudeWorker)
+			}
+			if len(c.warm) >= claudeMaxWarmWorkers {
+				evicted = c.evictOldestIdleWarmLocked()
+			}
+			c.warm[req.ThreadID] = w
+			c.mu.Unlock()
+			if evicted != nil {
+				go evicted.closeGraceful()
+			}
+		}
+	} else {
+		req.waitPreTurnSnapshot()
+	}
+
+	turnDone := w.live.beginTurn()
+	c.mu.Lock()
+	c.live[req.ThreadID] = w.live
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		if c.live[req.ThreadID] == w.live {
+			delete(c.live, req.ThreadID)
+		}
+		c.mu.Unlock()
+	}()
+
+	if err := w.live.sendUser(claudeUserMessage(ctx, promptText, turnImages)); err != nil {
+		c.dropWarmIfMatch(req.ThreadID, w)
+		w.killNow()
+		return nil, info, fmt.Errorf("send claude prompt: %w", err)
+	}
+
+	st := &claudeStream{
+		adapter:    c,
+		ctx:        ctx,
+		req:        req,
+		emit:       emit,
+		live:       w.live,
+		toolBlocks: make(map[string]*model.TurnBlock),
+		reported:   resumeID,
+	}
+	defer st.closeSubagents()
+
+	var readErr error
+	var exited bool
+	var cancelled bool
+
+turnLoop:
+	for {
+		select {
+		case raw, ok := <-w.lines:
+			if !ok {
+				exited = true
+				break turnLoop
+			}
+			if raw.err != nil {
+				readErr = raw.err
+				continue
+			}
+			if strings.HasPrefix(raw.text, "{") {
+				var ev map[string]any
+				if jsonErr := json.Unmarshal([]byte(raw.text), &ev); jsonErr == nil {
+					w.live.onActivity()
+					st.handle(ev)
+				}
+			}
+			select {
+			case <-turnDone:
+				break turnLoop
+			default:
+			}
+		case <-turnDone:
+			break turnLoop
+		case <-ctx.Done():
+			cancelled = true
+			break turnLoop
+		}
+	}
+
+	if cancelled {
+		c.dropWarmIfMatch(req.ThreadID, w)
+		w.killNow()
+		exited = true
+	} else if exited {
+		<-w.done
+		c.dropWarmIfMatch(req.ThreadID, w)
+	}
+
+	info.sessionID = st.sessionID
+	info.produced = st.produced
+	info.compactPreTokens = st.lastCompactPreTokens
+
+	var waitErr error
+	if exited {
+		waitErr = w.waitErr
+		if cancelled && waitErr == nil {
+			waitErr = ctx.Err()
+		}
+	}
+	if waitErr == nil && readErr != nil && ctx.Err() == nil {
+		waitErr = fmt.Errorf("read claude stdout: %w", readErr)
+	}
+	succeeded := waitErr == nil && st.errMsg == ""
+	if st.sessionID != "" && req.ThreadID != "" && (succeeded || ctx.Err() != nil) {
+		c.mu.Lock()
+		c.sessionMap[req.ThreadID] = st.sessionID
+		c.mu.Unlock()
+	}
+
+	if !exited {
+		if !succeeded || req.ThreadID == "" {
+			c.dropWarmIfMatch(req.ThreadID, w)
+			w.closeGraceful()
+		} else {
+			w.mu.Lock()
+			if st.sessionID != "" {
+				w.sessionID = st.sessionID
+			}
+			w.busy = false
+			w.lastUsed = time.Now()
+			w.mu.Unlock()
+			w.armIdleEviction()
+		}
+	}
+
+	if waitErr != nil {
+		detail := strings.TrimSpace(st.errMsg)
+		if detail == "" {
+			detail = w.stderrBuf.String()
+		}
+		if detail != "" {
+			wrapped := fmt.Errorf("claude cli failed: %s (%w)", detail, waitErr)
+			return &TurnResult{RateLimited: isRateLimitError(wrapped)}, info, wrapped
+		}
+		return &TurnResult{RateLimited: isRateLimitError(waitErr)}, info, waitErr
+	}
+	if st.errMsg != "" {
+		wrapped := errors.New(st.errMsg)
+		return &TurnResult{RateLimited: isRateLimitError(wrapped)}, info, wrapped
+	}
+
+	text := st.turnText()
+	estTokens := int64(len(req.Prompt)+len(text)) / 3
+	if st.exactTokens > 0 {
+		estTokens = st.exactTokens
+	}
+	res := &TurnResult{
+		ResponseText:    text,
+		EstimatedTokens: estTokens,
+		SessionID:       st.sessionID,
+		Usage:           st.usage(),
+	}
+	st.mu.Lock()
+	res.PlanApprovedClearContext = st.planApprovedClearContext
+	res.ApprovedPlan = st.approvedPlan
+	res.TargetAccessMode = st.targetAccessMode
+	st.mu.Unlock()
+	return res, info, nil
+}
+
+func (c *ClaudeCLIAdapter) dropWarmIfMatch(threadID string, w *warmClaudeWorker) {
+	if threadID == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.warm[threadID] == w {
+		delete(c.warm, threadID)
+	}
+	c.mu.Unlock()
+}
+
+func (c *ClaudeCLIAdapter) runOnce(ctx context.Context, req TurnRequest, emit EmitFunc, resumeID, forkFrom string) (*TurnResult, claudeRunInfo, error) {
+	interactive := req.hasApprovalHandler() || req.QuestionHandler != nil
+	if interactive {
+		return c.runInteractiveWarm(ctx, req, emit, resumeID, forkFrom)
+	}
+	var info claudeRunInfo
+	configDir := claudeConfigDir(req)
+	_ = os.MkdirAll(configDir, 0o700)
+
+	promptText := req.Prompt
+	turnImages := req.Images
+	if resumeID == "" && forkFrom == "" {
+		turnImages = MergeTurnImages(req.HistoryImages, req.Images)
+	}
+	if !interactive && len(turnImages) > 0 {
+		promptText = withImagePathNote(ctx, promptText, turnImages)
 	}
 	if resumeID == "" && forkFrom == "" {
-		promptText = PromptWithHistory(req.HistorySummary, promptText)
+		promptText = PromptWithHistoryCtx(ctx, req.HistorySummary, promptText)
+	}
+	promptText = prependMemoryPrefetchHints(req, promptText)
+	if resumeID != "" || forkFrom != "" {
 	}
 
 	args := []string{"-p"}
@@ -314,16 +952,40 @@ func (c *ClaudeCLIAdapter) runOnce(ctx context.Context, req TurnRequest, emit Em
 		// Claude Code's xhigh and max are two levels, so the member's pick goes as it is.
 		args = append(args, "--effort", string(req.ReasoningEffort))
 	}
-	if req.NetworkSandbox == NetworkSandboxRestricted {
-		args = append(args, "--disallowedTools", "WebFetch,WebSearch")
+	if resumeID == "" && forkFrom == "" {
+		if appendPrompt := claudeAppendSystemPrompt(req, configDir); appendPrompt != "" {
+			args = append(args, "--append-system-prompt", appendPrompt)
+		}
 	}
-	if mcpConfig, err := turnMCPConfig(req); err == nil && len(mcpConfig.MCPServers) > 0 {
+	if mcpConfig, err := turnMCPConfig(req); err == nil {
 		configPath, err := writeTurnMCPConfig(configDir, mcpConfig)
 		if err != nil {
 			return nil, info, fmt.Errorf("write claude mcp config: %w", err)
 		}
 		defer os.Remove(configPath)
 		args = append(args, "--mcp-config", configPath)
+		if _, ok := mcpConfig.MCPServers[MemoryMCPServerName]; ok {
+			// Read-only local memory tools run without interrupting permission prompts.
+			args = append(args, "--allowedTools",
+				"mcp__"+MemoryMCPServerName+"__memory_search,mcp__"+MemoryMCPServerName+"__memory_read,mcp__"+MemoryMCPServerName+"__memory_list")
+		}
+		if _, ok := mcpConfig.MCPServers[SwarmMCPServerName]; ok {
+			args = append(args, "--allowedTools", "mcp__"+SwarmMCPServerName)
+		}
+		if _, ok := mcpConfig.MCPServers[FigmaMCPServerName]; ok {
+			if req.AccessMode == model.AccessFullAccess {
+				args = append(args, "--allowedTools", "mcp__"+FigmaMCPServerName)
+			} else {
+				args = append(args, "--allowedTools", claudeAutoApprovedFigmaTools())
+			}
+		}
+		if _, ok := mcpConfig.MCPServers[WorkerMCPServerName]; ok {
+			if req.IsOrchestrator || req.AccessMode == model.AccessFullAccess {
+				args = append(args, "--allowedTools", "mcp__"+WorkerMCPServerName)
+			} else {
+				args = append(args, "--allowedTools", claudeAutoApprovedWorkerTools())
+			}
+		}
 	}
 
 	cmd := exec.CommandContext(ctx, resolveOfficialCLI(c.BinaryPath), args...)
@@ -341,6 +1003,9 @@ func (c *ClaudeCLIAdapter) runOnce(ctx context.Context, req TurnRequest, emit Em
 		),
 		req,
 	)
+	if req.DisableClaudeAutoMemory {
+		cmd.Env = append(cmd.Env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+	}
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -354,6 +1019,7 @@ func (c *ClaudeCLIAdapter) runOnce(ctx context.Context, req TurnRequest, emit Em
 	}
 	stderrBuf := &cappedBuffer{max: 4096}
 	cmd.Stderr = stderrBuf
+	req.waitPreTurnSnapshot()
 	if err := cmd.Start(); err != nil {
 		return nil, info, fmt.Errorf("start claude cli: %w", err)
 	}
@@ -372,7 +1038,7 @@ func (c *ClaudeCLIAdapter) runOnce(ctx context.Context, req TurnRequest, emit Em
 			c.mu.Unlock()
 			live.close()
 		}()
-		if err := live.sendUser(claudeUserMessage(promptText, req.Images)); err != nil {
+		if err := live.sendUser(claudeUserMessage(ctx, promptText, turnImages)); err != nil {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
 			return nil, info, fmt.Errorf("send claude prompt: %w", err)
@@ -388,6 +1054,7 @@ func (c *ClaudeCLIAdapter) runOnce(ctx context.Context, req TurnRequest, emit Em
 		toolBlocks: make(map[string]*model.TurnBlock),
 		reported:   resumeID,
 	}
+	defer st.closeSubagents()
 	reader := bufio.NewReaderSize(stdout, 64*1024)
 	var readErr error
 	for {
@@ -484,7 +1151,7 @@ func claudeConfigDir(req TurnRequest) string {
 }
 
 // withImagePathNote names attached image files in front of a prompt for a CLI run that cannot take image blocks.
-func withImagePathNote(prompt string, images []model.ImageInput) string {
+func withImagePathNote(ctx context.Context, prompt string, images []model.ImageInput) string {
 	var paths []string
 	for _, img := range images {
 		if p := strings.TrimSpace(img.Path); p != "" {
@@ -494,11 +1161,11 @@ func withImagePathNote(prompt string, images []model.ImageInput) string {
 	if len(paths) == 0 {
 		return prompt
 	}
-	return fmt.Sprintf("[첨부 이미지 파일: %s]\n\n%s", strings.Join(paths, ", "), prompt)
+	return i18n.Tf(ctx, "[첨부 이미지 파일: %s]\n\n%s", "[Attached image files: %s]\n\n%s", strings.Join(paths, ", "), prompt)
 }
 
 // claudeUserMessage is a stream-json user message with the text and the images as base64 blocks.
-func claudeUserMessage(text string, images []model.ImageInput) map[string]any {
+func claudeUserMessage(ctx context.Context, text string, images []model.ImageInput) map[string]any {
 	content := []map[string]any{}
 	var unreadable []model.ImageInput
 	for _, img := range images {
@@ -511,7 +1178,7 @@ func claudeUserMessage(text string, images []model.ImageInput) map[string]any {
 			unreadable = append(unreadable, img)
 		}
 	}
-	content = append(content, map[string]any{"type": "text", "text": withImagePathNote(text, unreadable)})
+	content = append(content, map[string]any{"type": "text", "text": withImagePathNote(ctx, text, unreadable)})
 	return map[string]any{
 		"type":    "user",
 		"message": map[string]any{"role": "user", "content": content},
@@ -537,6 +1204,7 @@ type claudeStream struct {
 	reported          string
 	produced          bool
 	toolBlocks        map[string]*model.TurnBlock
+	toolCanonical     map[string]string
 
 	// inputTokens counts cache writes too; cacheWrite is their share.
 	inputTokens     int64
@@ -561,6 +1229,27 @@ type claudeStream struct {
 	activeCompactBlock   *model.TurnBlock
 	lastCompactBlock     *model.TurnBlock
 	lastCompactPreTokens int64
+
+	subagentSessions map[string]SubagentSession
+	subagentStreamed map[string]bool
+}
+
+func (st *claudeStream) closeSubagents() {
+	for tid, sess := range st.subagentSessions {
+		var finalText string
+		var err error
+		if tb := st.toolBlocks[tid]; tb != nil {
+			finalText = strings.TrimSpace(tb.SubagentSummary)
+			if finalText == "" {
+				finalText = strings.TrimSpace(tb.Content)
+			}
+			if tb.Status == "error" || tb.SubagentStatus == "failed" {
+				err = fmt.Errorf("subagent failed")
+			}
+		}
+		sess.Finish(finalText, err)
+		delete(st.subagentSessions, tid)
+	}
 }
 
 func (st *claudeStream) send(ev model.StreamEvent) {
@@ -700,7 +1389,7 @@ func (st *claudeStream) handle(ev map[string]any) {
 				blk := &model.TurnBlock{
 					ID:     id,
 					Kind:   model.BlockCompaction,
-					Title:  "컨텍스트 압축 중",
+					Title:  i18n.T(st.ctx, "컨텍스트 압축 중", "Compacting context"),
 					Status: "running",
 					Compaction: &model.CompactionMeta{
 						Trigger:   "auto",
@@ -733,7 +1422,7 @@ func (st *claudeStream) handle(ev map[string]any) {
 			blk := &model.TurnBlock{
 				ID:     id,
 				Kind:   model.BlockCompaction,
-				Title:  "컨텍스트 압축됨",
+				Title:  i18n.T(st.ctx, "컨텍스트 압축됨", "Context compacted"),
 				Status: "ok",
 				Compaction: &model.CompactionMeta{
 					Trigger:   trigger,
@@ -755,11 +1444,22 @@ func (st *claudeStream) handle(ev map[string]any) {
 			go st.adapter.answerControlRequest(st.ctx, st.req, st.live, st, ev)
 		}
 	case "stream_event":
-		if parent != "" {
-			return
-		}
 		inner, _ := ev["event"].(map[string]any)
 		delta, _ := inner["delta"].(map[string]any)
+		if parent != "" {
+			if subSess := st.subagentSessions[parent]; subSess != nil {
+				if txt, ok := delta["text"].(string); ok && txt != "" {
+					if st.subagentStreamed == nil {
+						st.subagentStreamed = make(map[string]bool)
+					}
+					st.subagentStreamed[parent] = true
+					subSess.Emit(model.StreamEvent{Type: "delta", ThreadID: subSess.ThreadID(), Delta: txt, Timestamp: nowTS})
+				} else if thought, ok := delta["thinking"].(string); ok && thought != "" {
+					subSess.Emit(model.StreamEvent{Type: "thinking", ThreadID: subSess.ThreadID(), Delta: thought, Timestamp: nowTS})
+				}
+			}
+			return
+		}
 		if txt, ok := delta["text"].(string); ok && txt != "" {
 			st.produced = true
 			st.appendResultText(txt)
@@ -782,6 +1482,15 @@ func (st *claudeStream) handle(ev map[string]any) {
 			switch blk["type"] {
 			case "text":
 				if parent != "" {
+					if subSess := st.subagentSessions[parent]; subSess != nil {
+						if txt, ok := blk["text"].(string); ok && txt != "" && !st.subagentStreamed[parent] {
+							subSess.Emit(model.StreamEvent{Type: "delta", ThreadID: subSess.ThreadID(), Delta: txt, Timestamp: nowTS})
+						}
+						if st.subagentStreamed != nil {
+							st.subagentStreamed[parent] = false
+						}
+						subSess.Emit(model.StreamEvent{Type: "text_end", ThreadID: subSess.ThreadID(), Timestamp: nowTS})
+					}
 					continue
 				}
 				if txt, ok := blk["text"].(string); ok && txt != "" {
@@ -795,8 +1504,61 @@ func (st *claudeStream) handle(ev map[string]any) {
 			case "tool_use":
 				st.produced = true
 				tb := claudeToolBlock(blk, parent, len(st.toolBlocks)+1)
+				if parent == "" && isClaudeSubagentTool(tb.ToolName) && st.req.SubagentRecorder != nil {
+					inp, _ := blk["input"].(map[string]any)
+					taskText := firstStringField(inp, "prompt", "description")
+					if taskText == "" {
+						taskText = tb.Title
+					}
+					subModel := firstStringField(inp, "model")
+					if subModel == "" {
+						subModel = turnModelID(st.req)
+					}
+					subEffort := model.ReasoningEffort(strings.ToLower(strings.TrimSpace(firstStringField(inp, "effort", "reasoning_effort"))))
+					if !subEffort.Valid() {
+						subEffort = st.req.ReasoningEffort
+					}
+					if created, err := st.req.SubagentRecorder(SubagentThreadSpec{
+						ParentThreadID:   st.req.ThreadID,
+						ParentToolCallID: tb.ToolCallID,
+						Role:             tb.SubagentRole,
+						Title:            tb.Title,
+						Task:             taskText,
+						ModelID:          subModel,
+						Provider:         model.ProviderClaude,
+						ReasoningEffort:  subEffort,
+						AccessMode:       st.req.AccessMode,
+						WorkspacePath:    st.req.WorkspacePath,
+					}); err == nil && created != nil {
+						if st.subagentSessions == nil {
+							st.subagentSessions = make(map[string]SubagentSession)
+						}
+						st.subagentSessions[tb.ToolCallID] = created
+						tb.SubagentThreadID = created.ThreadID()
+						tb.SubagentModel = subModel
+						tb.SubagentEffort = subEffort
+					}
+				}
 				st.toolBlocks[tb.ToolCallID] = tb
+				inp, _ := blk["input"].(map[string]any)
+				if canon := canonicalPreviewTool(tb.ToolName, "", inp); canon != "" {
+					if st.toolCanonical == nil {
+						st.toolCanonical = make(map[string]string)
+					}
+					st.toolCanonical[tb.ToolCallID] = canon
+				}
 				st.sendBlock(tb, nowTS)
+				if parent != "" {
+					if subSess := st.subagentSessions[parent]; subSess != nil {
+						cp := *tb
+						cp.ParentToolCallID = ""
+						evType := "tool_call"
+						if cp.Kind == model.BlockTerminal {
+							evType = "terminal"
+						}
+						subSess.Emit(model.StreamEvent{Type: evType, ThreadID: subSess.ThreadID(), Block: &cp, Timestamp: nowTS})
+					}
+				}
 			}
 		}
 	case "user":
@@ -823,6 +1585,11 @@ func (st *claudeStream) handle(ev map[string]any) {
 					tb.Stdout = truncateStr(out, 12000)
 				} else {
 					tb.Content = truncateStr(out, 4000)
+					canon := st.toolCanonical[tid]
+					if canon == "" {
+						canon = canonicalPreviewTool(tb.ToolName, tb.Title, nil)
+					}
+					tb.ToolPreview = extractToolPreviewByCanonical(canon, out, tb.Status)
 				}
 			}
 			if tb.ToolKind == model.ToolKindAgent {
@@ -833,8 +1600,55 @@ func (st *claudeStream) handle(ev map[string]any) {
 				tb.SubagentSummary = truncateStr(strings.TrimSpace(out), 600)
 			}
 			st.sendBlock(tb, nowTS)
+			if tb.ParentToolCallID != "" {
+				if subSess := st.subagentSessions[tb.ParentToolCallID]; subSess != nil {
+					cp := *tb
+					cp.ParentToolCallID = ""
+					evType := "tool_call"
+					if cp.Kind == model.BlockTerminal {
+						evType = "terminal"
+					}
+					subSess.Emit(model.StreamEvent{Type: evType, ThreadID: subSess.ThreadID(), Block: &cp, Timestamp: nowTS})
+				}
+			}
+			if subSess := st.subagentSessions[tid]; subSess != nil {
+				var finishErr error
+				if isErr {
+					if strings.TrimSpace(out) != "" {
+						finishErr = fmt.Errorf("%s", strings.TrimSpace(out))
+					} else {
+						finishErr = fmt.Errorf("subagent failed")
+					}
+				}
+				subSess.Finish(strings.TrimSpace(out), finishErr)
+				delete(st.subagentSessions, tid)
+			}
+			if !isErr && tb.ToolKind != model.ToolKindRead {
+				for idx, img := range extractToolResultImages(blk["content"]) {
+					imgBlk := makeInlineImageBlock(
+						fmt.Sprintf("blk-img-%s-%d", sanitizeIdentifier(tid), idx),
+						tb.Title,
+						img.MimeType,
+						img.Data,
+					)
+					st.send(model.StreamEvent{
+						Type:      "image",
+						ThreadID:  st.req.ThreadID,
+						Block:     &imgBlk,
+						Timestamp: nowTS,
+					})
+				}
+			}
 		}
 	case "result":
+		// A run that resumes a session whose background command was still going first reports that command stopped,
+		// as a turn of the CLI's own (origin task-notification), before it reads the member's message. That result
+		// answers nothing the run sent, so the run waits on for the one that does.
+		if origin, _ := ev["origin"].(map[string]any); origin != nil {
+			if kind, _ := origin["kind"].(string); kind == "task-notification" {
+				return
+			}
+		}
 		if isErr, _ := ev["is_error"].(bool); isErr {
 			if txt, ok := ev["result"].(string); ok && txt != "" {
 				st.errMsg = txt
@@ -957,6 +1771,18 @@ func claudeToolBlock(blk map[string]any, parent string, ordinal int) *model.Turn
 		} else {
 			tb.Title = humanizeRawToolLabel(nameStr, nameStr)
 		}
+	case isClaudeMorphWorkerTool(nameStr):
+		tb.ToolKind = model.ToolKindAgent
+		tb.SubagentRole = firstStringField(inp, "role", "Role")
+		if tb.SubagentRole == "" {
+			tb.SubagentRole = "Worker"
+		}
+		tb.SubagentStatus = "running"
+		if detail := firstStringField(inp, "role", "Role", "task", "Task"); detail != "" {
+			tb.Title = truncateStr(detail, 160)
+		} else {
+			tb.Title = "Run worker"
+		}
 	case strings.EqualFold(nameStr, "Bash"):
 		tb.Kind = model.BlockTerminal
 		if cmdStr, ok := inp["command"].(string); ok {
@@ -964,7 +1790,18 @@ func claudeToolBlock(blk map[string]any, parent string, ordinal int) *model.Turn
 			tb.Title = cmdStr
 		}
 	default:
-		if fp, ok := inp["file_path"].(string); ok && fp != "" {
+		if pluginTool, effInput, ok := unwrapMorphPluginCall(nameStr, "", inp); ok {
+			pLabel, pKind, pProv := describeMorphPluginTool(pluginTool, effInput)
+			if pLabel != "" {
+				tb.Title = pLabel
+			}
+			if pKind != "" && pKind != model.ToolKindOther {
+				tb.ToolKind = pKind
+			}
+			if pProv != "" {
+				tb.ToolProvider = pProv
+			}
+		} else if fp, ok := inp["file_path"].(string); ok && fp != "" {
 			tb.FilePath = fp
 			tb.Title = fmt.Sprintf("%s %s", nameStr, filepath.Base(fp))
 		} else if detail := firstStringField(inp, "description", "subagent_type", "pattern", "query", "url", "path"); detail != "" {
@@ -978,6 +1815,11 @@ func claudeToolBlock(blk map[string]any, parent string, ordinal int) *model.Turn
 
 func isClaudeSubagentTool(name string) bool {
 	return strings.EqualFold(name, "Task") || strings.EqualFold(name, "Agent")
+}
+
+func isClaudeMorphWorkerTool(name string) bool {
+	tool, ok := morphWorkerToolName(name)
+	return ok && tool == WorkerMCPToolName
 }
 
 // claudeActionKind is the approval kind of a Claude tool.
@@ -1067,19 +1909,21 @@ func (c *ClaudeCLIAdapter) decidePermission(ctx context.Context, req TurnRequest
 			tar.Title = toolName + " " + filepath.Base(path)
 		}
 	}
-	tar.Summary = fmt.Sprintf("Claude가 %s 작업을 실행하려고 합니다.", tar.Title)
+	tar.Summary = i18n.Tf(ctx, "Claude가 %s 작업을 실행하려고 합니다.", "Claude wants to run %s.", tar.Title)
 	if desc := firstStringField(input, "description"); desc != "" {
 		tar.Summary = desc
 	}
 	outcome, err := req.requestApproval(ctx, tar)
 	if err != nil || !outcome.Allowed() {
-		return map[string]any{"behavior": "deny", "message": denialMessage(outcome.Reason)}
+		return map[string]any{"behavior": "deny", "message": denialMessage(ctx, outcome.Reason)}
 	}
 	return allow
 }
 
-// planClearContextMessage is what Claude reads when the member approves its plan for a new session.
-const planClearContextMessage = "계획이 승인되어 새 컨텍스트에서 구현을 시작합니다."
+// planClearContextMessageFor is what Claude reads when the member approves its plan for a new session.
+func planClearContextMessageFor(ctx context.Context) string {
+	return i18n.T(ctx, "계획이 승인되어 새 컨텍스트에서 구현을 시작합니다.", "The plan was approved; starting implementation in a new context.")
+}
 
 // maxPlanFileBytes caps a plan file read for the plan approval card.
 const maxPlanFileBytes = 256 * 1024
@@ -1101,17 +1945,17 @@ func (c *ClaudeCLIAdapter) decidePlanApproval(ctx context.Context, req TurnReque
 		Target:      req.ExecutionTarget,
 		ActionKind:  "plan_approval",
 		ToolName:    "ExitPlanMode",
-		Title:       "구현 계획 승인",
-		Summary:     "에이전트가 작성한 구현 계획을 검토하고 실행 모드를 선택하세요.",
+		Title:       i18n.T(ctx, "구현 계획 승인", "Approve Implementation Plan"),
+		Summary:     i18n.T(ctx, "에이전트가 작성한 구현 계획을 검토하고 실행 모드를 선택하세요.", "Review the implementation plan and choose an execution mode."),
 		Payload:     string(payload),
 		PlanContent: planText,
 	})
 	if err != nil || !outcome.Allowed() {
-		return map[string]any{"behavior": "deny", "message": denialMessage(outcome.Reason)}
+		return map[string]any{"behavior": "deny", "message": denialMessage(ctx, outcome.Reason)}
 	}
 	if outcome.ClearContext {
 		st.recordPlanApproval(planText, outcome.TargetAccessMode)
-		return map[string]any{"behavior": "deny", "message": planClearContextMessage}
+		return map[string]any{"behavior": "deny", "message": planClearContextMessageFor(ctx)}
 	}
 	return map[string]any{
 		"behavior":     "allow",
@@ -1232,11 +2076,11 @@ func (c *ClaudeCLIAdapter) answerQuestion(ctx context.Context, req TurnRequest, 
 		ThreadID:  req.ThreadID,
 		ProjectID: req.ProjectID,
 		MemberID:  req.MemberID,
-		Title:     "확인이 필요합니다",
+		Title:     i18n.T(ctx, "확인이 필요합니다", "Confirmation Required"),
 		Questions: items,
 	})
 	if err != nil || !strings.EqualFold(resp.Action, "accept") {
-		return map[string]any{"behavior": "deny", "message": "사용자가 질문에 답하지 않았습니다."}
+		return map[string]any{"behavior": "deny", "message": i18n.T(ctx, "사용자가 질문에 답하지 않았습니다.", "The user did not answer the question.")}
 	}
 	answers := make(map[string]any, len(items))
 	for _, item := range items {
@@ -1255,29 +2099,49 @@ func (c *ClaudeCLIAdapter) answerQuestion(ctx context.Context, req TurnRequest, 
 		updated[k] = v
 	}
 	updated["answers"] = answers
+	if note := model.FormatQuestionAttachmentsNote(resp.Attachments); note != "" {
+		answers["Attached files"] = note
+	}
 	return map[string]any{"behavior": "allow", "updatedInput": updated}
 }
 
-func (c *ClaudeCLIAdapter) Close() error { return nil }
+func (c *ClaudeCLIAdapter) Close() error {
+	c.mu.Lock()
+	workers := make([]*warmClaudeWorker, 0, len(c.warm))
+	for k, w := range c.warm {
+		workers = append(workers, w)
+		delete(c.warm, k)
+	}
+	c.mu.Unlock()
+	for _, w := range workers {
+		w.closeGraceful()
+	}
+	return nil
+}
 
-// ResetThread forgets the thread's Claude session, so its next run starts a new one.
+// ResetThread forgets the thread's Claude session and shuts down any warm worker for it.
 func (c *ClaudeCLIAdapter) ResetThread(threadID string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	delete(c.sessionMap, threadID)
+	w := c.warm[threadID]
+	delete(c.warm, threadID)
+	c.mu.Unlock()
+	if w != nil {
+		w.closeGraceful()
+	}
 }
 
 // Steer writes the input as a new user message into the thread's running interactive Claude run. A run in `-p`
 // mode, or one that already finished its last message, reports ErrSteerUnsupported and the server restarts the
 // call with the input instead.
-func (c *ClaudeCLIAdapter) Steer(_ context.Context, req TurnRequest, prompt string, images []model.ImageInput) error {
+func (c *ClaudeCLIAdapter) Steer(ctx context.Context, req TurnRequest, prompt string, images []model.ImageInput) error {
 	c.mu.Lock()
 	live := c.live[req.ThreadID]
 	c.mu.Unlock()
 	if live == nil {
 		return ErrSteerUnsupported
 	}
-	return live.sendUser(claudeUserMessage(prompt, images))
+	return live.sendUser(claudeUserMessage(ctx, prompt, images))
 }
 
 // ForkThread makes the thread's first run fork the source session with `--resume <source> --fork-session`.
@@ -1291,6 +2155,11 @@ func (c *ClaudeCLIAdapter) ForkThread(_ context.Context, req TurnRequest, source
 	marker := ForkSessionPrefix + src
 	c.mu.Lock()
 	c.sessionMap[req.ThreadID] = marker
+	w := c.warm[req.ThreadID]
+	delete(c.warm, req.ThreadID)
 	c.mu.Unlock()
+	if w != nil {
+		w.closeGraceful()
+	}
 	return marker, nil
 }

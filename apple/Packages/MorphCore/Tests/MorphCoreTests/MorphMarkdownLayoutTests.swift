@@ -277,6 +277,14 @@ final class MorphMarkdownLayoutTests: XCTestCase {
         XCTAssertEqual(enterChild, siblingChild)
         XCTAssertGreaterThan(exitToParent, topSibling)
         XCTAssertLessThan(headingToSubheading, MorphMarkdownLayout.topSpacing(previous: .paragraph(isStandaloneEmphasis: false), current: .heading(4)))
+
+        // Breathing rhythm values tuned for Korean/English readability alongside macOS 6pt / iOS 6.5pt line spacing.
+        XCTAssertEqual(topSibling, 7)
+        XCTAssertEqual(enterChild, 5)
+        XCTAssertEqual(exitToParent, 9)
+        XCTAssertEqual(MorphMarkdownLayout.topSpacing(previous: .paragraph(isStandaloneEmphasis: false), current: .paragraph(isStandaloneEmphasis: false)), 14)
+        XCTAssertEqual(MorphMarkdownLayout.topSpacing(previous: .paragraph(isStandaloneEmphasis: false), current: .paragraph(isStandaloneEmphasis: true)), 16)
+        XCTAssertEqual(MorphMarkdownLayout.topSpacing(previous: .paragraph(isStandaloneEmphasis: true), current: .paragraph(isStandaloneEmphasis: false)), 5)
     }
 
     func testPictureTableStacksRowsWhenItsColumnsGetTooNarrowForPictures() {
@@ -300,5 +308,162 @@ final class MorphMarkdownLayoutTests: XCTestCase {
         XCTAssertTrue(MorphMarkdownLayout.tableNeedsHorizontalScroll(columnCount: 6, availableWidth: 724))
         XCTAssertFalse(MorphMarkdownLayout.tableNeedsHorizontalScroll(columnCount: 0, availableWidth: 724))
         XCTAssertFalse(MorphMarkdownLayout.tableNeedsHorizontalScroll(columnCount: 4, availableWidth: 0))
+    }
+
+    func testCodeBlockHorizontalScrollThresholdAvoidsNestedScrollViewsForFittingCode() {
+        let shortCode = """
+        func prewarmThread(_ id: String, messages: [CodeMessage]) {
+            MorphMarkdownText.prewarm(messages: messages, tailLimit: 24, linkFiles: true)
+            print(id)
+        }
+        """
+        XCTAssertFalse(MorphMarkdownLayout.codeBlockNeedsHorizontalScroll(
+            code: shortCode,
+            fontSize: 12,
+            availableWidth: 760
+        ))
+        // Same code overflows on a narrow phone column (~340pt).
+        XCTAssertTrue(MorphMarkdownLayout.codeBlockNeedsHorizontalScroll(
+            code: shortCode,
+            fontSize: 12,
+            availableWidth: 340
+        ))
+
+        let wideCode = "let veryLongIdentifier = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""
+        XCTAssertTrue(MorphMarkdownLayout.codeBlockNeedsHorizontalScroll(
+            code: wideCode,
+            fontSize: 12,
+            availableWidth: 760
+        ))
+
+        // Wide CJK glyphs count roughly 2 columns so Korean comments/strings never clip.
+        let wideKoreanCode = "// " + String(repeating: "가나다라마바사아자차", count: 6)
+        XCTAssertTrue(MorphMarkdownLayout.codeBlockNeedsHorizontalScroll(
+            code: wideKoreanCode,
+            fontSize: 12,
+            availableWidth: 760
+        ))
+
+        XCTAssertFalse(MorphMarkdownLayout.codeBlockNeedsHorizontalScroll(
+            code: "",
+            fontSize: 12,
+            availableWidth: 760
+        ))
+        XCTAssertFalse(MorphMarkdownLayout.codeBlockNeedsHorizontalScroll(
+            code: wideCode,
+            fontSize: 12,
+            availableWidth: 0
+        ))
+    }
+
+    func testHorizontalScrollContainerSizePreservesIdealHeightAndReservesLegacyScroller() {
+        // Overflowing code block with overlay / hidden scroller keeps exact ideal height at proposed width.
+        XCTAssertEqual(
+            MorphMarkdownLayout.horizontalScrollContainerSize(
+                proposedWidth: 704,
+                idealWidth: 1988,
+                idealHeight: 152,
+                legacyHorizontalScrollerHeight: 0
+            ),
+            .init(width: 704, height: 152)
+        )
+
+        // Wide table with legacy horizontal scroller reserves scroller height so the last row is not clipped.
+        XCTAssertEqual(
+            MorphMarkdownLayout.horizontalScrollContainerSize(
+                proposedWidth: 704,
+                idealWidth: 960,
+                idealHeight: 195,
+                legacyHorizontalScrollerHeight: 17,
+                autohidesScrollers: true
+            ),
+            .init(width: 704, height: 212)
+        )
+
+        // Non-overflowing content with autohiding legacy scroller does not add dead vertical padding.
+        XCTAssertEqual(
+            MorphMarkdownLayout.horizontalScrollContainerSize(
+                proposedWidth: 760,
+                idealWidth: 640,
+                idealHeight: 120,
+                legacyHorizontalScrollerHeight: 17,
+                autohidesScrollers: true
+            ),
+            .init(width: 760, height: 120)
+        )
+        XCTAssertEqual(
+            MorphMarkdownLayout.horizontalScrollContainerSize(
+                proposedWidth: 760,
+                idealWidth: 640,
+                idealHeight: 120,
+                legacyHorizontalScrollerHeight: 17,
+                autohidesScrollers: false
+            ),
+            .init(width: 760, height: 137)
+        )
+
+        // Unspecified or infinite width proposals fall back to finite ideal width.
+        XCTAssertEqual(
+            MorphMarkdownLayout.horizontalScrollContainerSize(
+                proposedWidth: nil,
+                idealWidth: 960,
+                idealHeight: 195,
+                legacyHorizontalScrollerHeight: 17,
+                autohidesScrollers: true
+            ),
+            .init(width: 960, height: 195)
+        )
+        XCTAssertEqual(
+            MorphMarkdownLayout.horizontalScrollContainerSize(
+                proposedWidth: .infinity,
+                idealWidth: 960,
+                idealHeight: 195,
+                legacyHorizontalScrollerHeight: 17,
+                autohidesScrollers: true
+            ),
+            .init(width: 960, height: 195)
+        )
+
+        // Zero or non-finite content heights never add scroller height or propagate NaN/negatives.
+        XCTAssertEqual(
+            MorphMarkdownLayout.horizontalScrollContainerSize(
+                proposedWidth: 704,
+                idealWidth: .nan,
+                idealHeight: 0,
+                legacyHorizontalScrollerHeight: 17
+            ),
+            .init(width: 704, height: 0)
+        )
+        XCTAssertEqual(
+            MorphMarkdownLayout.horizontalScrollContainerSize(
+                proposedWidth: -10,
+                idealWidth: 500,
+                idealHeight: -5,
+                legacyHorizontalScrollerHeight: .infinity
+            ),
+            .init(width: 500, height: 0)
+        )
+    }
+
+    func testMermaidLanguageDetectionMatchesInfoStringFirstToken() {
+        XCTAssertTrue(MorphMarkdownLayout.isMermaidLanguage("mermaid"))
+        XCTAssertTrue(MorphMarkdownLayout.isMermaidLanguage("MERMAID"))
+        XCTAssertTrue(MorphMarkdownLayout.isMermaidLanguage("  Mermaid  title=flow "))
+        XCTAssertFalse(MorphMarkdownLayout.isMermaidLanguage("mermaidjs"))
+        XCTAssertFalse(MorphMarkdownLayout.isMermaidLanguage("swift"))
+        XCTAssertFalse(MorphMarkdownLayout.isMermaidLanguage("   "))
+        XCTAssertFalse(MorphMarkdownLayout.isMermaidLanguage(nil))
+    }
+
+    func testMermaidSourceJSONEncodingEscapesScriptTerminatorsAndLineSeparators() throws {
+        let raw = "flowchart TD\n  A[\"</script><!--\u{2028}\u{2029}한글\"] --> B"
+        let encoded = MorphMarkdownLayout.encodeJavaScriptStringLiteralArray(raw)
+        XCTAssertFalse(encoded.contains("</script>"))
+        XCTAssertFalse(encoded.contains("<!--"))
+        XCTAssertFalse(encoded.contains("\u{2028}"))
+        XCTAssertFalse(encoded.contains("\u{2029}"))
+        let data = try XCTUnwrap(encoded.data(using: .utf8))
+        let decoded = try JSONDecoder().decode([String].self, from: data)
+        XCTAssertEqual(decoded, [raw])
     }
 }

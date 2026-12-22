@@ -9,6 +9,32 @@ struct MorphCodeArchiveView: View {
     /// Opens a thread once the archive has closed.
     var onOpenThread: (CodeThread) -> Void
     @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            MorphCodeArchiveList(state: state, includesSnoozed: true, onOpenThread: onOpenThread)
+                .navigationTitle(L("Archive"))
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(L("Done")) { dismiss() }
+                            .font(AnymorphFonts.font(.body, weight: .emphasis))
+                    }
+                }
+        }
+        .tint(AnymorphColor.fgPrimary)
+        .frame(minWidth: 460, minHeight: 500)
+        .morphDialogHost()
+        // The sheet covers the main window's notice, so an unarchive's Undo shows over the sheet too.
+        .morphNotices(state)
+    }
+}
+
+/// Settings shows just archived sessions; the standalone archive also includes snoozed threads.
+struct MorphCodeArchiveList: View {
+    let state: MorphAppState
+    let includesSnoozed: Bool
+    let onOpenThread: (CodeThread) -> Void
+    @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var threadPendingDelete: CodeThread?
 
@@ -16,13 +42,9 @@ struct MorphCodeArchiveView: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private func projectName(for thread: CodeThread) -> String? {
-        state.codeProjects.first { $0.id == thread.projectId }?.name
-    }
-
-    private func matchesQuery(_ thread: CodeThread) -> Bool {
+    private func matchesQuery(_ thread: CodeThread, catalog: CodeCatalogIndex) -> Bool {
         guard !trimmedQuery.isEmpty else { return true }
-        let proj = projectName(for: thread)?.lowercased() ?? ""
+        let proj = catalog.projectName(for: thread)?.lowercased() ?? ""
         return thread.title.lowercased().contains(trimmedQuery)
             || proj.contains(trimmedQuery)
             || (thread.branch?.lowercased().contains(trimmedQuery) ?? false)
@@ -30,85 +52,57 @@ struct MorphCodeArchiveView: View {
 
     var body: some View {
         let _ = state.snoozeClockTick
-        NavigationStack {
-            VStack(spacing: 0) {
-                if !state.archivedCodeThreads.isEmpty || !state.snoozedCodeThreads.isEmpty {
-                    AnymorphTextField("보관함 검색", text: $query, leadingSystemImage: "magnifyingglass", appearance: .filled)
-                        .padding(.horizontal, 12)
-                        .padding(.top, 8)
-                        .padding(.bottom, 6)
-                }
-                content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        let catalog = state.codeCatalogIndex
+        let snoozed = includesSnoozed ? state.snoozedCodeThreads : []
+        let hasAny = !state.archivedCodeThreads.isEmpty || !snoozed.isEmpty
+        VStack(spacing: 0) {
+            if hasAny {
+                AnymorphTextField(L("Search archive"), text: $query, leadingSystemImage: "magnifyingglass", appearance: .filled)
+                    .padding(.horizontal, includesSnoozed ? 12 : 0)
+                    .padding(.top, includesSnoozed ? 8 : 0)
+                    .padding(.bottom, 6)
             }
-            .background(AnymorphColor.bgBase)
-            .navigationTitle("보관함")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("완료") { dismiss() }
-                        .font(AnymorphFonts.font(.body, weight: .emphasis))
-                }
-            }
+            content(archived: state.archivedCodeThreads.filter { matchesQuery($0, catalog: catalog) },
+                    snoozed: snoozed.filter { matchesQuery($0, catalog: catalog) },
+                    catalog: catalog,
+                    hasAny: hasAny)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .tint(AnymorphColor.fgPrimary)
-        #if os(macOS)
-        .frame(minWidth: 460, minHeight: 500)
-        #else
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        #endif
+        .background(AnymorphColor.bgBase)
         .morphDialog(item: $threadPendingDelete) { thread in
             MorphDialogContent.deleteCodeThread(thread, state: state)
         }
-        // The archive is a sheet on its own window: its dialog shows over the sheet.
-        .morphDialogHost()
     }
 
     @ViewBuilder
-    private var content: some View {
-        let archived = state.archivedCodeThreads.filter(matchesQuery)
-        let snoozed = state.snoozedCodeThreads.filter(matchesQuery)
-        let hasAny = !state.archivedCodeThreads.isEmpty || !state.snoozedCodeThreads.isEmpty
+    private func content(archived: [CodeThread], snoozed: [CodeThread], catalog: CodeCatalogIndex, hasAny: Bool) -> some View {
         if !hasAny {
-            VStack(spacing: 8) {
-                MorphTileIcon("archivebox", size: 40)
-                Text("보관한 스레드가 없습니다")
-                    .anymorphText(.callout, weight: .emphasis, color: AnymorphColor.fgSecondary)
-                Text("스레드를 보관하면 여기에서 다시 찾거나 목록으로 되돌릴 수 있습니다.")
-                    .anymorphText(.footnote, weight: .base, color: AnymorphColor.fgTertiary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-            }
+            MorphEmptyState(symbol: "archivebox", title: L("No archived threads"),
+                            detail: L("Archived threads appear here so you can find or unarchive them later."))
         } else if archived.isEmpty && snoozed.isEmpty {
-            VStack(spacing: 8) {
-                MorphTileIcon("magnifyingglass", size: 36)
-                Text("일치하는 스레드가 없습니다")
-                    .anymorphText(.callout, weight: .emphasis, color: AnymorphColor.fgSecondary)
-            }
+            MorphEmptyState(symbol: "magnifyingglass", title: L("No matching threads"))
         } else {
+            let listAnimToken = "\(archived.count)|\(snoozed.count)|\(archived.first?.id ?? "")|\(snoozed.first?.id ?? "")"
             List {
                 if !snoozed.isEmpty {
-                    sectionHeader("나중에 보기", count: snoozed.count)
+                    sectionHeader(L("Snoozed"), count: snoozed.count)
                     ForEach(snoozed) { thread in
-                        snoozedRow(thread)
+                        snoozedRow(thread, projectName: catalog.projectName(for: thread))
                     }
                 }
                 if !archived.isEmpty {
                     if !snoozed.isEmpty {
-                        sectionHeader("보관됨", count: archived.count)
+                        sectionHeader(L("Archived"), count: archived.count)
                     }
                     ForEach(archived) { thread in
-                        archivedRow(thread)
+                        archivedRow(thread, projectName: catalog.projectName(for: thread))
                     }
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .environment(\.defaultMinListRowHeight, 0)
-            .animation(AnymorphMotion.base, value: archived.map(\.id) + snoozed.map(\.id))
+            .animation(AnymorphMotion.base, value: listAnimToken)
         }
     }
 
@@ -128,11 +122,12 @@ struct MorphCodeArchiveView: View {
         .listRowBackground(Color.clear)
     }
 
-    private func archivedRow(_ thread: CodeThread) -> some View {
+    private func archivedRow(_ thread: CodeThread, projectName: String?) -> some View {
         let target = state.codeTarget(of: thread)
-        let project = projectName(for: thread)
+        let project = projectName
         return MorphSidebarRow(
             thread.title,
+            threadId: thread.id,
             subtitle: [project, state.codeTargetLabel(target)].compactMap { $0 }.joined(separator: " · "),
             meta: MorphPalette.listTimeLabel(thread.archiveTimestamp ?? thread.updatedAt),
             action: { onOpenThread(thread) },
@@ -144,7 +139,6 @@ struct MorphCodeArchiveView: View {
                     .frame(width: 18)
             },
             trailing: {
-                #if os(macOS)
                 Button {
                     restore(thread)
                 } label: {
@@ -155,9 +149,8 @@ struct MorphCodeArchiveView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.morphPlain)
-                .help("목록으로 되돌리기")
-                .accessibilityLabel("목록으로 되돌리기")
-                #endif
+                .help(L("Unarchive"))
+                .accessibilityLabel(L("Unarchive"))
             }
         )
         .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
@@ -167,13 +160,13 @@ struct MorphCodeArchiveView: View {
             Button {
                 restore(thread)
             } label: {
-                Label("되돌리기", systemImage: "tray.and.arrow.up")
+                Label(L("Revert"), systemImage: "tray.and.arrow.up")
             }
             .tint(AnymorphColor.swipePrimary)
             Button {
                 threadPendingDelete = thread
             } label: {
-                Label("삭제", systemImage: "trash")
+                Label(L("Remove"), systemImage: "trash")
             }
             .tint(AnymorphColor.swipeSecondary)
         }
@@ -181,33 +174,48 @@ struct MorphCodeArchiveView: View {
             Button {
                 restore(thread)
             } label: {
-                Label("목록으로 되돌리기", systemImage: "tray.and.arrow.up")
+                Label(L("Unarchive"), systemImage: "tray.and.arrow.up")
             }
             Divider()
             Button(role: .destructive) {
                 threadPendingDelete = thread
             } label: {
-                Label("삭제", systemImage: "trash")
+                Label(L("Remove"), systemImage: "trash")
             }
         }
     }
 
-    private func snoozedRow(_ thread: CodeThread) -> some View {
-        let project = projectName(for: thread)
-        let untilLabel = thread.snoozedUntil.map { MorphPalette.listTimeLabel($0) }
+    private func snoozedRow(_ thread: CodeThread, projectName: String?) -> some View {
+        let project = projectName
+        let linkedSchedule = state.codeSchedule(id: thread.snoozedScheduleId)
+        let untilLabel = (linkedSchedule?.nextRunAt ?? thread.snoozedUntil).flatMap { MorphCodeScheduledView.runTime($0) }
+            ?? thread.snoozedUntil.map { MorphPalette.listTimeLabel($0) }
+        let snoozeDetail: String
+        if let schedule = linkedSchedule {
+            if let untilLabel {
+                snoozeDetail = L("%1$@ · runs “%2$@”", untilLabel, schedule.title)
+            } else {
+                snoozeDetail = L("Runs “%@”", schedule.title)
+            }
+        } else if thread.isIndefinitelySnoozed {
+            snoozeDetail = L("Snoozed indefinitely.")
+        } else {
+            snoozeDetail = untilLabel.map { L("Snoozed until %@", $0) } ?? L("Snoozed")
+        }
         return MorphSidebarRow(
             thread.title,
-            subtitle: [project, untilLabel.map { "\($0)까지 보류" } ?? "나중에 보기"].compactMap { $0 }.joined(separator: " · "),
+            threadId: thread.id,
+            subtitle: [project, snoozeDetail].compactMap { $0 }.joined(separator: " · "),
             action: { onOpenThread(thread) },
             leading: {
-                Image(systemName: "moon.zzz")
+                Image(systemName: linkedSchedule != nil ? "clock.badge.checkmark" : "moon.zzz")
                     .symbolRenderingMode(.monochrome)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(AnymorphColor.fgSecondary)
                     .frame(width: 18)
             },
             trailing: {
-                Button("보류 해제") {
+                Button(L("Unsnooze")) {
                     unsnooze(thread)
                 }
                 .morphPill(.secondary)
@@ -220,32 +228,54 @@ struct MorphCodeArchiveView: View {
             Button {
                 unsnooze(thread)
             } label: {
-                Label("보류 해제", systemImage: "sun.max")
+                Label(L("Unsnooze"), systemImage: "sun.max")
             }
             .tint(AnymorphColor.swipePrimary)
             Button {
                 archiveFromSnooze(thread)
             } label: {
-                Label("보관", systemImage: "archivebox")
+                Label(L("Archive__v2"), systemImage: "archivebox")
             }
             .tint(AnymorphColor.swipeSecondary)
         }
         .contextMenu {
+            if let schedule = linkedSchedule {
+                Button {
+                    dismiss()
+                    Task { await state.runCodeScheduleNow(schedule) }
+                } label: {
+                    Label(L("Run Now"), systemImage: "play")
+                }
+                Button {
+                    dismiss()
+                    state.editCodeSchedule(schedule)
+                } label: {
+                    Label(L("Edit Schedule"), systemImage: "clock")
+                }
+                Divider()
+            } else {
+                Button {
+                    dismiss()
+                    state.codeSmartSnoozeThread = thread
+                } label: {
+                    Label(L("Snooze…"), systemImage: "moon.zzz")
+                }
+            }
             Button {
                 unsnooze(thread)
             } label: {
-                Label("보류 해제", systemImage: "sun.max")
+                Label(L("Unsnooze"), systemImage: "sun.max")
             }
             Button {
                 archiveFromSnooze(thread)
             } label: {
-                Label("보관", systemImage: "archivebox")
+                Label(L("Archive__v2"), systemImage: "archivebox")
             }
             Divider()
             Button(role: .destructive) {
                 threadPendingDelete = thread
             } label: {
-                Label("삭제", systemImage: "trash")
+                Label(L("Remove"), systemImage: "trash")
             }
         }
     }

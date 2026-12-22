@@ -136,7 +136,8 @@ func TestHTTPMCPDiscoveryAndCall(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "mcp.json")
 	cfgBytes, _ := json.Marshal(map[string]any{
 		"mcpServers": map[string]any{
-			"morph-web": map[string]any{"url": mcpSrv.URL},
+			"morph-web":  map[string]any{"url": mcpSrv.URL},
+			"morph-code": map[string]any{"url": mcpSrv.URL},
 		},
 	})
 	_ = os.WriteFile(cfgPath, cfgBytes, 0o600)
@@ -153,10 +154,12 @@ func TestHTTPMCPDiscoveryAndCall(t *testing.T) {
 		t.Fatalf("MCP tool call failed: %+v", out)
 	}
 
-	// Restricted network mode must skip morph-web.
+	// Restricted network mode must skip morph-web and morph-code.
 	reg2 := NewDefaultRegistry(false)
 	DiscoverAndRegisterHTTPMCP(context.Background(), reg2, cfgPath, true)
-	if _, _, exists := reg2.Get("mcp__morph-web__search_web"); exists {
-		t.Fatalf("restricted network mode must not register morph-web")
+	for _, name := range []string{"mcp__morph-web__search_web", "mcp__morph-code__search_web"} {
+		if _, _, exists := reg2.Get(name); exists {
+			t.Fatalf("restricted network mode must not register %s", name)
+		}
 	}
 }

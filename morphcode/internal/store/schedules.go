@@ -12,6 +12,11 @@ import (
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
+// NewScheduleRunID generates a unique ID for a scheduled task run before launching its turn.
+func NewScheduleRunID() string {
+	return nextID("srun")
+}
+
 // CreateSchedule stores a new scheduled task in an existing project and, for a task in a thread, an existing thread.
 // Staff routines use virtual "staff-<member>" project IDs and skip Morph Code project/thread validation.
 func (s *Store) CreateSchedule(sc model.Schedule) (model.Schedule, error) {
@@ -72,6 +77,8 @@ func (s *Store) ListSchedules(memberID string) []model.Schedule {
 }
 
 // UpdateSchedule applies mut to a copy of the task and stores it only when mut succeeds.
+// Any thread snoozed until this schedule is synchronized in the same transaction: disabling the
+// schedule unsnoozes linked threads, and rescheduling updates their snoozedUntil timestamp.
 func (s *Store) UpdateSchedule(id string, mut func(*model.Schedule) error) (model.Schedule, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -84,8 +91,48 @@ func (s *Store) UpdateSchedule(id string, mut func(*model.Schedule) error) (mode
 		return model.Schedule{}, err
 	}
 	updated.UpdatedAt = nowISO()
-	if err := s.upsertScheduleDirect(updated); err != nil {
-		return model.Schedule{}, err
+
+	var syncedThreads []model.Thread
+	for _, th := range s.state.Threads {
+		if th.SnoozedScheduleID != id {
+			continue
+		}
+		cp := *th
+		if !updated.Enabled || updated.NextRunAt == "" {
+			cp.SnoozedScheduleID = ""
+			cp.SnoozedUntil = ""
+		} else if cp.SnoozedUntil != updated.NextRunAt {
+			cp.SnoozedUntil = updated.NextRunAt
+		} else {
+			continue
+		}
+		syncedThreads = append(syncedThreads, cp)
+	}
+
+	if len(syncedThreads) == 0 {
+		if err := s.upsertScheduleDirect(updated); err != nil {
+			return model.Schedule{}, err
+		}
+	} else {
+		if err := s.runTx(func(tx *sql.Tx) error {
+			if err := upsertScheduleTx(tx, updated); err != nil {
+				return err
+			}
+			for _, th := range syncedThreads {
+				if err := upsertThreadTx(tx, th); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return model.Schedule{}, err
+		}
+		for _, th := range syncedThreads {
+			cp := th
+			s.state.Threads[th.ID] = &cp
+			s.bumpThreadRev(th.ID)
+			s.signalMemberChangedLocked(th.MemberID)
+		}
 	}
 	*sc = updated
 	s.signalChangedLocked()
@@ -98,14 +145,37 @@ func (s *Store) DeleteSchedule(id string) bool {
 	if _, ok := s.state.Schedules[id]; !ok {
 		return false
 	}
+	var syncedThreads []model.Thread
+	for _, th := range s.state.Threads {
+		if th.SnoozedScheduleID != id {
+			continue
+		}
+		cp := *th
+		cp.SnoozedScheduleID = ""
+		cp.SnoozedUntil = ""
+		syncedThreads = append(syncedThreads, cp)
+	}
 	if err := s.runTx(func(tx *sql.Tx) error {
-		_, err := tx.Exec("DELETE FROM schedules WHERE id = ?;", id)
-		return err
+		if _, err := tx.Exec("DELETE FROM schedules WHERE id = ?;", id); err != nil {
+			return err
+		}
+		for _, th := range syncedThreads {
+			if err := upsertThreadTx(tx, th); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		log.Printf("store: delete schedule %s: %v", id, err)
 		return false
 	}
 	delete(s.state.Schedules, id)
+	for _, th := range syncedThreads {
+		cp := th
+		s.state.Threads[th.ID] = &cp
+		s.bumpThreadRev(th.ID)
+		s.signalMemberChangedLocked(th.MemberID)
+	}
 	s.signalChangedLocked()
 	return true
 }
@@ -185,6 +255,109 @@ func (s *Store) RecordScheduleRun(id string, run model.ScheduleRun) (model.Sched
 	*sc = updated
 	s.signalChangedLocked()
 	return copySchedule(sc), nil
+}
+
+// WakeDueTimeSnoozes wakes non-archived threads whose pure time-based snooze (without a linked schedule)
+// has expired as of now, clearing SnoozedUntil and surfacing them in the Review queue.
+func (s *Store) WakeDueTimeSnoozes(now time.Time) []model.Thread {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	nowStr := now.UTC().Format(time.RFC3339)
+	var awakened []model.Thread
+	for _, th := range s.state.Threads {
+		if th.ArchivedAt != "" || th.SettledAt != "" {
+			continue
+		}
+		if th.SnoozedScheduleID != "" || strings.TrimSpace(th.SnoozedUntil) == "" {
+			continue
+		}
+		until, err := time.Parse(time.RFC3339, strings.TrimSpace(th.SnoozedUntil))
+		if err != nil {
+			// Also accept fractional seconds just in case a client serialized them.
+			until, err = time.Parse(time.RFC3339Nano, strings.TrimSpace(th.SnoozedUntil))
+			if err != nil {
+				continue
+			}
+		}
+		if until.After(now) {
+			continue
+		}
+		cp := *th
+		cp.SnoozedUntil = ""
+		cp.ReviewRequestedAt = nowStr
+		cp.ReviewReason = model.ReviewReasonSnoozeExpired
+		cp.ReviewScheduleID = ""
+		cp.ReviewRunID = ""
+		awakened = append(awakened, cp)
+	}
+	if len(awakened) == 0 {
+		return nil
+	}
+	if err := s.runTx(func(tx *sql.Tx) error {
+		for _, th := range awakened {
+			if err := upsertThreadTx(tx, th); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		log.Printf("store: wake due time snoozes: %v", err)
+		return nil
+	}
+	for _, th := range awakened {
+		cp := th
+		s.state.Threads[th.ID] = &cp
+		s.bumpThreadRev(th.ID)
+		s.signalMemberChangedLocked(th.MemberID)
+	}
+	s.signalChangedLocked()
+	sort.Slice(awakened, func(i, j int) bool { return awakened[i].ID < awakened[j].ID })
+	return awakened
+}
+
+// PruneCompletedSnoozeWakeups removes disabled one-shot snooze-wakeup schedules older than cutoff.
+func (s *Store) PruneCompletedSnoozeWakeups(cutoff time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ids []string
+	for _, sc := range s.state.Schedules {
+		if sc.Purpose != model.SchedulePurposeSnoozeWakeup || sc.Enabled {
+			continue
+		}
+		ts := sc.UpdatedAt
+		if ts == "" {
+			ts = sc.CreatedAt
+		}
+		t, err := time.Parse(time.RFC3339, ts)
+		if err != nil {
+			t, err = time.Parse(time.RFC3339Nano, ts)
+			if err != nil {
+				continue
+			}
+		}
+		if t.Before(cutoff) {
+			ids = append(ids, sc.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return 0
+	}
+	if err := s.runTx(func(tx *sql.Tx) error {
+		for _, id := range ids {
+			if _, err := tx.Exec("DELETE FROM schedules WHERE id = ?;", id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		log.Printf("store: prune snooze wakeup schedules: %v", err)
+		return 0
+	}
+	for _, id := range ids {
+		delete(s.state.Schedules, id)
+	}
+	s.signalChangedLocked()
+	return len(ids)
 }
 
 func copySchedule(sc *model.Schedule) model.Schedule {

@@ -6,18 +6,19 @@ import (
 	"strings"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/harness"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/router"
 )
 
-func (s *Server) handleListCustomProviders(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleListCustomProviders(w http.ResponseWriter, r *http.Request) {
 	providers := s.providers.List()
 	if providers == nil {
 		providers = []model.CustomProvider{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"providers":    providers,
-		"presets":      model.BuiltinCustomProviderPresets(),
+		"presets":      model.BuiltinCustomProviderPresetsForLang(i18n.FromContext(r.Context())),
 		"providerKeys": s.providers.BuiltinKeyStatus(),
 		"cliAvailable": harness.DetectNativeCLIAvailability(),
 	})

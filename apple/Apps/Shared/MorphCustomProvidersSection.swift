@@ -4,6 +4,7 @@ import MorphCore
 /// Orchestrator & per-provider execution harness settings for local Morph Code.
 struct MorphProviderHarnessesSection: View {
     @Bindable var state: MorphAppState
+    @State private var showsWorkerHarnessOverride = false
 
     private struct ProviderSpec: Identifiable {
         let id: String
@@ -18,6 +19,19 @@ struct MorphProviderHarnessesSection: View {
         ProviderSpec(id: "codex", title: "Codex", cliName: "codex", brand: .openai, nativeOnly: false),
         ProviderSpec(id: "agy", title: "Antigravity (Agy)", cliName: "agy", brand: .gemini, nativeOnly: true),
     ]
+
+    private var hasDivergentWorkerHarness: Bool {
+        providers.filter { !$0.nativeOnly }.contains { spec in
+            let base = (state.providerHarnesses[spec.id] ?? "morphcode").lowercased()
+            let worker = (state.workerHarnesses[spec.id] ?? "morphcode").lowercased()
+            return base != worker
+        }
+    }
+
+    /// Curated models for the Orchestrator picker.
+    private var orchestratorModelOptions: [CodeModelOption] {
+        CodeModelMenu.orchestratorOptions(in: state.availableCodeModels)
+    }
 
     private func concreteModelSections(selection: String) -> CodeModelMenu.Sections {
         let concrete = state.availableCodeModels.filter { opt in
@@ -35,54 +49,108 @@ struct MorphProviderHarnessesSection: View {
         return MorphEngine.name(for: prefix)
     }
 
+    private func cliStatusLabel(for spec: ProviderSpec) -> String {
+        #if os(macOS)
+        if let status = state.nativeCliInstallStatus[spec.id] {
+            switch status {
+            case .installing:
+                return L("Installing %@ CLI automatically…", spec.cliName)
+            case .installed:
+                return L("%@ CLI installed", spec.cliName)
+            case .failed(let message):
+                return "\(spec.cliName) CLI \(message)"
+            case .notInstalled:
+                return L("%@ CLI not installed", spec.cliName)
+            case .checking:
+                return L("Checking %@ CLI", spec.cliName)
+            }
+        }
+        #endif
+        if let installed = state.nativeCliAvailable[spec.id] {
+            return installed ? L("%@ CLI installed", spec.cliName) : L("%@ CLI not installed", spec.cliName)
+        }
+        return L("Checking %@ CLI", spec.cliName)
+    }
+
+    @ViewBuilder
+    private func localInstallActionButton(for spec: ProviderSpec) -> some View {
+        #if os(macOS)
+        if let tool = NativeCLITool(rawValue: spec.id) {
+            let status = state.nativeCliInstallStatus[spec.id]
+            let isInstalled = (status?.isInstalled ?? false) || (state.nativeCliAvailable[spec.id] == true)
+            let isInstalling = status?.isInstalling ?? false
+            if isInstalling {
+                ProgressView()
+                    .controlSize(.small)
+                    .padding(.trailing, 4)
+            } else if !isInstalled {
+                let isRetry: Bool = {
+                    if case .failed = status { return true }
+                    return false
+                }()
+                Button(isRetry ? L("Reinstall") : L("Install")) {
+                    state.installNativeCLI(tool, force: isRetry)
+                }
+                .buttonStyle(AnymorphButtonStyle(size: .inline, appearance: .light))
+            }
+        }
+        #endif
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             MorphSettingsGroup(
-                "Orchestrator",
-                footnote: "When you pick Orchestrator in the model menu, the selected model decomposes and verifies tasks and dispatches worker subagents."
+                L("Orchestrator"),
+                footnote: L("When you select Orchestrator in the model menu, the model below breaks down and verifies tasks while running subagents in parallel with the default worker model.")
             ) {
                 let isAgyOrch = state.orchestratorModel.lowercased().hasPrefix("agy/")
                 MorphSettingsRow(
-                    "Orchestrator Model",
+                    L("Orchestrator Model"),
                     detail: isAgyOrch
-                        ? "\(providerDisplayName(for: state.orchestratorModel)) · Official agy CLI (ACP)"
-                        : "\(providerDisplayName(for: state.orchestratorModel)) · morphcode Go harness"
+                        ? L("%@ · Official agy CLI + local worker MCP", providerDisplayName(for: state.orchestratorModel))
+                        : L("%@ · morphcode Go Harness", providerDisplayName(for: state.orchestratorModel))
                 ) {
                     EmptyView()
                 } trailing: {
                     let current = state.orchestratorModel
-                    let sections = concreteModelSections(selection: current)
                     MorphPopupButton(
                         CodeModelMenu.name(of: current, in: state.availableCodeModels),
                         brand: CodeModelMenu.current(current, in: state.availableCodeModels).flatMap(MorphBrand.init(codeModel:))
                             ?? MorphBrand(codeModelId: current),
                         disabled: state.isSavingProviderHarnesses,
-                        menuWidth: 300,
+                        menuWidth: 280,
                         name: "orchestrator-model"
                     ) {
-                        MorphCodeModelRows(sections: sections, selection: current) { id in
-                            guard id != current else { return }
-                            Task { await state.setOrchestratorModel(id) }
-                        }
-                        MorphCodeMoreModels(groups: sections.more, selection: current) { id in
-                            guard id != current else { return }
-                            Task { await state.setOrchestratorModel(id) }
+                        ForEach(orchestratorModelOptions) { option in
+                            let subtitle = CodeModelMenu.unavailableReason(option)
+                                ?? CodeModelMenu.purpose(option)
+                                ?? (option.detail.isEmpty ? nil : option.detail)
+                            MorphMenuItem(
+                                CodeModelMenu.name(option),
+                                subtitle: subtitle,
+                                isSelected: CodeModelMenu.isSameModel(option.id, current),
+                                isMuted: option.available == false,
+                                id: "orch-\(option.id)"
+                            ) {
+                                guard option.id != current else { return }
+                                Task { await state.setOrchestratorModel(option.id) }
+                            }
                         }
                     }
                 }
 
                 MorphSettingsRow(
-                    "Default Worker Model",
+                    L("Default Worker Model"),
                     detail: state.workerDefaultModel.isEmpty
-                        ? "Workers inherit the Orchestrator model unless overridden"
-                        : "\(providerDisplayName(for: state.workerDefaultModel)) · default model for worker subagents"
+                        ? L("Uses the same model as the orchestrator when no worker model is specified")
+                        : L("%@ · Default when no worker model is specified", providerDisplayName(for: state.workerDefaultModel))
                 ) {
                     EmptyView()
                 } trailing: {
                     let current = state.workerDefaultModel
                     let sections = concreteModelSections(selection: current)
                     let title = current.isEmpty
-                        ? "Same as Orchestrator"
+                        ? L("Same as orchestrator")
                         : CodeModelMenu.name(of: current, in: state.availableCodeModels)
                     let brand: MorphBrand? = current.isEmpty
                         ? nil
@@ -96,8 +164,8 @@ struct MorphProviderHarnessesSection: View {
                         name: "worker-default-model"
                     ) {
                         MorphMenuItem(
-                            "Same as Orchestrator",
-                            subtitle: "Use \(CodeModelMenu.name(of: state.orchestratorModel, in: state.availableCodeModels))",
+                            L("Same as orchestrator"),
+                            subtitle: L("Use the orchestrator model (%@)", CodeModelMenu.name(of: state.orchestratorModel, in: state.availableCodeModels)),
                             isSelected: current.isEmpty,
                             id: "worker-inherit"
                         ) {
@@ -123,22 +191,22 @@ struct MorphProviderHarnessesSection: View {
                 if !workerEfforts.isEmpty {
                     let selectedWorkerEffort = CodeReasoningEffort(rawValue: state.workerEffort)
                     MorphSettingsRow(
-                        "Worker Effort",
+                        L("Worker Effort"),
                         detail: selectedWorkerEffort == nil
-                            ? "Follows the composer's selected reasoning effort"
-                            : "Fixed at \(selectedWorkerEffort!.label) for worker subagents"
+                            ? L("Follows the orchestrator's Effort setting from the thread composer")
+                            : L("Fixed to %@ when running worker subagents", selectedWorkerEffort!.label)
                     ) {
                         EmptyView()
                     } trailing: {
                         MorphPopupButton(
-                            selectedWorkerEffort?.label ?? "Same as Orchestrator",
+                            selectedWorkerEffort?.label ?? L("Same as orchestrator"),
                             disabled: state.isSavingProviderHarnesses,
                             menuWidth: 268,
                             name: "worker-effort"
                         ) {
                             MorphMenuItem(
-                                "Same as Orchestrator",
-                                subtitle: "Inherit effort from the thread composer",
+                                L("Same as orchestrator"),
+                                subtitle: L("Apply the Effort selected in the thread composer to workers"),
                                 isSelected: selectedWorkerEffort == nil,
                                 id: "worker-effort-inherit"
                             ) {
@@ -149,7 +217,7 @@ struct MorphProviderHarnessesSection: View {
                             ForEach(workerEfforts) { level in
                                 MorphMenuItem(
                                     level.label,
-                                    tag: level == .medium ? MorphMenuTag("Recommended") : nil,
+                                    tag: level == .medium ? MorphMenuTag(L("Recommended")) : nil,
                                     isSelected: selectedWorkerEffort == level,
                                     id: "worker-effort-\(level.rawValue)"
                                 ) {
@@ -160,32 +228,99 @@ struct MorphProviderHarnessesSection: View {
                         }
                     }
                 }
+            }
 
+            MorphSettingsGroup(
+                L("Provider Execution Mode"),
+                footnote: L("For Claude and Codex, choose between the default morphcode runtime (no external CLI) or the official native CLI. Antigravity always runs via the official agy CLI. Workers inherit these defaults unless overridden below.")
+            ) {
                 ForEach(providers) { spec in
-                    let workerMode: CodeProviderHarnessMode = spec.nativeOnly
+                    let currentMode: CodeProviderHarnessMode = spec.nativeOnly
                         ? .native
                         : (CodeProviderHarnessMode(
-                            rawValue: (state.workerHarnesses[spec.id] ?? "morphcode").lowercased()
+                            rawValue: (state.providerHarnesses[spec.id] ?? "morphcode").lowercased()
                         ) ?? .morphcode)
-                    let cliInstalled = state.nativeCliAvailable[spec.id]
-                    let cliLabel: String = {
-                        if let installed = cliInstalled {
-                            return installed ? "\(spec.cliName) CLI installed" : "\(spec.cliName) CLI not found"
+                    let cliState = cliStatusLabel(for: spec)
+                    let statusDetail: String = {
+                        if spec.nativeOnly {
+                            return L("Official %1$@ CLI (fixed) · %2$@", spec.cliName, cliState)
                         }
-                        return "Checking \(spec.cliName) CLI"
+                        if currentMode == .morphcode {
+                            return L("Built-in morphcode Go Harness · %@", cliState)
+                        }
+                        return L("Official %1$@ CLI proxy · %2$@", spec.cliName, cliState)
                     }()
-                    let detail = spec.nativeOnly
-                        ? "Worker: official \(spec.cliName) CLI (ACP) · \(cliLabel)"
-                        : (workerMode == .morphcode
-                            ? "Worker: built-in morphcode Go harness · \(cliLabel)"
-                            : "Worker: official \(spec.cliName) CLI · \(cliLabel)")
 
-                    MorphSettingsRow("\(spec.title) Worker", detail: detail) {
+                    MorphSettingsRow(spec.title, detail: statusDetail) {
                         MorphServiceIcon(brand: spec.brand)
                     } trailing: {
-                        if spec.nativeOnly {
-                            AnymorphBadge("Native CLI")
-                        } else {
+                        HStack(spacing: 8) {
+                            localInstallActionButton(for: spec)
+                            AnymorphSegmentControl(
+                                items: CodeProviderHarnessMode.allCases,
+                                selection: Binding(
+                                    get: { currentMode },
+                                    set: { newMode in
+                                        guard !spec.nativeOnly, newMode != currentMode else { return }
+                                        Task {
+                                            await state.setProviderHarness(
+                                                provider: spec.id,
+                                                mode: newMode,
+                                                syncWorker: !showsWorkerHarnessOverride
+                                            )
+                                        }
+                                    }
+                                ),
+                                label: { $0.label }
+                            )
+                            .opacity(spec.nativeOnly ? 0.55 : 1)
+                            .disabled(spec.nativeOnly || state.isSavingProviderHarnesses)
+                        }
+                    }
+                }
+
+                MorphSettingsRow(
+                    L("Override Worker Execution Mode"),
+                    detail: showsWorkerHarnessOverride
+                        ? L("Use a separate execution mode for orchestrator workers only")
+                        : L("When off, workers use the provider execution mode above")
+                ) {
+                    EmptyView()
+                } trailing: {
+                    Toggle(
+                        L("Override Worker Execution Mode"),
+                        isOn: Binding(
+                            get: { showsWorkerHarnessOverride },
+                            set: { enabled in
+                                withAnimation(AnymorphMotion.base) {
+                                    showsWorkerHarnessOverride = enabled
+                                }
+                                if !enabled && hasDivergentWorkerHarness {
+                                    Task {
+                                        await state.syncWorkerHarnessesToProviders()
+                                    }
+                                }
+                            }
+                        )
+                    )
+                    .toggleStyle(AnymorphSwitchStyle())
+                    .labelsHidden()
+                    .disabled(state.isSavingProviderHarnesses)
+                }
+
+                if showsWorkerHarnessOverride {
+                    ForEach(providers.filter { !$0.nativeOnly }) { spec in
+                        let workerMode: CodeProviderHarnessMode = CodeProviderHarnessMode(
+                            rawValue: (state.workerHarnesses[spec.id] ?? "morphcode").lowercased()
+                        ) ?? .morphcode
+                        let cliLabel = cliStatusLabel(for: spec)
+                        let detail = workerMode == .morphcode
+                            ? L("Worker: morphcode Go Harness · %@", cliLabel)
+                            : L("Worker: Official %1$@ CLI subagent · %2$@", spec.cliName, cliLabel)
+
+                        MorphSettingsRow(L("%@ Worker", spec.title), detail: detail) {
+                            MorphServiceIcon(brand: spec.brand)
+                        } trailing: {
                             AnymorphSegmentControl(
                                 items: CodeProviderHarnessMode.allCases,
                                 selection: Binding(
@@ -204,62 +339,17 @@ struct MorphProviderHarnessesSection: View {
                     }
                 }
             }
-
-            MorphSettingsGroup(
-                "Default Provider Harness",
-                footnote: "Choose whether Claude and Codex run through morphcode's built-in Go harness (zero external CLI dependency) or their official local CLI. Antigravity (Agy) runs exclusively via the official local agy CLI (ACP)."
-            ) {
-                ForEach(providers) { spec in
-                    let currentMode: CodeProviderHarnessMode = spec.nativeOnly
-                        ? .native
-                        : (CodeProviderHarnessMode(
-                            rawValue: (state.providerHarnesses[spec.id] ?? "morphcode").lowercased()
-                        ) ?? .morphcode)
-                    let cliInstalled = state.nativeCliAvailable[spec.id]
-                    let cliState: String = {
-                        if let installed = cliInstalled {
-                            return installed ? "\(spec.cliName) CLI installed" : "\(spec.cliName) CLI not found"
-                        }
-                        return "Checking \(spec.cliName) CLI"
-                    }()
-                    let statusDetail = spec.nativeOnly
-                        ? "Official \(spec.cliName) CLI (ACP) · \(cliState)"
-                        : (currentMode == .morphcode
-                            ? "Built-in morphcode Go harness · \(cliState)"
-                            : "Official \(spec.cliName) CLI · \(cliState)")
-
-                    MorphSettingsRow(spec.title, detail: statusDetail) {
-                        MorphServiceIcon(brand: spec.brand)
-                    } trailing: {
-                        if spec.nativeOnly {
-                            AnymorphBadge("Native CLI")
-                        } else {
-                            AnymorphSegmentControl(
-                                items: CodeProviderHarnessMode.allCases,
-                                selection: Binding(
-                                    get: { currentMode },
-                                    set: { newMode in
-                                        guard newMode != currentMode else { return }
-                                        Task {
-                                            await state.setProviderHarness(provider: spec.id, mode: newMode)
-                                        }
-                                    }
-                                ),
-                                label: { $0.label }
-                            )
-                            .disabled(state.isSavingProviderHarnesses)
-                        }
-                    }
-                }
-            }
         }
         .task {
             await state.loadProviderHarnesses()
+            if hasDivergentWorkerHarness {
+                showsWorkerHarnessOverride = true
+            }
         }
     }
 }
 
-/// Dynamic Custom Provider management section (OpenRouter, Venice, Groq, xAI, Ollama, Anthropic-compatible, etc.).
+/// Dynamic Custom Provider management section (OpenRouter, Groq, xAI, Ollama, Anthropic-compatible, etc.).
 struct MorphCustomProvidersSection: View {
     @Bindable var state: MorphAppState
 
@@ -275,9 +365,9 @@ struct MorphCustomProvidersSection: View {
     var body: some View {
         MorphSettingsGroup(
             "Custom Model Providers",
-            footnote: "Add any OpenAI- or Anthropic-compatible endpoint (OpenRouter, Ollama, Groq, xAI, Venice, or self-hosted gateways) to use with morphcode's full toolset."
+            footnote: "Add any OpenAI- or Anthropic-compatible endpoint (OpenRouter, Ollama, Groq, xAI, or self-hosted gateways) to use with morphcode's full toolset."
         ) {
-            Button(showsAddForm ? "Close" : "Add Provider") {
+            Button(showsAddForm ? L("Close") : L("Add Provider")) {
                 withAnimation(AnymorphMotion.base) {
                     showsAddForm.toggle()
                 }
@@ -291,7 +381,7 @@ struct MorphCustomProvidersSection: View {
             if state.customProviders.isEmpty {
                 MorphSettingsRow(
                     "No custom providers configured",
-                    detail: "Add OpenRouter, Ollama, xAI, Groq, or any OpenAI/Anthropic-compatible endpoint."
+                    detail: L("Add OpenRouter, Ollama, xAI, Groq, or any OpenAI/Anthropic-compatible endpoint.")
                 ) {
                     MorphServiceIcon("cpu")
                 } trailing: {
@@ -301,7 +391,7 @@ struct MorphCustomProvidersSection: View {
                 ForEach(state.customProviders) { provider in
                     MorphSettingsRow(
                         provider.name,
-                        detail: "\(provider.id) · \(provider.protocolKind.label) · \(provider.models?.count ?? 0) models · \(provider.baseUrl)"
+                        detail: L("%1$@ · %2$@ · %3$@ models · %4$@", provider.id, provider.protocolKind.label, provider.models?.count ?? 0, provider.baseUrl)
                     ) {
                         if let brand = MorphBrand(provider: provider.id) {
                             MorphServiceIcon(brand: brand)
@@ -310,12 +400,12 @@ struct MorphCustomProvidersSection: View {
                         }
                     } trailing: {
                         HStack(spacing: 6) {
-                            Button("Discover Models") {
+                            Button(L("Discover Models")) {
                                 Task { await state.discoverCustomProviderModels(id: provider.id) }
                             }
                             .anymorphButton(size: .inline, appearance: .secondary)
 
-                            Button("Remove") {
+                            Button(L("Remove")) {
                                 Task { await state.deleteCustomProvider(id: provider.id) }
                             }
                             .anymorphButton(size: .inline, appearance: .ghost)
@@ -346,23 +436,23 @@ struct MorphCustomProvidersSection: View {
 
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Provider ID")
+                    Text(L("Provider ID"))
                         .anymorphText(.caption, color: AnymorphColor.fgSecondary)
-                    TextField("e.g. openrouter, ollama", text: $providerId)
+                    TextField(L("e.g. openrouter, ollama"), text: $providerId)
                         .textFieldStyle(.plain)
                         .anymorphInputSurface()
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Display Name")
+                    Text(L("Display Name"))
                         .anymorphText(.caption, color: AnymorphColor.fgSecondary)
-                    TextField("e.g. OpenRouter", text: $providerName)
+                    TextField(L("e.g. OpenRouter"), text: $providerName)
                         .textFieldStyle(.plain)
                         .anymorphInputSurface()
                 }
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Protocol")
+                Text(L("Protocol"))
                     .anymorphText(.caption, color: AnymorphColor.fgSecondary)
                 AnymorphSegmentControl(
                     items: CustomProviderProtocol.allCases,
@@ -372,7 +462,7 @@ struct MorphCustomProvidersSection: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Base URL")
+                Text(L("Base URL"))
                     .anymorphText(.caption, color: AnymorphColor.fgSecondary)
                 TextField("https://openrouter.ai/api/v1", text: $baseURL)
                     .textFieldStyle(.plain)
@@ -380,7 +470,7 @@ struct MorphCustomProvidersSection: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("API Key (optional for local Ollama)")
+                Text(L("API Key (optional for local Ollama)"))
                     .anymorphText(.caption, color: AnymorphColor.fgSecondary)
                 SecureField("sk-...", text: $apiKey)
                     .textFieldStyle(.plain)
@@ -388,16 +478,16 @@ struct MorphCustomProvidersSection: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Model IDs (comma-separated · leave empty to auto-discover via /models)")
+                Text(L("Model IDs (comma-separated · leave empty to auto-discover via /models)"))
                     .anymorphText(.caption, color: AnymorphColor.fgSecondary)
-                TextField("e.g. anthropic/claude-sonnet-4, google/gemini-2.5-pro", text: $modelsCSV)
+                TextField(L("e.g. anthropic/claude-sonnet-4, google/gemini-2.5-pro"), text: $modelsCSV)
                     .textFieldStyle(.plain)
                     .anymorphInputSurface()
             }
 
             HStack {
                 Spacer()
-                Button(isSaving ? "Saving…" : "Save") {
+                Button(isSaving ? L("Saving…") : L("Save")) {
                     Task { await submitForm() }
                 }
                 .anymorphButton(size: .md, appearance: .solid)

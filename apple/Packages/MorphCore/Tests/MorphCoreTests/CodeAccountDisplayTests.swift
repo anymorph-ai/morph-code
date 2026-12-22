@@ -3,6 +3,10 @@ import XCTest
 @testable import MorphCore
 
 final class CodeAccountDisplayTests: XCTestCase {
+    override func invokeTest() {
+        MorphLocalization.withLanguage(.en) { super.invokeTest() }
+    }
+
     private func account(
         _ id: String,
         provider: String = "claude",
@@ -44,7 +48,6 @@ final class CodeAccountDisplayTests: XCTestCase {
         XCTAssertTrue(account("a", provider: "claude").hasQuotaWindows)
         XCTAssertTrue(account("a", provider: "codex").hasQuotaWindows)
         XCTAssertFalse(account("a", provider: "deepseek").hasQuotaWindows)
-        XCTAssertFalse(account("a", provider: "venice").hasQuotaWindows)
     }
 
     func testReadingMarksOnlyAccountsThatTrailThePool() throws {

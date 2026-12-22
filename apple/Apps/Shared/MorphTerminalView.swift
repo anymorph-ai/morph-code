@@ -34,6 +34,31 @@ enum MorphTerminalPalette {
     static let defaultBackground = dynamic(lightHex: 0xFFFFFF, darkHex: 0x000000)
     static let unfocusedCursor = dynamic(lightHex: 0x161616, lightAlpha: 0.28, darkHex: 0xFAFAFA, darkAlpha: 0.32)
     static let markedTextBackground = dynamic(lightHex: 0xA4A4A4, lightAlpha: 0.22, darkHex: 0xA4A4A4, darkAlpha: 0.22)
+    #if os(macOS)
+    static let selectionBackground: MorphTerminalPlatformColor = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if isDark {
+            return hexColor(
+                MorphTextSelectionStyle.dark.terminalBackground.hex,
+                alpha: CGFloat(MorphTextSelectionStyle.dark.terminalBackground.alpha)
+            )
+        }
+        var resolved = AnymorphColor.nsTextSelectionBackground
+        appearance.performAsCurrentDrawingAppearance {
+            if let srgb = AnymorphColor.nsTextSelectionBackground.usingColorSpace(.sRGB) {
+                resolved = srgb
+            }
+        }
+        return resolved
+    }
+    #else
+    static let selectionBackground = dynamic(
+        lightHex: MorphTextSelectionStyle.light.terminalBackground.hex,
+        lightAlpha: CGFloat(MorphTextSelectionStyle.light.terminalBackground.alpha),
+        darkHex: MorphTextSelectionStyle.dark.terminalBackground.hex,
+        darkAlpha: CGFloat(MorphTextSelectionStyle.dark.terminalBackground.alpha)
+    )
+    #endif
 
     private static let base16: [MorphTerminalPlatformColor] = (0..<16).map { index in
         dynamic(lightHex: lightBase16[index], darkHex: darkBase16[index])
@@ -287,6 +312,7 @@ public struct MorphTerminalView: View {
         MorphTerminalSurface(
             lines: state.codeTerminalStyledLines[key] ?? [],
             fallbackText: state.codeTerminalOutputs[key] ?? "",
+            revision: state.codeTerminalRevisionByKey[key] ?? 0,
             cursor: state.codeTerminalCursorByKey[key],
             isRunning: state.codeTerminalSessions[key]?.running == true,
             decorations: MorphTerminalDecorations(
@@ -336,7 +362,45 @@ struct MorphTerminalDecorations: Equatable {
     var activeSearchMatchIndex: Int = 0
     var links: [TerminalLinkMatch] = []
 
+    /// Pre-indexed lookups keyed by `lineIndex` so touch line rendering runs in O(1) instead of O(M + K).
+    let matchesByLine: [Int: [(match: TerminalSearchMatch, isActive: Bool)]]
+    let linksByLine: [Int: [(index: Int, link: TerminalLinkMatch)]]
+
     static let none = MorphTerminalDecorations()
+
+    init(
+        searchMatches: [TerminalSearchMatch] = [],
+        activeSearchMatchIndex: Int = 0,
+        links: [TerminalLinkMatch] = []
+    ) {
+        self.searchMatches = searchMatches
+        self.activeSearchMatchIndex = activeSearchMatchIndex
+        self.links = links
+        if searchMatches.isEmpty {
+            self.matchesByLine = [:]
+        } else {
+            var map: [Int: [(match: TerminalSearchMatch, isActive: Bool)]] = [:]
+            for (index, match) in searchMatches.enumerated() {
+                map[match.lineIndex, default: []].append((match, index == activeSearchMatchIndex))
+            }
+            self.matchesByLine = map
+        }
+        if links.isEmpty {
+            self.linksByLine = [:]
+        } else {
+            var map: [Int: [(index: Int, link: TerminalLinkMatch)]] = [:]
+            for (index, link) in links.enumerated() {
+                map[link.lineIndex, default: []].append((index, link))
+            }
+            self.linksByLine = map
+        }
+    }
+
+    static func == (lhs: MorphTerminalDecorations, rhs: MorphTerminalDecorations) -> Bool {
+        lhs.searchMatches == rhs.searchMatches
+            && lhs.activeSearchMatchIndex == rhs.activeSearchMatchIndex
+            && lhs.links == rhs.links
+    }
 
     var activeMatch: TerminalSearchMatch? {
         searchMatches.indices.contains(activeSearchMatchIndex) ? searchMatches[activeSearchMatchIndex] : nil
@@ -344,13 +408,15 @@ struct MorphTerminalDecorations: Equatable {
 
     /// Matches and links on one line, for the touch terminal that draws line by line.
     func matches(onLine lineIndex: Int) -> [(match: TerminalSearchMatch, isActive: Bool)] {
-        searchMatches.enumerated().compactMap { index, match in
-            match.lineIndex == lineIndex ? (match, index == activeSearchMatchIndex) : nil
-        }
+        matchesByLine[lineIndex] ?? []
+    }
+
+    func indexedLinks(onLine lineIndex: Int) -> [(index: Int, link: TerminalLinkMatch)] {
+        linksByLine[lineIndex] ?? []
     }
 
     func links(onLine lineIndex: Int) -> [TerminalLinkMatch] {
-        links.filter { $0.lineIndex == lineIndex }
+        (linksByLine[lineIndex] ?? []).map(\.link)
     }
 }
 
@@ -366,6 +432,7 @@ enum MorphTerminalHighlight {
 struct MorphTerminalSurface: View {
     let lines: [TerminalStyledLine]
     let fallbackText: String
+    var revision: Int = 0
     let cursor: CodeTerminalCursorState?
     let isRunning: Bool
     var decorations: MorphTerminalDecorations = .none
@@ -385,6 +452,7 @@ struct MorphTerminalSurface: View {
             #if os(macOS)
             MorphInteractiveTerminalRepresentable(
                 lines: display,
+                revision: revision,
                 cursor: isRunning ? cursor : nil,
                 decorations: decorations,
                 mouseTrackingMode: isRunning ? mouseTrackingMode : .none,
@@ -398,6 +466,7 @@ struct MorphTerminalSurface: View {
             #else
             MorphTerminalTouchView(
                 lines: display,
+                revision: revision,
                 cursor: isRunning ? cursor : nil,
                 isRunning: isRunning,
                 decorations: decorations,
@@ -408,7 +477,7 @@ struct MorphTerminalSurface: View {
             )
             #endif
             if display.isEmpty {
-                Text(isRunning ? "Waiting for shell output…" : "Starting interactive terminal…")
+                Text(isRunning ? L("Waiting for shell output…") : L("Preparing interactive terminal…"))
                     .anymorphText(.caption, weight: .base, color: AnymorphColor.fgTertiary, monospaced: true)
                     .padding(12)
                     .allowsHitTesting(false)
@@ -490,6 +559,7 @@ final class MorphInteractiveTerminalNSView: NSTextView {
     private var markedBuffer = ""
     private var pressedMouseButton: Int?
     private var scrollRemainder: CGFloat = 0
+    private let cursorGuard = MorphMacTextViewCursorGuard()
 
     static let linkIndexKey = NSAttributedString.Key("MorphTerminalLinkIndex")
 
@@ -634,11 +704,37 @@ final class MorphInteractiveTerminalNSView: NSTextView {
         }
     }
 
-    override func resetCursorRects() {
-        super.resetCursorRects()
-        if mouseTrackingMode != .none {
-            addCursorRect(visibleRect, cursor: .arrow)
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            cursorGuard.reset()
         }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func addCursorRect(_ rect: NSRect, cursor object: NSCursor) {
+        // Legacy cursor rects ignore same-window SwiftUI overlays; cursorUpdate + mouseMoved enforce hit-testing.
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        cursorGuard.handleCursorUpdate(
+            in: self,
+            event: event,
+            overrideCursor: mouseTrackingMode != .none ? .arrow : nil
+        ) { super.cursorUpdate(with: $0) }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        cursorGuard.handleMouseMoved(
+            in: self,
+            event: event,
+            overrideCursor: mouseTrackingMode != .none ? .arrow : nil,
+            callSuperCursorUpdate: { super.cursorUpdate(with: $0) },
+            callSuperMouseMoved: { super.mouseMoved(with: $0) }
+        )
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        cursorGuard.handleMouseExited(in: self, event: event) { super.mouseExited(with: $0) }
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -736,6 +832,7 @@ final class MorphInteractiveTerminalNSView: NSTextView {
 
 struct MorphInteractiveTerminalRepresentable: NSViewRepresentable {
     let lines: [TerminalStyledLine]
+    let revision: Int
     let cursor: CodeTerminalCursorState?
     let decorations: MorphTerminalDecorations
     let mouseTrackingMode: TerminalMouseMode
@@ -773,9 +870,9 @@ struct MorphInteractiveTerminalRepresentable: NSViewRepresentable {
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.lineFragmentPadding = 0
-        textView.selectedTextAttributes = [.backgroundColor: MorphTerminalPalette.dynamic(lightHex: 0xA4A4A4, lightAlpha: 0.32, darkHex: 0xA4A4A4, darkAlpha: 0.32)]
+        textView.selectedTextAttributes = [.backgroundColor: MorphTerminalPalette.selectionBackground]
         textView.insertionPointColor = .clear
-        textView.setAccessibilityLabel("Terminal")
+        textView.setAccessibilityLabel(L("Terminal"))
 
         scrollView.documentView = textView
         coordinator.scrollView = scrollView
@@ -791,7 +888,7 @@ struct MorphInteractiveTerminalRepresentable: NSViewRepresentable {
         scrollView.onSizeChange = { [weak coordinator] in coordinator?.scheduleResize() }
         applyOptions(to: textView, coordinator: coordinator)
 
-        coordinator.render(lines: lines, cursor: cursor, decorations: decorations, force: true)
+        coordinator.render(lines: lines, revision: revision, cursor: cursor, decorations: decorations, force: true)
         DispatchQueue.main.async { [weak coordinator, weak textView, weak scrollView] in
             guard let textView, let scrollView, !scrollView.isHidden, let window = textView.window else { return }
             window.makeFirstResponder(textView)
@@ -812,7 +909,7 @@ struct MorphInteractiveTerminalRepresentable: NSViewRepresentable {
                 textView.window?.makeFirstResponder(nil)
             }
         }
-        context.coordinator.render(lines: lines, cursor: cursor, decorations: decorations, force: false)
+        context.coordinator.render(lines: lines, revision: revision, cursor: cursor, decorations: decorations, force: false)
     }
 
     private func applyOptions(to textView: MorphInteractiveTerminalNSView, coordinator: Coordinator) {
@@ -840,6 +937,7 @@ struct MorphInteractiveTerminalRepresentable: NSViewRepresentable {
         var onOpenLink: (@MainActor (TerminalLinkMatch) -> Void)?
 
         private var lastLines: [TerminalStyledLine] = []
+        private var lastRevision: Int = -1
         private var lastCursor: CodeTerminalCursorState?
         private var lastDecorations: MorphTerminalDecorations = .none
         private var focused = false
@@ -863,13 +961,13 @@ struct MorphInteractiveTerminalRepresentable: NSViewRepresentable {
         func setFocused(_ value: Bool) {
             guard focused != value else { return }
             focused = value
-            render(lines: lastLines, cursor: lastCursor, decorations: lastDecorations, force: true)
+            render(lines: lastLines, revision: lastRevision, cursor: lastCursor, decorations: lastDecorations, force: true)
         }
 
         func setMarkedText(_ value: String) {
             guard markedText != value else { return }
             markedText = value
-            render(lines: lastLines, cursor: lastCursor, decorations: lastDecorations, force: true)
+            render(lines: lastLines, revision: lastRevision, cursor: lastCursor, decorations: lastDecorations, force: true)
         }
 
         func activateLink(at index: Int) {
@@ -893,22 +991,23 @@ struct MorphInteractiveTerminalRepresentable: NSViewRepresentable {
             return (min(column + 1, maxColumn), min(row, maxRow))
         }
 
-        func render(lines: [TerminalStyledLine], cursor: CodeTerminalCursorState?, decorations: MorphTerminalDecorations, force: Bool) {
+        func render(lines: [TerminalStyledLine], revision: Int, cursor: CodeTerminalCursorState?, decorations: MorphTerminalDecorations, force: Bool) {
             guard let textView, let scrollView, let storage = textView.textStorage else { return }
-            if !force, lines == lastLines, cursor == lastCursor, decorations == lastDecorations { return }
+            let sameLines = (revision > 0 && revision == lastRevision) || (revision == 0 && lines == lastLines)
+            if !force, sameLines, cursor == lastCursor, decorations == lastDecorations { return }
             let activeMatchChanged = decorations.activeMatch != lastDecorations.activeMatch
                 || decorations.searchMatches.isEmpty != lastDecorations.searchMatches.isEmpty
             lastLines = lines
+            lastRevision = revision
             lastCursor = cursor
             lastDecorations = decorations
 
             let wasAtBottom = isAtBottom(scrollView)
             let savedSelection = textView.selectedRanges
             let built = build(lines: lines, cursor: cursor)
-            let highlighted = NSMutableAttributedString(attributedString: built.text)
-            let activeRange = decorate(highlighted, lineStarts: built.lineStarts, decorations: decorations)
+            let activeRange = decorate(built.text, lineStarts: built.lineStarts, decorations: decorations)
             storage.beginEditing()
-            storage.setAttributedString(highlighted)
+            storage.setAttributedString(built.text)
             storage.endEditing()
             textView.cursorCharacterIndex = built.cursorIndex
 
@@ -971,7 +1070,7 @@ struct MorphInteractiveTerminalRepresentable: NSViewRepresentable {
             return visible.maxY >= doc.frame.height - lineHeight * 1.5
         }
 
-        private func build(lines: [TerminalStyledLine], cursor: CodeTerminalCursorState?) -> (text: NSAttributedString, cursorIndex: Int, lineStarts: [Int]) {
+        private func build(lines: [TerminalStyledLine], cursor: CodeTerminalCursorState?) -> (text: NSMutableAttributedString, cursorIndex: Int, lineStarts: [Int]) {
             let out = NSMutableAttributedString()
             var lineStarts: [Int] = []
             let cursorLine = MorphTerminalLayout.cursorLineIndex(lines: lines, cursor: cursor)
@@ -1055,6 +1154,7 @@ struct MorphInteractiveTerminalRepresentable: NSViewRepresentable {
 /// Touch terminal: styled ANSI lines, a command field, and a key row for Esc, Tab, Ctrl+C, arrows and Clear.
 struct MorphTerminalTouchView: View {
     let lines: [TerminalStyledLine]
+    var revision: Int = 0
     let cursor: CodeTerminalCursorState?
     let isRunning: Bool
     var decorations: MorphTerminalDecorations = .none
@@ -1063,10 +1163,10 @@ struct MorphTerminalTouchView: View {
     let onResize: @MainActor (Int, Int) -> Void
     let onClear: @MainActor () -> Void
 
-    @State private var draft = ""
     @State private var isAtBottom = true
     @State private var grid: MorphTerminalGrid = MorphTerminalGrid(cols: 0, rows: 0)
-    @FocusState private var fieldFocused: Bool
+    @State private var focusToken = 0
+    @State private var fieldFocused = false
 
     private static let font = UIFont.monospacedSystemFont(ofSize: MorphTerminalSurface.fontSize, weight: .regular)
     private static let cellWidth: CGFloat = ("W" as NSString).size(withAttributes: [.font: font]).width
@@ -1099,7 +1199,7 @@ struct MorphTerminalTouchView: View {
                     } action: { _, atBottom in
                         isAtBottom = atBottom
                     }
-                    .onChange(of: lines) { _, _ in
+                    .onChange(of: revision) { _, _ in
                         if isAtBottom, decorations.activeMatch == nil { proxy.scrollTo("terminal-end", anchor: .bottom) }
                     }
                     .onChange(of: decorations.activeMatch) { _, match in
@@ -1110,7 +1210,7 @@ struct MorphTerminalTouchView: View {
                         openTappedLink(url)
                         return .handled
                     })
-                    .onTapGesture { fieldFocused = true }
+                    .onTapGesture { focusToken &+= 1 }
                 }
                 .onAppear { updateGrid(geo.size) }
                 .onChange(of: geo.size) { _, size in updateGrid(size) }
@@ -1123,7 +1223,12 @@ struct MorphTerminalTouchView: View {
             }
 
             keyRow
-            inputRow
+            MorphTerminalTouchInputRow(
+                isRunning: isRunning,
+                focusToken: focusToken,
+                onFocusChange: { fieldFocused = $0 },
+                onInput: onInput
+            )
         }
     }
 
@@ -1164,6 +1269,9 @@ struct MorphTerminalTouchView: View {
 
     /// Underlines the line's links and highlights its search matches, by UTF-16 range.
     private func decorate(_ out: inout AttributedString, lineIndex: Int) {
+        let lineLinks = decorations.indexedLinks(onLine: lineIndex)
+        let lineMatches = decorations.matches(onLine: lineIndex)
+        guard !lineLinks.isEmpty || !lineMatches.isEmpty else { return }
         let plain = String(out.characters)
         func range(location: Int, length: Int) -> Range<AttributedString.Index>? {
             let utf16 = plain.utf16
@@ -1173,12 +1281,12 @@ struct MorphTerminalTouchView: View {
             guard let start = AttributedString.Index(lower, within: out), let end = AttributedString.Index(upper, within: out) else { return nil }
             return start..<end
         }
-        for (index, link) in decorations.links.enumerated() where link.lineIndex == lineIndex {
+        for (index, link) in lineLinks {
             guard let linkRange = range(location: link.utf16Location, length: link.utf16Length) else { continue }
             out[linkRange].underlineStyle = .single
             out[linkRange].link = URL(string: "\(Self.linkScheme)://\(index)")
         }
-        for (match, isActive) in decorations.matches(onLine: lineIndex) {
+        for (match, isActive) in lineMatches {
             guard let matchRange = range(location: match.utf16Location, length: match.utf16Length) else { continue }
             out[matchRange].backgroundColor = Color(uiColor: isActive ? MorphTerminalHighlight.activeMatch : MorphTerminalHighlight.match)
             if isActive { out[matchRange].foregroundColor = Color(uiColor: MorphTerminalHighlight.activeMatchForeground) }
@@ -1196,7 +1304,7 @@ struct MorphTerminalTouchView: View {
                 keyButton("↓") { onInput("\u{1B}[B") }
                 keyButton("←") { onInput("\u{1B}[D") }
                 keyButton("→") { onInput("\u{1B}[C") }
-                keyButton("Clear") { onClear() }
+                keyButton(L("Clear")) { onClear() }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
@@ -1221,11 +1329,23 @@ struct MorphTerminalTouchView: View {
         .disabled(!isRunning)
     }
 
-    private var inputRow: some View {
+}
+
+/// Isolates iOS terminal command input state so keystrokes never re-evaluate the terminal `LazyVStack`.
+private struct MorphTerminalTouchInputRow: View {
+    let isRunning: Bool
+    let focusToken: Int
+    let onFocusChange: (Bool) -> Void
+    let onInput: @MainActor (String) -> Void
+
+    @State private var draft = ""
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
         HStack(spacing: 6) {
             Text("$")
                 .anymorphText(.callout, weight: .strong, color: AnymorphColor.fgTertiary, monospaced: true)
-            TextField("명령어 입력 (Return으로 실행)", text: $draft)
+            TextField(L("Enter command (Return to run)"), text: $draft)
                 .textFieldStyle(.plain)
                 .font(AnymorphFonts.font(.footnote, weight: .base, monospaced: true))
                 .foregroundStyle(AnymorphColor.fgPrimary)
@@ -1243,6 +1363,12 @@ struct MorphTerminalTouchView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(AnymorphColor.bgGrouped)
+        .onChange(of: focusToken) { _, _ in
+            fieldFocused = true
+        }
+        .onChange(of: fieldFocused) { _, focused in
+            onFocusChange(focused)
+        }
     }
 
     private func submit() {

@@ -491,11 +491,11 @@ final class URLSessionTransportParityTests: XCTestCase {
         XCTAssertEqual(skills.map(\.id), ["global:review"])
         XCTAssertTrue(requested("https://stub.morph.test/v1/code/skills?projectId=p1"))
         StubURLProtocol.responses["/v1/code/skills/review"] = (200, #"{"skill":\#(skill)}"#)
-        let saved = try await transport.saveCodeSkill(name: "review", description: "PR 검토", content: "# Review", projectId: nil)
+        let saved = try await transport.saveCodeSkill(slug: "review", description: "PR 검토", body: "# Review", content: "# Review")
         XCTAssertEqual(saved.content, "# Review")
         XCTAssertEqual(try body("/v1/code/skills/review")["content"] as? String, "# Review")
-        try await transport.deleteCodeSkill(name: "review", projectId: "p1")
-        XCTAssertTrue(requested("https://stub.morph.test/v1/code/skills/review?projectId=p1"))
+        try await transport.deleteCodeSkill(slug: "review")
+        XCTAssertTrue(requested("https://stub.morph.test/v1/code/skills/review"))
 
         let config = ##"{"agentsMd":"# 규칙","agentsMdPath":"~/AGENTS.md","mcpServers":[{"name":"linear","transport":"http","url":"https://mcp.linear.app","enabled":true}]}"##
         StubURLProtocol.responses["/v1/code/harness/config"] = (200, #"{"config":\#(config)}"#)

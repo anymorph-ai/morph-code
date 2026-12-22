@@ -1,5 +1,7 @@
 package model
 
+import "github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
+
 // CustomProviderProtocol specifies the wire API spoken by a user-registered provider.
 type CustomProviderProtocol string
 
@@ -18,7 +20,7 @@ type CustomModelSpec struct {
 }
 
 // CustomProvider defines any user-configured OpenAI- or Anthropic-compatible LLM endpoint
-// (OpenRouter, AI/ML API, Venice, Groq, xAI, Together, Ollama, vLLM, Z.AI, Kimi, Mistral, corporate gateways).
+// (OpenRouter, AI/ML API, Groq, xAI, Together, Ollama, vLLM, Z.AI, Kimi, Mistral, self-hosted gateways).
 type CustomProvider struct {
 	ID        string                 `json:"id"`
 	Name      string                 `json:"name"`
@@ -45,6 +47,11 @@ type ProviderPreset struct {
 
 // BuiltinCustomProviderPresets returns curated presets for quick setup in Morph Settings / CLI.
 func BuiltinCustomProviderPresets() []ProviderPreset {
+	return BuiltinCustomProviderPresetsForLang(i18n.DefaultLang)
+}
+
+// BuiltinCustomProviderPresetsForLang returns curated presets with labels localized for lang.
+func BuiltinCustomProviderPresetsForLang(lang i18n.Lang) []ProviderPreset {
 	return []ProviderPreset{
 		{
 			ID: "openrouter", Name: "OpenRouter", Protocol: ProtocolOpenAIChat,
@@ -63,14 +70,6 @@ func BuiltinCustomProviderPresets() []ProviderPreset {
 				{ID: "openai/gpt-5.6-sol", Name: "AI/ML API · GPT-5.6 Sol", ContextWindow: 1_050_000, Reasoning: true},
 				{ID: "google/gemini-3.8-flash", Name: "AI/ML API · Gemini 3.8 Flash", ContextWindow: 1_048_576},
 				{ID: "moonshot/kimi-k2-7-code", Name: "AI/ML API · Kimi K2.7 Code", ContextWindow: 262_144},
-			},
-		},
-		{
-			ID: "venice", Name: "Venice AI", Protocol: ProtocolOpenAIChat,
-			BaseURL: "https://api.venice.ai/api/v1", RequiresKey: true,
-			DefaultModels: []CustomModelSpec{
-				{ID: "qwen3-coder-480b-a35b-instruct", Name: "Venice · Qwen3 Coder", ContextWindow: 262_144},
-				{ID: "llama-3.3-70b", Name: "Venice · Llama 3.3 70B", ContextWindow: 128_000},
 			},
 		},
 		{
@@ -111,7 +110,7 @@ func BuiltinCustomProviderPresets() []ProviderPreset {
 			},
 		},
 		{
-			ID: "ollama", Name: "Ollama (로컬)", Protocol: ProtocolOpenAIChat,
+			ID: "ollama", Name: i18n.Pick(lang, "Ollama (로컬)", "Ollama (Local)"), Protocol: ProtocolOpenAIChat,
 			BaseURL: "http://127.0.0.1:11434/v1", RequiresKey: false,
 			DefaultModels: []CustomModelSpec{
 				{ID: "qwen2.5-coder:32b", Name: "Ollama · Qwen 2.5 Coder 32B", ContextWindow: 65_536},

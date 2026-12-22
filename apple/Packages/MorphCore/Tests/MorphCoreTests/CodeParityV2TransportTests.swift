@@ -173,6 +173,24 @@ final class CodeParityV2TransportTests: XCTestCase {
         XCTAssertTrue(handoff.available)
     }
 
+    func testSideChatOpensHiddenAndContinuesAsThread() async throws {
+        let sideJSON = #"{"id":"t2","projectId":"p1","memberId":"aaron","parentThreadId":"t1","kind":"side","title":"Side Chat","model":"m","provider":"codex","executionTarget":"local","accessMode":"plan","status":"idle","unreadCount":0,"createdAt":"x","updatedAt":"y"}"#
+        ParityStubURLProtocol.responses["/v1/code/threads/t1/side"] = (201, #"{"thread":\#(sideJSON)}"#)
+        let side = try await transport.createCodeSideChat(threadId: "t1", model: nil, effort: .high)
+        XCTAssertTrue(side.isSideChat)
+        XCTAssertEqual(side.parentThreadId, "t1")
+        XCTAssertEqual(try last.method, "POST")
+        XCTAssertEqual(try jsonBody().keys.sorted(), ["reasoningEffort"])
+        XCTAssertEqual(try jsonBody()["reasoningEffort"] as? String, "high")
+
+        let promoted = #"{"id":"t2","projectId":"p1","memberId":"aaron","parentThreadId":"t1","title":"Why? (Side Chat)","model":"m","provider":"codex","executionTarget":"local","status":"idle","unreadCount":0,"createdAt":"x","updatedAt":"y"}"#
+        ParityStubURLProtocol.responses["/v1/code/threads/t2/promote"] = (200, #"{"thread":\#(promoted),"messages":[{"id":"m1","threadId":"t2","role":"user","content":"Why?","createdAt":"x"}]}"#)
+        let res = try await transport.promoteCodeSideChat(threadId: "t2")
+        XCTAssertFalse(res.thread.isSideChat)
+        XCTAssertEqual(res.messages.map(\.content), ["Why?"])
+        XCTAssertEqual(try last.url.path, "/v1/code/threads/t2/promote")
+    }
+
     func testPlanApprovalCarriesTheAccessModeAndClearContext() async throws {
         ParityStubURLProtocol.responses["/v1/code/approvals/a1/decide"] = (200, approvalJSON)
         let decided = try await transport.decideCodeApproval(

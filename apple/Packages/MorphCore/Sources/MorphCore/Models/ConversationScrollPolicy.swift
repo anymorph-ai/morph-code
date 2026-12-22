@@ -46,6 +46,8 @@ public struct ConversationScrollPolicy: Equatable, Sendable {
         case none
         case jumpToBottom
         case animateToBottom
+        case jumpToTop
+        case animateToTop
     }
 
     /// Within this distance of the bottom the view rests on the latest message. Absorbs rounding and bounce.
@@ -66,6 +68,9 @@ public struct ConversationScrollPolicy: Equatable, Sendable {
     public private(set) var animateScrollUntil: Date = .distantPast
     public private(set) var activeSubmitAnimationUntil: Date = .distantPast
     public private(set) var suppressFollowUntil: Date = .distantPast
+    /// Short window after opening or switching conversations during which non-interactive layout growth
+    /// (e.g. WebKit height measurement or LazyVStack row materialization) must not disengage bottom-following.
+    public private(set) var initialSettleUntil: Date = .distantPast
     public private(set) var isHistoryPrependInProgress: Bool = false
     public private(set) var lastAnimatedTargetBottom: Double?
     public private(set) var lastMetrics: Metrics?
@@ -78,14 +83,31 @@ public struct ConversationScrollPolicy: Equatable, Sendable {
         return lastMetrics.distanceFromBottom > Self.bottomTolerance
     }
 
+    /// True when iOS `ScrollView` should synchronously keep its bottom edge anchored across container/inset/content
+    /// size changes (safe-area settling on `NavigationStack` push, composer height, async hydration, streaming).
+    /// Disarms when the member scrolls away, during history prepend, or while an animated prompt-submit glide is
+    /// waiting/running so the submit spring glides smoothly instead of snapping.
+    public func shouldAnchorSizeChangesToBottom(now: Date = Date(), reduceMotion: Bool) -> Bool {
+        guard followsLatest,
+              !isHistoryPrependInProgress,
+              now >= suppressFollowUntil else {
+            return false
+        }
+        if !reduceMotion && (now < animateScrollUntil || now < activeSubmitAnimationUntil) {
+            return false
+        }
+        return true
+    }
+
     public init() {}
 
     /// Switching to another conversation always lands on its latest message immediately.
-    public mutating func conversationChanged() -> Command {
+    public mutating func conversationChanged(now: Date = Date(), settleWindow: TimeInterval = 0.75) -> Command {
         followsLatest = true
         animateScrollUntil = .distantPast
         activeSubmitAnimationUntil = .distantPast
         suppressFollowUntil = .distantPast
+        initialSettleUntil = now.addingTimeInterval(max(0, settleWindow))
         isHistoryPrependInProgress = false
         lastAnimatedTargetBottom = nil
         lastMetrics = nil
@@ -105,6 +127,7 @@ public struct ConversationScrollPolicy: Equatable, Sendable {
             followsLatest = false
             animateScrollUntil = .distantPast
             activeSubmitAnimationUntil = .distantPast
+            initialSettleUntil = .distantPast
             lastAnimatedTargetBottom = nil
             pendingBottomSettleRetries = 0
         } else {
@@ -117,6 +140,7 @@ public struct ConversationScrollPolicy: Equatable, Sendable {
         followsLatest = false
         animateScrollUntil = .distantPast
         activeSubmitAnimationUntil = .distantPast
+        initialSettleUntil = .distantPast
         lastAnimatedTargetBottom = nil
         pendingBottomSettleRetries = 0
         suppressFollowUntil = max(suppressFollowUntil, now.addingTimeInterval(duration))
@@ -162,6 +186,29 @@ public struct ConversationScrollPolicy: Equatable, Sendable {
         lastAnimatedTargetBottom = nil
         pendingBottomSettleRetries = reduceMotion ? Self.maxBottomSettleRetries : 0
         return reduceMotion ? .jumpToBottom : .animateToBottom
+    }
+
+    /// Jumps to the top edge of the conversation (e.g. macOS ⌘↑), disengaging bottom-following immediately
+    /// so streaming growth or layout settles never drag the viewport back down.
+    /// No-ops on non-scrollable conversations so future messages continue following automatically.
+    public mutating func jumpToTopRequested(
+        now: Date = Date(),
+        reduceMotion: Bool,
+        suppressDuration: TimeInterval = 0.35
+    ) -> Command {
+        if let last = lastMetrics,
+           last.visibleTop <= Self.motionEpsilon,
+           last.distanceFromBottom <= Self.bottomTolerance {
+            return .none
+        }
+        followsLatest = false
+        animateScrollUntil = .distantPast
+        activeSubmitAnimationUntil = .distantPast
+        initialSettleUntil = .distantPast
+        lastAnimatedTargetBottom = nil
+        pendingBottomSettleRetries = 0
+        suppressFollowUntil = max(suppressFollowUntil, now.addingTimeInterval(suppressDuration))
+        return reduceMotion ? .jumpToTop : .animateToTop
     }
 
     /// Checks whether the viewport still needs a snap to the bottom after a deferred settle tick
@@ -226,30 +273,39 @@ public struct ConversationScrollPolicy: Equatable, Sendable {
             return .none
         }
 
-        if new.distanceFromBottom <= Self.bottomTolerance {
+        if isUserInteracting && moved < -Self.motionEpsilon {
+            // The member actively scrolled upward (including from within `bottomTolerance` or bottom overscroll):
+            // stop following immediately and cancel any submit glide.
+            followsLatest = false
+            animateScrollUntil = .distantPast
+            activeSubmitAnimationUntil = .distantPast
+            initialSettleUntil = .distantPast
+            lastAnimatedTargetBottom = nil
+            pendingBottomSettleRetries = 0
+        } else if new.distanceFromBottom <= Self.bottomTolerance {
             followsLatest = true
             pendingBottomSettleRetries = 0
-        } else if isUserInteracting && moved < -Self.motionEpsilon {
-            // The member actively scrolled upward: stop following immediately and cancel any submit glide.
-            followsLatest = false
-            animateScrollUntil = .distantPast
-            activeSubmitAnimationUntil = .distantPast
-            lastAnimatedTargetBottom = nil
-            pendingBottomSettleRetries = 0
         } else if moved < -Self.motionEpsilon && !canClampUpward && !isProgrammaticAnimating {
-            // Upward jump not caused by upward layout clamping (e.g. Find, discrete mouse wheel during streaming).
-            followsLatest = false
-            animateScrollUntil = .distantPast
-            activeSubmitAnimationUntil = .distantPast
-            lastAnimatedTargetBottom = nil
-            pendingBottomSettleRetries = 0
+            let isNonInteractiveInitialLayoutDrift = contentChanged && now < initialSettleUntil
+            if !isNonInteractiveInitialLayoutDrift {
+                // Upward jump not caused by upward layout clamping (e.g. Find, discrete mouse wheel during streaming).
+                followsLatest = false
+                animateScrollUntil = .distantPast
+                activeSubmitAnimationUntil = .distantPast
+                initialSettleUntil = .distantPast
+                lastAnimatedTargetBottom = nil
+                pendingBottomSettleRetries = 0
+            }
         } else if moved > Self.motionEpsilon && new.distanceFromBottom < Self.resumeSlack {
             followsLatest = true
         }
 
+        // Never snap to bottom while the member is actively touching or coasting on the trackpad/touchscreen;
+        // once interaction finishes, `settleIfNeeded` catches up if `followsLatest` is still true.
+        guard !isUserInteracting else { return .none }
+
         let shouldRetrySettle = !layoutChanged
             && !isInitialGeometry
-            && !isUserInteracting
             && !isProgrammaticAnimating
             && pendingBottomSettleRetries > 0
         guard (layoutChanged || isInitialGeometry || shouldRetrySettle), followsLatest else { return .none }

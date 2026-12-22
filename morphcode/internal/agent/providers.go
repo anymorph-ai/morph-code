@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,8 +13,11 @@ import (
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
-// ProviderClient dispatches streaming LLM completions directly to configured upstream APIs
-// (Anthropic Messages, OpenAI Responses, DeepSeek / OpenAI-compatible, and custom providers).
+const maxSSEScannerBytes = 16 * 1024 * 1024 // 16 MiB max single SSE event line
+
+// ProviderClient dispatches streaming LLM completions to all 4 Morph Code providers
+// (Anthropic Claude, OpenAI Codex Responses, Google Antigravity CCA, DeepSeek Chat Completions)
+// through morphcode's local PassthroughProxy.
 type ProviderClient struct {
 	HTTPClient *http.Client
 }
@@ -74,17 +79,68 @@ func classifyHTTPError(provider model.Provider, resp *http.Response) *ProviderEr
 	if msg == "" {
 		msg = resp.Status
 	}
-	rateLimited := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == 529
-	retryable := rateLimited || resp.StatusCode == http.StatusInternalServerError ||
-		resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable ||
-		resp.StatusCode == http.StatusGatewayTimeout
+	code := resp.StatusCode
+	rateLimited := code == http.StatusTooManyRequests || code == 529
+	unavailable := code == http.StatusBadGateway || code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout || (code >= 520 && code <= 524)
+	retryable := rateLimited || unavailable || code == http.StatusInternalServerError ||
+		code == http.StatusRequestTimeout || code == 525 || code == 526
+	payloadTooLarge := code == http.StatusRequestEntityTooLarge || IsPayloadTooLargeMessage(msg)
+	contextOverflow := payloadTooLarge || IsContextOverflowMessage(msg)
+	invalidThinkingSig := code == http.StatusBadRequest && IsInvalidThinkingSignatureMessage(msg)
 	return &ProviderError{
-		Provider:        provider,
-		StatusCode:      resp.StatusCode,
-		Message:         msg,
-		RateLimited:     rateLimited,
-		ContextOverflow: IsContextOverflowMessage(msg),
-		Retryable:       retryable,
+		Provider:                 provider,
+		StatusCode:               code,
+		Message:                  msg,
+		RateLimited:              rateLimited,
+		ContextOverflow:          contextOverflow,
+		PayloadTooLarge:          payloadTooLarge,
+		InvalidThinkingSignature: invalidThinkingSig,
+		Retryable:                retryable,
+		UpstreamUnavailable:      unavailable,
+	}
+}
+
+// classifyTransportError wraps non-canceled HTTP transport and SSE stream read failures into a
+// structured ProviderError so RunLoop can safely retry pre-output disconnects (connection reset,
+// unexpected EOF, header timeouts, HTTP/2 resets) while leaving caller cancellation and
+// deterministic buffer overflows untouched.
+func classifyTransportError(ctx context.Context, provider model.Provider, op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if errors.Is(err, bufio.ErrTooLong) {
+		return &ProviderError{
+			Provider:   provider,
+			StatusCode: http.StatusBadGateway,
+			Message:    fmt.Sprintf("%s: stream event exceeded %d-byte buffer limit", op, maxSSEScannerBytes),
+			Retryable:  false,
+		}
+	}
+	lower := strings.ToLower(err.Error())
+	unavailable := strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "no such host")
+	return &ProviderError{
+		Provider:            provider,
+		StatusCode:          http.StatusBadGateway,
+		Message:             fmt.Sprintf("%s: %v", op, err),
+		Retryable:           true,
+		UpstreamUnavailable: unavailable,
+	}
+}
+
+func setMorphProxyHeaders(h http.Header, req LLMRequest) {
+	if req.MemberID != "" {
+		h.Set("X-Morph-Member", req.MemberID)
+	}
+	if req.ThreadID != "" {
+		h.Set("X-Morph-Thread", req.ThreadID)
 	}
 }
 

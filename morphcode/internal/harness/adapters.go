@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/anymorph-ai/morph-code/morphcode/internal/agent"
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/router"
 )
@@ -81,11 +82,15 @@ type TurnRequest struct {
 	BaseURL             string
 	APIKey              string
 	Headers             map[string]string
+	ResolveEndpoint     func(provider model.Provider, customID string) (router.EndpointConfig, error)
 	DataRoot            string
 	MCPConfigPath       string
 	// HistorySummary is the thread's conversation before this request. An adapter puts it in front of the
 	// prompt only when it starts a new provider session for the thread, after an edit, a restart or a handoff.
-	HistorySummary  string
+	HistorySummary string
+	// HistoryImages are user-attached images from earlier messages in the thread. An adapter attaches them
+	// before req.Images only when it starts a new provider session for the thread, mirroring HistorySummary.
+	HistoryImages   []model.ImageInput
 	ApprovalHandler ApprovalHandlerFunc
 	// ApprovalFeedbackHandler is ApprovalHandler with the member's feedback, such as the reason for a denial.
 	// Adapters prefer it when set.
@@ -106,6 +111,18 @@ type TurnRequest struct {
 	PluginsLocalThread string
 	PluginsExpiresAt   time.Time
 	PluginsRevision    string
+	// WorkerMCPURL and WorkerMCPToken attach morphcode's loopback `morph-worker` MCP server on official-CLI turns.
+	WorkerMCPURL   string
+	WorkerMCPToken string
+	// Local auto-memory loopback MCP wiring shared across harnesses.
+	MemoryMCPURL   string
+	MemoryMCPToken string
+	// Native Morph Swarm loopback MCP server wiring shared across harnesses.
+	SwarmMCPURL   string
+	SwarmMCPToken string
+	// Native Morph Figma Desktop bridge loopback MCP server wiring shared across harnesses.
+	FigmaMCPURL   string
+	FigmaMCPToken string
 	// NetworkSandbox is the user's network mode for the agent: inherit, restricted or open.
 	NetworkSandbox string
 	// AutoCompactEnabled and AutoCompactTokens mirror the user's harness auto-compaction settings so the
@@ -120,27 +137,74 @@ type TurnRequest struct {
 	// or "native" (official provider CLI).
 	ProviderHarnesses map[string]string
 	// IsOrchestrator marks a turn triggered via the selectable "orchestrator" model.
-	IsOrchestrator     bool
+	IsOrchestrator bool
+	// Unattended marks a scheduled/background turn where no user is watching interactively to answer questions.
+	Unattended         bool
 	OrchestratorModel  string
 	WorkerDefaultModel string
 	WorkerEffort       model.ReasoningEffort
 	WorkerHarnesses    map[string]string
+	// ExtraWorkerModels carries live AGY and enabled custom-provider models for pre-flight worker model validation.
+	ExtraWorkerModels []WorkerModelEntry
 	// DispatchWorker is injected by Orchestrator so morphcode's subagent tool can spawn local worker turns.
 	DispatchWorker func(ctx context.Context, req TurnRequest) (*TurnResult, error)
+	// WorkerEmit receives live stream events when DispatchWorker runs a subagent turn.
+	WorkerEmit EmitFunc
+	// SubagentRecorder creates a hidden read-only ThreadKindSubagent child thread for delegated subagents.
+	SubagentRecorder SubagentRecorder
+	// OnSubagentLinked notifies the parent turn as soon as a subagent thread is created for a tool call.
+	OnSubagentLinked SubagentLinkFunc
 	// ScheduleOps connects morphcode's built-in schedule_create / schedule_list / schedule_delete tools
 	// directly to the daemon's unified persistent scheduler.
 	ScheduleOps agent.ScheduleOps
+	// RenameThread renames this turn's thread (built-in `rename_thread` tool and the `morph-worker` MCP copy).
+	RenameThread func(ctx context.Context, title string) (string, error)
+	// ThreadOps reads the user's other threads (`read_thread` / `list_threads`).
+	ThreadOps   agent.ThreadOps
+	StartThread agent.ThreadStarter
+	// OpenPreview starts or reuses the managed lightweight preview runtime and opens the Preview sidebar.
+	OpenPreview agent.PreviewOpener
 	// ProjectEnv holds the project's configured environment variables at turn start.
 	// ProjectEnvProvider, when set, fetches the live map before every command so values synced mid-turn take effect immediately.
 	ProjectEnv         map[string]string
 	ProjectEnvProvider func() map[string]string
-	// SystemPromptOverride optionally overrides the default system prompt.
+	// IsStaff is kept false in local Morph Code (reserved for tool scoping checks).
+	IsStaff              bool
 	SystemPromptOverride string
+	// SideChat marks a side chat's turn: its provider session is a throwaway copy of the parent's, which an adapter
+	// keeps out of the provider's own history where it can (Codex ephemeral threads).
+	SideChat bool
+	// IsSubagent marks a resumed subagent child turn: it cannot start threads or spawn nested subagents/workers.
+	IsSubagent bool
 	// UseExclusiveMCP tells turnMCPConfig to expose ONLY ExclusiveMCPServers.
 	UseExclusiveMCP     bool
 	ExclusiveMCPServers []MCPServerSpec
+	// IsInternalMemory marks a background memory consolidation turn running in read-only isolated mode.
+	IsInternalMemory bool
+	// GlobalInstructions carries resolved global AGENTS.md/GEMINI.md rules across all harnesses.
+	GlobalInstructions       string
+	GlobalInstructionsSource string
+	// IncludeAmbientHomeSkills allows the embedded Go harness to include ~/.codex/skills, ~/.claude/skills, and ~/.agents/skills.
+	IncludeAmbientHomeSkills bool
+	MemorySummaryPrompt      string
+	MemoryReadOnly           bool
+	MemoryDisabled           bool
+	MemoryTeamOnly           bool
+	MemoryPrefetchHints      string
+	DisableCodexNativeMemory bool
+	DisableClaudeAutoMemory  bool
 	// SaveProjectEnv persists one or more project-scoped env vars.
 	SaveProjectEnv func(values map[string]string, source string) error
+	// WaitPreTurnSnapshot blocks until the asynchronous pre-turn workspace checkpoint snapshot settles.
+	WaitPreTurnSnapshot func()
+	// ForceFreshSession prevents reusing a cached per-thread worker session.
+	ForceFreshSession bool
+	// EphemeralSession runs the turn in an isolated one-off session without reading or persisting cached state.
+	EphemeralSession bool
+	// AutoContext carries thread history for Auto model routing when ModelID is "auto".
+	AutoContext *AutoRouteContext
+	// AutoDecision records the resolved Pareto Auto routing decision for this turn (read-only subagent offload).
+	AutoDecision *model.AutoRoutingDecision
 }
 
 func (r TurnRequest) currentProjectEnv() map[string]string {
@@ -177,11 +241,15 @@ func CodexSandboxAndPolicy(mode model.AccessMode) (sandbox string, approvalPolic
 }
 
 type TurnResult struct {
-	ResponseText    string
-	EstimatedTokens int64
-	ActualModelID   string
-	SessionTitle    string
-	RateLimited     bool
+	ResponseText         string
+	EstimatedTokens      int64
+	ActualModelID        string
+	Provider             model.Provider
+	SessionTitle         string
+	RateLimited          bool
+	ToolSteps            int
+	ReadOnlyToolSteps    int
+	CompletedToolSummary string
 	// SessionID is the provider session the turn ran in.
 	SessionID string
 	// Usage is the turn's token usage with the thread's context size after it, when the provider reported it.
@@ -191,6 +259,7 @@ type TurnResult struct {
 	PlanApprovedClearContext bool
 	ApprovedPlan             string
 	TargetAccessMode         model.AccessMode
+	AutoDecision             *model.AutoRoutingDecision
 }
 
 type EmitFunc func(ev model.StreamEvent)
@@ -218,10 +287,15 @@ type SessionResetter interface {
 // PromptWithHistory puts the earlier conversation in front of a request, for a provider session that starts
 // without it.
 func PromptWithHistory(history, prompt string) string {
+	return PromptWithHistoryCtx(context.Background(), history, prompt)
+}
+
+// PromptWithHistoryCtx puts the earlier conversation in front of a request using the language in ctx.
+func PromptWithHistoryCtx(ctx context.Context, history, prompt string) string {
 	if strings.TrimSpace(history) == "" {
 		return prompt
 	}
-	return "[이전 대화]\n" + history + "\n\n[요청]\n" + prompt
+	return i18n.Tf(ctx, "[이전 대화]\n%s\n\n[요청]\n%s", "[Previous Conversation]\n%s\n\n[Request]\n%s", history, prompt)
 }
 
 // JSONRPCClient drives a persistent warm child process (such as `codex app-server`)
@@ -525,21 +599,43 @@ const PluginsMCPModeHeader = "X-Morph-MCP-Mode"
 
 const pluginRefreshMargin = 2 * time.Hour
 
-// pluginBinding tracks the MCP configuration revision a warm Codex thread connected with.
+// pluginBinding tracks the MCP configuration revision a warm Codex or Agy session connected with.
 type pluginBinding struct {
-	expiresAt time.Time
-	revision  string
+	expiresAt      time.Time
+	revision       string
+	workerEnabled  bool
+	memoryEnabled  bool
+	memoryReadOnly bool
+	memoryTeamOnly bool
+	swarmEnabled   bool
+	figmaEnabled   bool
+	figmaReadOnly  bool
 }
 
 func pluginBindingOf(req TurnRequest) pluginBinding {
 	return pluginBinding{
-		expiresAt: req.PluginsExpiresAt,
-		revision:  req.PluginsRevision,
+		expiresAt:      req.PluginsExpiresAt,
+		revision:       req.PluginsRevision,
+		workerEnabled:  isWorkerMCPActive(req),
+		memoryEnabled:  !req.IsStaff && !req.IsInternalMemory && req.MemoryMCPURL != "" && req.MemoryMCPToken != "",
+		memoryReadOnly: req.MemoryReadOnly || req.AccessMode == model.AccessPlan,
+		memoryTeamOnly: req.MemoryTeamOnly,
+		swarmEnabled:   !req.IsStaff && !req.IsInternalMemory && req.SwarmMCPURL != "" && req.SwarmMCPToken != "",
+		figmaEnabled:   isFigmaMCPActive(req),
+		figmaReadOnly:  isFigmaMCPActive(req) && req.AccessMode == model.AccessPlan,
 	}
 }
 
 func pluginsStale(current pluginBinding, req TurnRequest) bool {
-	if current.revision != req.PluginsRevision {
+	next := pluginBindingOf(req)
+	if current.revision != next.revision ||
+		current.workerEnabled != next.workerEnabled ||
+		current.memoryEnabled != next.memoryEnabled ||
+		current.memoryReadOnly != next.memoryReadOnly ||
+		current.memoryTeamOnly != next.memoryTeamOnly ||
+		current.swarmEnabled != next.swarmEnabled ||
+		current.figmaEnabled != next.figmaEnabled ||
+		current.figmaReadOnly != next.figmaReadOnly {
 		return true
 	}
 	if req.PluginsToken == "" {
@@ -582,8 +678,11 @@ func turnMCPConfig(req TurnRequest) (mcpFileFormat, error) {
 		}
 		return parsed, nil
 	}
+	hasInternalMCP := req.PluginsToken != "" || isWorkerMCPActive(req) || isFigmaMCPActive(req) ||
+		(req.MemoryMCPURL != "" && req.MemoryMCPToken != "") ||
+		(req.SwarmMCPURL != "" && req.SwarmMCPToken != "")
 	raw, err := os.ReadFile(req.MCPConfigPath)
-	if err != nil && !(errors.Is(err, os.ErrNotExist) && req.PluginsToken != "") {
+	if err != nil && !(errors.Is(err, os.ErrNotExist) && hasInternalMCP) {
 		return parsed, err
 	}
 	if err == nil {
@@ -603,6 +702,45 @@ func turnMCPConfig(req TurnRequest) (mcpFileFormat, error) {
 			Type:    "http",
 			URL:     req.PluginsURL,
 			Headers: headers,
+		}
+	}
+	if isWorkerMCPActive(req) {
+		parsed.MCPServers[WorkerMCPServerName] = mcpServerEntry{
+			Type:    "http",
+			URL:     req.WorkerMCPURL,
+			Headers: map[string]string{"Authorization": "Bearer " + req.WorkerMCPToken},
+		}
+	}
+	if !req.IsStaff && !req.IsInternalMemory && req.MemoryMCPURL != "" && req.MemoryMCPToken != "" {
+		hdrs := map[string]string{"Authorization": "Bearer " + req.MemoryMCPToken}
+		if req.MemoryReadOnly || req.AccessMode == model.AccessPlan {
+			hdrs[MemoryMCPReadOnlyHeader] = "true"
+		}
+		if req.MemoryTeamOnly {
+			hdrs[MemoryMCPTeamOnlyHeader] = "true"
+		}
+		parsed.MCPServers[MemoryMCPServerName] = mcpServerEntry{
+			Type:    "http",
+			URL:     req.MemoryMCPURL,
+			Headers: hdrs,
+		}
+	}
+	if !req.IsStaff && !req.IsInternalMemory && req.SwarmMCPURL != "" && req.SwarmMCPToken != "" {
+		parsed.MCPServers[SwarmMCPServerName] = mcpServerEntry{
+			Type:    "http",
+			URL:     req.SwarmMCPURL,
+			Headers: map[string]string{"Authorization": "Bearer " + req.SwarmMCPToken},
+		}
+	}
+	if isFigmaMCPActive(req) {
+		hdrs := map[string]string{"Authorization": "Bearer " + req.FigmaMCPToken}
+		if req.AccessMode == model.AccessPlan {
+			hdrs[FigmaMCPReadOnlyHeader] = "true"
+		}
+		parsed.MCPServers[FigmaMCPServerName] = mcpServerEntry{
+			Type:    "http",
+			URL:     req.FigmaMCPURL,
+			Headers: hdrs,
 		}
 	}
 	return parsed, nil
@@ -1073,6 +1211,7 @@ func (c *CodexAppServerAdapter) handleCodexNotification(w *warmCodexWorker, meth
 	nowTS := time.Now().UTC().Format(time.RFC3339)
 	var emitEv *model.StreamEvent
 	var emitExtra *model.StreamEvent
+	var emitMore []model.StreamEvent
 
 	switch method {
 	case "item/agentMessage/delta", "item/plan/delta":
@@ -1165,7 +1304,7 @@ func (c *CodexAppServerAdapter) handleCodexNotification(w *warmCodexWorker, meth
 				tb := &model.TurnBlock{
 					ID:     "blk-compact-" + sanitizeIdentifier(itemID),
 					Kind:   model.BlockCompaction,
-					Title:  "컨텍스트 압축 중",
+					Title:  i18n.T(state.ctx, "컨텍스트 압축 중", "Compacting context"),
 					Status: "running",
 					Compaction: &model.CompactionMeta{
 						Trigger:   "auto",
@@ -1235,7 +1374,7 @@ func (c *CodexAppServerAdapter) handleCodexNotification(w *warmCodexWorker, meth
 				tb := &model.TurnBlock{
 					ID:     id,
 					Kind:   model.BlockCompaction,
-					Title:  "컨텍스트 압축됨",
+					Title:  i18n.T(state.ctx, "컨텍스트 압축됨", "Context compacted"),
 					Status: "ok",
 					Compaction: &model.CompactionMeta{
 						Trigger:   "auto",
@@ -1260,6 +1399,26 @@ func (c *CodexAppServerAdapter) handleCodexNotification(w *warmCodexWorker, meth
 				}
 				state.toolBlocks[tb.ToolCallID] = tb
 				emitEv = codexStepEvent(tb, mtid, nowTS)
+				if tb.Status != "error" && tb.ToolKind != model.ToolKindRead {
+					imgs := extractToolResultImages(ic.Item["result"])
+					if len(imgs) == 0 {
+						imgs = extractToolResultImages(ic.Item["content"])
+					}
+					for idx, img := range imgs {
+						imgBlk := makeInlineImageBlock(
+							fmt.Sprintf("blk-img-%s-%d", sanitizeIdentifier(tb.ToolCallID), idx),
+							tb.Title,
+							img.MimeType,
+							img.Data,
+						)
+						emitMore = append(emitMore, model.StreamEvent{
+							Type:      "image",
+							ThreadID:  mtid,
+							Block:     &imgBlk,
+							Timestamp: nowTS,
+						})
+					}
+				}
 			}
 		}
 	case "thread/compacted":
@@ -1272,7 +1431,7 @@ func (c *CodexAppServerAdapter) handleCodexNotification(w *warmCodexWorker, meth
 			tb := &model.TurnBlock{
 				ID:     "blk-compact-legacy",
 				Kind:   model.BlockCompaction,
-				Title:  "컨텍스트 압축됨",
+				Title:  i18n.T(state.ctx, "컨텍스트 압축됨", "Context compacted"),
 				Status: "ok",
 				Compaction: &model.CompactionMeta{
 					Trigger:   "auto",
@@ -1371,6 +1530,11 @@ func (c *CodexAppServerAdapter) handleCodexNotification(w *warmCodexWorker, meth
 	if emitExtra != nil && emit != nil {
 		emit(*emitExtra)
 	}
+	if emit != nil {
+		for _, ev := range emitMore {
+			emit(ev)
+		}
+	}
 }
 
 func (c *CodexAppServerAdapter) handleCodexRequest(w *warmCodexWorker, client *JSONRPCClient, id json.RawMessage, method string, params json.RawMessage) {
@@ -1427,10 +1591,10 @@ func (c *CodexAppServerAdapter) handleCodexRequest(w *warmCodexWorker, client *J
 		default:
 			if state.req.hasApprovalHandler() {
 				actionKind := "tool_command"
-				title := "명령 실행 승인"
+				title := i18n.T(state.ctx, "명령 실행 승인", "Approve Command Execution")
 				if strings.Contains(strings.ToLower(method), "file") || strings.Contains(strings.ToLower(method), "patch") {
 					actionKind = "tool_file_change"
-					title = "파일 수정 승인"
+					title = i18n.T(state.ctx, "파일 수정 승인", "Approve File Changes")
 				}
 				cmdSummary := formatCodexCommand(p.Command)
 				if cmdSummary != "" {
@@ -1438,7 +1602,7 @@ func (c *CodexAppServerAdapter) handleCodexRequest(w *warmCodexWorker, client *J
 				}
 				summary := strings.TrimSpace(p.Reason)
 				if summary == "" {
-					summary = fmt.Sprintf("Codex가 %s 작업을 실행하려고 합니다.", title)
+					summary = i18n.Tf(state.ctx, "Codex가 %s 작업을 실행하려고 합니다.", "Codex wants to run %s.", title)
 				}
 				tar := ToolApprovalRequest{
 					ThreadID:   state.req.ThreadID,
@@ -1479,7 +1643,11 @@ func (c *CodexAppServerAdapter) handleCodexRequest(w *warmCodexWorker, client *J
 		case model.ApprovalDenied:
 			rejection := "denied by user"
 			if reason != "" {
-				rejection = denialMessage(reason)
+				var dctx context.Context
+				if state != nil {
+					dctx = state.ctx
+				}
+				rejection = denialMessage(dctx, reason)
 			}
 			dec = map[string]any{"denied": map[string]any{"rejection": rejection}}
 		}
@@ -1515,7 +1683,7 @@ func (c *CodexAppServerAdapter) steerFeedback(w *warmCodexWorker, state *codexTu
 	if _, err := w.client.Call(ctx, "turn/steer", map[string]any{
 		"threadId":       codexThreadID,
 		"expectedTurnId": turnID,
-		"input":          codexInputs("[승인 거절 사유] "+denialMessage(reason), nil),
+		"input":          codexInputs(i18n.T(state.ctx, "[승인 거절 사유] ", "[Approval Denial Reason] ")+denialMessage(state.ctx, reason), nil),
 	}); err != nil {
 		log.Printf("codex: thread %s could not deliver the denial reason: %v", state.morphThreadID, err)
 	}
@@ -1569,10 +1737,20 @@ func (c *CodexAppServerAdapter) handleCodexElicitation(state *codexTurnState, cl
 		_ = client.Respond(id, map[string]any{"action": "decline"})
 		return
 	}
+	content := encodeMCPElicitationAnswers(questions, otherFields, resp.Answers)
+	appendAgyAttachmentNote(content, resp.Attachments)
 	_ = client.Respond(id, map[string]any{
 		"action":  "accept",
-		"content": encodeMCPElicitationAnswers(questions, otherFields, resp.Answers),
+		"content": content,
 	})
+}
+
+// appendAgyAttachmentNote exposes attached files to elicitation consumers without dropping them.
+func appendAgyAttachmentNote(content map[string]any, atts []model.QuestionAttachment) {
+	if content == nil || len(atts) == 0 {
+		return
+	}
+	content["attachments"] = model.FormatQuestionAttachmentsNote(atts)
 }
 
 func parseMCPElicitationSchema(props map[string]json.RawMessage) ([]model.QuestionItem, map[string]string) {
@@ -1857,7 +2035,7 @@ func (c *CodexAppServerAdapter) handleCodexUserInput(state *codexTurnState, clie
 		ThreadID:  state.req.ThreadID,
 		ProjectID: state.req.ProjectID,
 		MemberID:  state.req.MemberID,
-		Title:     "확인이 필요합니다",
+		Title:     i18n.T(state.ctx, "확인이 필요합니다", "Confirmation Required"),
 		Questions: items,
 	})
 	if err != nil || !strings.EqualFold(resp.Action, "accept") {
@@ -1878,6 +2056,14 @@ func (c *CodexAppServerAdapter) handleCodexUserInput(state *codexTurnState, clie
 		if len(cleaned) > 0 {
 			answers[q.ID] = map[string]any{"answers": cleaned}
 		}
+	}
+	if note := model.FormatQuestionAttachmentsNote(resp.Attachments); note != "" && len(items) > 0 {
+		first := items[0].ID
+		var existing []string
+		if m, ok := answers[first].(map[string]any); ok {
+			existing, _ = m["answers"].([]string)
+		}
+		answers[first] = map[string]any{"answers": append(existing, note)}
 	}
 	_ = client.Respond(id, map[string]any{"answers": answers})
 }
@@ -1931,7 +2117,7 @@ func (c *CodexAppServerAdapter) RunTurn(ctx context.Context, req TurnRequest, em
 	}
 	promptText := req.Prompt
 	if codexThreadID == "" {
-		promptText = PromptWithHistory(req.HistorySummary, req.Prompt)
+		promptText = PromptWithHistoryCtx(ctx, req.HistorySummary, req.Prompt)
 	}
 
 	sandbox, approvalPolicy := CodexSandboxAndPolicy(req.AccessMode)
@@ -1941,6 +2127,7 @@ func (c *CodexAppServerAdapter) RunTurn(ctx context.Context, req TurnRequest, em
 		if config := codexThreadConfig(req); config != nil {
 			forkParams["config"] = config
 		}
+		markCodexEphemeral(forkParams, req, true)
 		var forked struct {
 			Thread struct {
 				ID string `json:"id"`
@@ -1975,6 +2162,7 @@ func (c *CodexAppServerAdapter) RunTurn(ctx context.Context, req TurnRequest, em
 		if config := codexThreadConfig(req); config != nil {
 			startParams["config"] = config
 		}
+		markCodexEphemeral(startParams, req, false)
 		thRaw, err := w.client.Call(ctx, "thread/start", startParams)
 		if err != nil {
 			return &TurnResult{RateLimited: isRateLimitError(err)}, err
@@ -2106,6 +2294,18 @@ func codexThreadParams(req TurnRequest) map[string]any {
 	return params
 }
 
+// markCodexEphemeral keeps a side chat's Codex thread in memory only, so it never joins the member's Codex history.
+// Codex returns an ephemeral fork without its turns, which the adapter does not read anyway.
+func markCodexEphemeral(params map[string]any, req TurnRequest, fork bool) {
+	if !req.SideChat {
+		return
+	}
+	params["ephemeral"] = true
+	if fork {
+		params["excludeTurns"] = true
+	}
+}
+
 // resumeThread loads a Codex thread a daemon restart left behind with the official `thread/resume`, and maps the
 // Morph thread to it.
 func (c *CodexAppServerAdapter) resumeThread(ctx context.Context, w *warmCodexWorker, req TurnRequest, sessionID string) (string, error) {
@@ -2152,6 +2352,7 @@ func (c *CodexAppServerAdapter) ForkThread(ctx context.Context, req TurnRequest,
 	}
 	params := codexThreadParams(req)
 	params["threadId"] = src
+	markCodexEphemeral(params, req, true)
 	raw, err := w.client.Call(ctx, "thread/fork", params)
 	if err != nil {
 		return "", err
@@ -2451,13 +2652,33 @@ func buildCodexItemBlock(item map[string]any, defaultStatus string) *model.TurnB
 		toolKind := model.ToolKindOther
 		toolProvider := ""
 		if serverName == PluginsServerName {
-			if toolName != "" {
+			args, _ := item["arguments"].(map[string]any)
+			pluginTool, effArgs, _ := unwrapMorphPluginCall("mcp__"+PluginsServerName+"__"+toolName, "", args)
+			if pluginTool == "" {
+				pluginTool = toolName
+			}
+			pLabel, pKind, pProv := describeMorphPluginTool(pluginTool, effArgs)
+			if pLabel != "" {
+				title = pLabel
+			} else if toolName != "" {
 				title = humanizeRawToolLabel(toolName, toolName)
+			}
+			if pKind != "" {
+				toolKind = pKind
+			}
+			if pProv != "" {
+				toolProvider = pProv
 			}
 		} else if isBrowserTool(serverName, toolName) {
 			toolKind = model.ToolKindBrowser
 		} else if isAgentTool(serverName, toolName) {
 			toolKind = model.ToolKindAgent
+		}
+		rawOut := extractToolOutputText(item["result"], nil)
+		args, _ := item["arguments"].(map[string]any)
+		fullToolName := toolName
+		if serverName != "" {
+			fullToolName = "mcp__" + serverName + "__" + toolName
 		}
 		return &model.TurnBlock{
 			ID:           "blk-" + sanitizeIdentifier(itemID),
@@ -2466,7 +2687,9 @@ func buildCodexItemBlock(item map[string]any, defaultStatus string) *model.TurnB
 			ToolName:     toolName,
 			ToolKind:     toolKind,
 			ToolProvider: toolProvider,
+			ToolPreview:  extractToolPreview(fullToolName, title, args, rawOut, status),
 			Title:        title,
+			Content:      truncateStr(rawOut, 4000),
 			Status:       status,
 		}
 	case "collabAgentToolCall":
@@ -2544,6 +2767,11 @@ func extractToolOutputText(rawOutput any, contentRaw json.RawMessage) string {
 	if m, ok := rawOutput.(map[string]any); ok {
 		for _, k := range []string{"output", "stdout", "text", "content"} {
 			if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+				return s
+			}
+		}
+		if arr, ok := m["content"].([]any); ok {
+			if s := extractToolOutputText(arr, nil); strings.TrimSpace(s) != "" {
 				return s
 			}
 		}
@@ -2682,6 +2910,207 @@ type Orchestrator struct {
 	Providers         *router.ProviderStore
 	Adapters          map[model.Provider]Adapter
 	NativeCLIAdapters map[model.Provider]Adapter
+	AutoClassifier    AutoClassifier
+}
+
+// NativeCLIAvailabilityGen returns a monotonic counter bumped whenever native CLI detection refreshes.
+func NativeCLIAvailabilityGen() uint64 {
+	return nativeCLIGen.Load()
+}
+
+var nativeCLIGen atomic.Uint64
+
+// isAdapterBinaryAvailable reports whether a real CLI adapter whose BinaryPath is a bare/default name
+// can actually be located on disk. Mock adapters, NativeAdapter, and adapters configured with explicit
+// paths (such as test fakes) always return true.
+func isAdapterBinaryAvailable(a Adapter) bool {
+	if a == nil {
+		return false
+	}
+	var bin string
+	switch ad := a.(type) {
+	case *ClaudeCLIAdapter:
+		bin = strings.TrimSpace(ad.BinaryPath)
+		if bin == "" {
+			bin = "claude"
+		}
+	case *CodexAppServerAdapter:
+		bin = strings.TrimSpace(ad.BinaryPath)
+		if bin == "" {
+			bin = "codex"
+		}
+	case *AgyACPAdapter:
+		bin = strings.TrimSpace(ad.BinaryPath)
+		if bin == "" {
+			bin = "agy"
+		}
+	default:
+		return true
+	}
+	if filepath.IsAbs(bin) || strings.ContainsRune(bin, filepath.Separator) {
+		return true
+	}
+	return findOfficialCLI(bin) != ""
+}
+
+// NativeCLIAvailable reports whether the official native CLI adapter for provider is available on disk.
+func (o *Orchestrator) NativeCLIAvailable(provider model.Provider) bool {
+	if o == nil {
+		return false
+	}
+	if provider == model.ProviderAgy {
+		a, ok := o.selectAdapter(provider, TurnRequest{})
+		return ok && isAdapterBinaryAvailable(a)
+	}
+	a := o.NativeCLIAdapters[provider]
+	return a != nil && isAdapterBinaryAvailable(a)
+}
+
+func (o *Orchestrator) canRunProvider(provider model.Provider, req TurnRequest) bool {
+	if o == nil {
+		return false
+	}
+	adapter, ok := o.selectAdapter(provider, req)
+	if !ok || adapter == nil {
+		return false
+	}
+	switch ad := adapter.(type) {
+	case *AgyACPAdapter, *ClaudeCLIAdapter, *CodexAppServerAdapter:
+		return isAdapterBinaryAvailable(ad)
+	case *NativeAdapter:
+		if ad.StreamOverride != nil {
+			return true
+		}
+		if o.Providers != nil && o.Providers.HasAPIKey(provider) {
+			return true
+		}
+		if provider == model.ProviderClaude || provider == model.ProviderCodex {
+			return o.NativeCLIAvailable(provider)
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+// UsesSameNativeSession reports whether switching from prevProvider to nextProvider keeps the
+// thread inside the same built-in Go NativeAdapter session.
+func (o *Orchestrator) UsesSameNativeSession(prevProvider, nextProvider model.Provider, req TurnRequest) bool {
+	if o == nil || prevProvider == "" || nextProvider == "" {
+		return false
+	}
+	prevAdapter, ok1 := o.selectAdapter(prevProvider, req)
+	nextAdapter, ok2 := o.selectAdapter(nextProvider, req)
+	if !ok1 || !ok2 || prevAdapter == nil || prevAdapter != nextAdapter {
+		return false
+	}
+	_, isNative := prevAdapter.(*NativeAdapter)
+	return isNative
+}
+
+// CheckModelAvailability validates whether targetModel can run locally before interrupting an active turn.
+func (o *Orchestrator) CheckModelAvailability(ctx context.Context, req TurnRequest, targetModel string) error {
+	if o == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(targetModel)
+	if trimmed == "" {
+		return nil
+	}
+	low := strings.ToLower(trimmed)
+	if low == "auto" || low == "combo/auto" {
+		for _, p := range []model.Provider{model.ProviderAgy, model.ProviderClaude, model.ProviderCodex, model.ProviderDeepSeek} {
+			if o.canRunProvider(p, req) {
+				return nil
+			}
+		}
+		if o.Providers == nil && (len(o.Adapters) > 0 || len(o.NativeCLIAdapters) > 0) {
+			return nil
+		}
+		return fmt.Errorf("%s", i18n.T(ctx, "가용한 AI 엔진이 없습니다. CLI를 설치하거나 설정에서 API 키를 입력해 주세요", "No available AI engine. Install a CLI or configure an API key in Settings"))
+	}
+	if low == model.ModelOrchestrator {
+		resolved := o.resolveOrchestratorRequest(TurnRequest{
+			MemberID:          req.MemberID,
+			ModelID:           model.ModelOrchestrator,
+			OrchestratorModel: req.OrchestratorModel,
+			ProviderHarnesses: req.ProviderHarnesses,
+			IsOrchestrator:    true,
+		})
+		return o.CheckModelAvailability(ctx, resolved, resolved.ModelID)
+	}
+	if o.Providers != nil {
+		if _, _, matched := o.Providers.MatchModel(trimmed); matched {
+			if o.findNativeAdapter() == nil {
+				return fmt.Errorf("%s", i18n.T(ctx, "커스텀 프로바이더 어댑터를 사용할 수 없습니다", "Custom provider adapter is unavailable"))
+			}
+			return nil
+		}
+	}
+	provider, _ := router.ResolveModelProvider(trimmed, "")
+	adapter, ok := o.selectAdapter(provider, req)
+	if !ok || adapter == nil {
+		return fmt.Errorf("%s", i18n.Tf(ctx, "%s 모델 어댑터가 설정되어 있지 않습니다", "No adapter configured for %s", provider))
+	}
+	if o.Providers != nil && !o.canRunProvider(provider, req) {
+		return fmt.Errorf("%s", i18n.Tf(ctx, "%s 엔진이 설정되어 있지 않습니다", "%s engine is not configured", provider))
+	}
+	return nil
+}
+
+// ResolveAutoTurn selects the concrete provider, wire model, and effort for an "auto" TurnRequest.
+func (o *Orchestrator) ResolveAutoTurn(ctx context.Context, req TurnRequest) (AutoRouteSelection, error) {
+	canRun := func(p model.Provider) bool { return o.canRunProvider(p, req) }
+	if o.Providers == nil {
+		canRun = func(p model.Provider) bool {
+			a, ok := o.selectAdapter(p, req)
+			return ok && a != nil
+		}
+	}
+	sel, ok := SelectAutoRoute(ctx, AutoRouteInput{
+		MemberID:    req.MemberID,
+		ThreadID:    req.ThreadID,
+		Prompt:      req.Prompt,
+		ImagesCount: len(req.Images),
+		AccessMode:  req.AccessMode,
+		AutoContext: req.AutoContext,
+		CanRun:      canRun,
+		Classifier:  o.AutoClassifier,
+	})
+	if !ok {
+		return AutoRouteSelection{}, fmt.Errorf("%s", i18n.T(ctx, "가용한 AI 엔진이 없습니다. CLI를 설치하거나 설정에서 API 키를 입력해 주세요", "No available AI engine. Install a CLI or configure an API key in Settings"))
+	}
+	return sel, nil
+}
+
+// DeferredSnapshotAdapter is implemented by adapters that guarantee they call req.WaitPreTurnSnapshot()
+// before performing any workspace mutation, allowing the server to overlap git snapshotting with session
+// setup and first-token LLM latency.
+type DeferredSnapshotAdapter interface {
+	SupportsDeferredPreTurnSnapshot() bool
+}
+
+// SupportsDeferredPreTurnSnapshot reports whether the adapter selected for req guarantees calling
+// req.WaitPreTurnSnapshot() before any workspace mutation.
+func (o *Orchestrator) SupportsDeferredPreTurnSnapshot(req TurnRequest) bool {
+	if o == nil {
+		return false
+	}
+	req = o.resolveOrchestratorRequest(req)
+	if o.Providers != nil {
+		if _, _, matched := o.Providers.MatchModel(req.ModelID); matched {
+			return o.findNativeAdapter() != nil
+		}
+	}
+	provider, _ := router.ResolveModelProvider(req.ModelID, req.Prompt)
+	adapter, ok := o.selectAdapter(provider, req)
+	if !ok || adapter == nil {
+		return false
+	}
+	if d, ok := adapter.(DeferredSnapshotAdapter); ok {
+		return d.SupportsDeferredPreTurnSnapshot()
+	}
+	return false
 }
 
 func (o *Orchestrator) allUniqueAdapters() []Adapter {
@@ -2759,15 +3188,19 @@ func (o *Orchestrator) selectAdapter(provider model.Provider, req TurnRequest) (
 			return na, true
 		}
 	}
+	explicitHarness := ""
 	if req.ProviderHarnesses != nil {
-		if strings.EqualFold(strings.TrimSpace(req.ProviderHarnesses[string(provider)]), model.HarnessEngineNative) {
+		explicitHarness = strings.ToLower(strings.TrimSpace(req.ProviderHarnesses[string(provider)]))
+		if explicitHarness == model.HarnessEngineNative {
 			if a, ok := o.NativeCLIAdapters[provider]; ok && a != nil {
 				return a, true
 			}
 		}
 	}
-	// If no API key is configured for Claude/Codex, automatically prefer the user's local official CLI when available.
-	if (provider == model.ProviderClaude || provider == model.ProviderCodex) &&
+	// If no API key is configured for Claude/Codex (and the caller did not explicitly request Morph Code's built-in harness),
+	// automatically prefer the user's local official CLI when available.
+	if explicitHarness != model.HarnessEngineMorphcode &&
+		(provider == model.ProviderClaude || provider == model.ProviderCodex) &&
 		(o.Providers == nil || !o.Providers.HasAPIKey(provider)) {
 		if a, ok := o.NativeCLIAdapters[provider]; ok && a != nil {
 			return a, true
@@ -2831,7 +3264,18 @@ func (o *Orchestrator) applyEndpoint(req *TurnRequest, provider model.Provider, 
 }
 
 func (o *Orchestrator) Dispatch(ctx context.Context, req TurnRequest, emit EmitFunc) (*TurnResult, error) {
+	if req.IsInternalMemory {
+		req.AccessMode = model.AccessPlan
+		req.UseExclusiveMCP = true
+		req.ExclusiveMCPServers = nil
+		req.HookRunner = nil
+		req.ThreadID = ""
+		req.IsOrchestrator = false
+	}
 	req = o.resolveOrchestratorRequest(req)
+	if req.ResolveEndpoint == nil && o.Providers != nil {
+		req.ResolveEndpoint = o.Providers.ResolveEndpoint
+	}
 	if req.DispatchWorker == nil {
 		req.DispatchWorker = func(subCtx context.Context, workerReq TurnRequest) (*TurnResult, error) {
 			workerReq.IsOrchestrator = false
@@ -2839,7 +3283,7 @@ func (o *Orchestrator) Dispatch(ctx context.Context, req TurnRequest, emit EmitF
 			workerReq.WorkerDefaultModel = ""
 			workerReq.WorkerEffort = ""
 			workerReq.DispatchWorker = nil // prevent nested worker recursion
-			return o.Dispatch(subCtx, workerReq, nil)
+			return o.Dispatch(subCtx, workerReq, workerReq.WorkerEmit)
 		}
 	}
 	// 1. Dynamic user-registered custom providers (`<customProviderID>/<wireModel>`).
@@ -2867,7 +3311,40 @@ func (o *Orchestrator) Dispatch(ctx context.Context, req TurnRequest, emit EmitF
 		}
 	}
 
-	provider, wireModel := router.ResolveModelProvider(req.ModelID, req.Prompt)
+	var provider model.Provider
+	var wireModel string
+	if isAutoModelID(req.ModelID) {
+		if req.AutoDecision != nil && req.Provider != "" && req.WireModel != "" && o.canRunProvider(req.Provider, req) {
+			provider = req.Provider
+			wireModel = req.WireModel
+			if req.AutoDecision.Effort.Valid() {
+				req.ReasoningEffort = req.AutoDecision.Effort
+			}
+		} else {
+			sel, selErr := o.ResolveAutoTurn(ctx, req)
+			if selErr != nil {
+				return nil, selErr
+			}
+			provider = sel.Provider
+			wireModel = sel.WireModel
+			if sel.Effort.Valid() {
+				req.ReasoningEffort = sel.Effort
+			}
+			dec := sel.Decision
+			req.AutoDecision = &dec
+		}
+		if emit != nil && req.AutoDecision != nil {
+			dec := *req.AutoDecision
+			emit(model.StreamEvent{
+				Type:         "auto_routed",
+				ThreadID:     req.ThreadID,
+				AutoDecision: &dec,
+				Timestamp:    time.Now().UTC().Format(time.RFC3339),
+			})
+		}
+	} else {
+		provider, wireModel = router.ResolveModelProvider(req.ModelID, req.Prompt)
+	}
 	req.Provider = provider
 	req.WireModel = wireModel
 	o.applyEndpoint(&req, provider, req.CustomProviderID)
@@ -2886,7 +3363,17 @@ func (o *Orchestrator) Dispatch(ctx context.Context, req TurnRequest, emit EmitF
 		req.ResumeSessionID = ""
 	}
 
-	return adapter.RunTurn(ctx, req, emit)
+	res, runErr := adapter.RunTurn(ctx, req, emit)
+	if res != nil {
+		if res.Provider == "" {
+			res.Provider = provider
+		}
+		if req.AutoDecision != nil && res.AutoDecision == nil {
+			dec := *req.AutoDecision
+			res.AutoDecision = &dec
+		}
+	}
+	return res, runErr
 }
 
 // Steer adds input to the thread's running turn through the adapter running it, when that adapter can take

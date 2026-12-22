@@ -16,12 +16,41 @@ public enum CodeDateParser {
 public extension CodeAccountView {
     /// Whether the account has 5-hour and 7-day usage windows to read.
     var hasQuotaWindows: Bool {
-        provider != "deepseek" && provider != "venice"
+        provider != "deepseek"
     }
 
-    /// Whether routing passes the account over for now: it failed its health check or waits out a cooldown.
+    /// Whether the account carries an active temporary cooldown timestamp (`cooldownUntil`).
+    private var hasActiveCooldownTimer: Bool {
+        !(cooldownUntil ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var hasLastError: Bool {
+        !(lastError ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Whether the account is waiting out a temporary cooldown timer or failed its health check.
     var isCoolingDown: Bool {
-        !healthy || !(cooldownUntil ?? "").isEmpty
+        !healthy || hasActiveCooldownTimer
+    }
+
+    /// Whether the provider holds the account until its owner passes an identity check, such as Google's
+    /// "Verify your account" for Antigravity.
+    var awaitsVerification: Bool {
+        needsVerification == true
+    }
+
+    /// The page that lifts the identity check. Only a page on Google's sign-in host opens.
+    var verificationPage: URL? {
+        guard awaitsVerification,
+              let raw = verificationUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.hasPrefix("https://accounts.google.com/")
+        else { return nil }
+        return URL(string: raw)
+    }
+
+    /// Whether routing skips the account right now.
+    var isOutOfRouting: Bool {
+        paused || !healthy || awaitsVerification
     }
 
     /// The plan the way its provider writes it: "max_20x" reads "Max 20x" and "api" reads "API".
@@ -57,7 +86,7 @@ public extension CodeAccountView {
     static func compactResetLabel(for raw: String?, now: Date = Date()) -> String? {
         guard let raw, !raw.isEmpty, let date = CodeDateParser.parse(raw) else { return nil }
         let seconds = Int(date.timeIntervalSince(now))
-        if seconds <= 60 { return "Resetting soon" }
+        if seconds <= 60 { return L("Resetting soon") }
         let totalMinutes = seconds / 60
         if totalMinutes < 60 {
             return "\(totalMinutes)m"
@@ -65,11 +94,11 @@ public extension CodeAccountView {
         let totalHours = totalMinutes / 60
         let mins = totalMinutes % 60
         if totalHours < 24 {
-            return mins > 0 ? "\(totalHours)h \(mins)m" : "\(totalHours)h"
+            return mins > 0 ? L("%1$@h %2$@m", totalHours, mins) : "\(totalHours)h"
         }
         let days = totalHours / 24
         let hours = totalHours % 24
-        return hours > 0 ? "\(days)d \(hours)h" : "\(days)d"
+        return hours > 0 ? L("%1$@d %2$@h", days, hours) : "\(days)d"
     }
 
     /// Remaining time until the 5-hour window resets.

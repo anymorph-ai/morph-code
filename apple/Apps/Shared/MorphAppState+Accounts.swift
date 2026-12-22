@@ -32,13 +32,13 @@ extension MorphAppState {
             await loadCustomProviders()
             await refreshCodeState()
             if let warn = res.discoverWarning, !warn.isEmpty {
-                showInfo("Saved \(res.provider.name) (model discovery warning: \(warn))")
+                showInfo(L("Saved %1$@ (model discovery warning: %2$@)", res.provider.name, warn))
             } else {
-                showInfo("Saved provider \(res.provider.name).")
+                showInfo(L("Saved provider %@.", res.provider.name))
             }
             return true
         } catch {
-            showError("Failed to save provider: \(error.localizedDescription)")
+            showError(L("Failed to save provider: %@", error.localizedDescription))
             return false
         }
     }
@@ -52,9 +52,9 @@ extension MorphAppState {
             try await transport.deleteCustomProvider(id: id)
             await loadCustomProviders()
             await refreshCodeState()
-            showInfo("Removed provider \(id).")
+            showInfo(L("Removed provider %@.", id))
         } catch {
-            showError("Failed to remove provider: \(error.localizedDescription)")
+            showError(L("Failed to remove provider: %@", error.localizedDescription))
         }
     }
 
@@ -67,9 +67,9 @@ extension MorphAppState {
             let res = try await transport.discoverCustomProviderModels(id: id, save: true)
             await loadCustomProviders()
             await refreshCodeState()
-            showInfo("Loaded \(res.models.count) models for \(res.provider.name).")
+            showInfo(L("Loaded %1$@ models for %2$@.", res.models.count, res.provider.name))
         } catch {
-            showError("Failed to discover models: \(error.localizedDescription)")
+            showError(L("Failed to discover models: %@", error.localizedDescription))
         }
     }
 
@@ -132,10 +132,10 @@ extension MorphAppState {
             }
             await refreshCodeState()
             let label = CodeModelMenu.name(of: orchestratorModel, in: availableCodeModels)
-            showInfo("Orchestrator model set to \(label).")
+            showInfo(L("Orchestrator model set to %@.", label))
         } catch {
             orchestratorModel = prev
-            showError("Failed to save orchestrator model: \(error.localizedDescription)")
+            showError(L("Failed to save orchestrator model: %@", error.localizedDescription))
         }
     }
 
@@ -180,10 +180,10 @@ extension MorphAppState {
             let label = workerDefaultModel.isEmpty
                 ? "Same as Orchestrator"
                 : CodeModelMenu.name(of: workerDefaultModel, in: availableCodeModels)
-            showInfo("Default worker model set to \(label).")
+            showInfo(L("Default worker model set to %@.", label))
         } catch {
             workerDefaultModel = prev
-            showError("Failed to save default worker model: \(error.localizedDescription)")
+            showError(L("Failed to save default worker model: %@", error.localizedDescription))
         }
     }
 
@@ -211,10 +211,10 @@ extension MorphAppState {
                 nativeCliAvailable = avail
             }
             let label = CodeReasoningEffort(rawValue: workerEffort)?.label ?? "Same as Orchestrator"
-            showInfo("Worker effort set to \(label).")
+            showInfo(L("Worker effort set to %@.", label))
         } catch {
             workerEffort = prev
-            showError("Failed to save worker effort: \(error.localizedDescription)")
+            showError(L("Failed to save worker effort: %@", error.localizedDescription))
         }
     }
 
@@ -243,38 +243,137 @@ extension MorphAppState {
             if let avail = cfg.nativeCliAvailable {
                 nativeCliAvailable = avail
             }
-            showInfo("\(provider.capitalized) worker harness switched to \(mode.label).")
+            showInfo(L("%1$@ worker harness switched to %2$@.", provider.capitalized, mode.label))
         } catch {
             workerHarnesses = prev
-            showError("Failed to save worker harness: \(error.localizedDescription)")
+            showError(L("Failed to save worker harness: %@", error.localizedDescription))
         }
     }
 
-    public func setProviderHarness(provider: String, mode: CodeProviderHarnessMode) async {
+    public func setProviderHarness(provider: String, mode: CodeProviderHarnessMode, syncWorker: Bool = false) async {
         let key = provider.lowercased()
+        if key == "agy" && mode != .native {
+            providerHarnesses["agy"] = CodeProviderHarnessMode.native.rawValue
+            showError(L("morphcode OAuth is disabled for Antigravity (Agy). Only the official agy CLI is supported."))
+            return
+        }
         let prev = providerHarnesses
+        let prevWorkers = workerHarnesses
         providerHarnesses[key] = mode.rawValue
+        if syncWorker {
+            workerHarnesses[key] = mode.rawValue
+        }
         isSavingProviderHarnesses = true
         defer { isSavingProviderHarnesses = false }
 
         guard let transport = await localBridgeTransport(startIfNeeded: true) else {
             providerHarnesses = prev
+            workerHarnesses = prevWorkers
             showError("Unable to connect to the local morphcode daemon.")
             return
         }
         do {
             let cfg = try await transport.saveCodeProviderHarnesses([key: mode.rawValue])
-            if let map = cfg.providerHarnesses, !map.isEmpty {
+            if var map = cfg.providerHarnesses, !map.isEmpty {
+                map["agy"] = CodeProviderHarnessMode.native.rawValue
                 providerHarnesses = map
             }
             if let avail = cfg.nativeCliAvailable {
                 nativeCliAvailable = avail
             }
-            showInfo("\(provider.capitalized) harness switched to \(mode.label).")
+            if syncWorker {
+                let workerCfg = try await transport.saveCodeOrchestratorConfig(
+                    orchestratorModel: nil,
+                    workerDefaultModel: nil,
+                    workerEffort: nil,
+                    workerHarnesses: [key: mode.rawValue]
+                )
+                if var workers = workerCfg.workerHarnesses, !workers.isEmpty {
+                    workers["agy"] = CodeProviderHarnessMode.native.rawValue
+                    workerHarnesses = workers
+                }
+            }
+            showInfo(L("%1$@ harness switched to %2$@.", provider.capitalized, mode.label))
+            if mode == .native, nativeCliAvailable[key] != true, let tool = NativeCLITool(rawValue: key) {
+                installNativeCLI(tool)
+            }
         } catch {
             providerHarnesses = prev
-            showError("Failed to save execution harness: \(error.localizedDescription)")
+            workerHarnesses = prevWorkers
+            showError(L("Failed to save execution harness: %@", error.localizedDescription))
         }
+    }
+
+    public func syncWorkerHarnessesToProviders() async {
+        let desired: [String: String] = [
+            "claude": (providerHarnesses["claude"] ?? "morphcode").lowercased(),
+            "codex": (providerHarnesses["codex"] ?? "morphcode").lowercased(),
+        ]
+        let prev = workerHarnesses
+        for (key, value) in desired {
+            workerHarnesses[key] = value
+        }
+        workerHarnesses["agy"] = CodeProviderHarnessMode.native.rawValue
+        isSavingProviderHarnesses = true
+        defer { isSavingProviderHarnesses = false }
+
+        guard let transport = await localBridgeTransport(startIfNeeded: true) else {
+            workerHarnesses = prev
+            showError("Unable to connect to the local morphcode daemon.")
+            return
+        }
+        do {
+            let cfg = try await transport.saveCodeOrchestratorConfig(
+                orchestratorModel: nil,
+                workerDefaultModel: nil,
+                workerEffort: nil,
+                workerHarnesses: desired
+            )
+            if var workers = cfg.workerHarnesses, !workers.isEmpty {
+                workers["agy"] = CodeProviderHarnessMode.native.rawValue
+                workerHarnesses = workers
+            }
+            showInfo(L("Synced worker execution mode to match the default."))
+        } catch {
+            workerHarnesses = prev
+            showError(L("Failed to sync worker execution mode: %@", error.localizedDescription))
+        }
+    }
+
+    public func ensureNativeCLIsInstalled() {
+        guard !hasStartedNativeCLIAutoInstall else { return }
+        if ProcessInfo.processInfo.environment["MORPH_DISABLE_CLI_AUTOINSTALL"] == "1" {
+            return
+        }
+        hasStartedNativeCLIAutoInstall = true
+        for tool in NativeCLITool.allCases {
+            if let existing = NativeCLIInstaller.findInstalledBinary(for: tool) {
+                nativeCliInstallStatus[tool.id] = .installed(path: existing)
+            } else {
+                installNativeCLI(tool)
+            }
+        }
+    }
+
+    public func installNativeCLI(_ tool: NativeCLITool, force: Bool = false) {
+        if let existingTask = nativeCLIInstallTasks[tool], !existingTask.isCancelled {
+            return
+        }
+        if !force, let existing = NativeCLIInstaller.findInstalledBinary(for: tool) {
+            nativeCliInstallStatus[tool.id] = .installed(path: existing)
+            return
+        }
+        nativeCliInstallStatus[tool.id] = .installing
+        let task = Task { [weak self] in
+            let result = await NativeCLIInstaller.install(tool, force: force)
+            guard let self else { return }
+            self.nativeCLIInstallTasks[tool] = nil
+            self.nativeCliInstallStatus[tool.id] = result
+            if case .installed = result {
+                self.nativeCliAvailable[tool.id] = true
+            }
+        }
+        nativeCLIInstallTasks[tool] = task
     }
 
     // MARK: - Local Built-In Provider API Keys & CLI Detection
@@ -300,7 +399,7 @@ extension MorphAppState {
         let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBase = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanKey.isEmpty || (cleanBase != nil && !cleanBase!.isEmpty) else {
-            showError("Enter an API key.")
+            showError(L("Enter an API key."))
             return false
         }
         guard let transport = await localBridgeTransport(startIfNeeded: true) else {
@@ -317,10 +416,10 @@ extension MorphAppState {
             nativeCliAvailable = res.cliAvailable
             await loadProviderKeys()
             await refreshCodeState()
-            showInfo("Saved \(provider.capitalized) provider settings.")
+            showInfo(L("Saved %@ provider settings.", provider.capitalized))
             return true
         } catch {
-            showError("Failed to save provider settings: \(error.localizedDescription)")
+            showError(L("Failed to save provider settings: %@", error.localizedDescription))
             return false
         }
     }
@@ -335,9 +434,9 @@ extension MorphAppState {
             providerKeyStatus = res.providerKeys
             nativeCliAvailable = res.cliAvailable
             await refreshCodeState()
-            showInfo("Cleared \(provider.capitalized) API key.")
+            showInfo(L("Cleared %@ API key.", provider.capitalized))
         } catch {
-            showError("Failed to clear API key: \(error.localizedDescription)")
+            showError(L("Failed to clear API key: %@", error.localizedDescription))
         }
     }
 }

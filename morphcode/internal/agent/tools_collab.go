@@ -108,17 +108,20 @@ func registerCollabTools(r *ToolRegistry) {
 
 	r.Register(ToolDef{
 		Name:        "subagent",
-		Description: "Delegate a self-contained research, implementation, review, or test subtask to a focused worker agent running in this workspace and wait for its concise summary. Multiple read_only worker calls run in parallel. Workers can run on either morphcode (fast Go harness) or a provider's official native CLI (claude/codex).",
+		Description: "Delegate a self-contained research, implementation, review, or test subtask to a focused worker agent running in this workspace and wait for its concise summary. Multiple read_only, parallel_safe, or distinct workspace_path worker calls run in parallel (up to 4 concurrent). Workers can run on either morphcode (fast Go harness) or a provider's official native CLI (claude/codex/agy).",
 		ReadOnly:    false,
 		Kind:        model.ToolKindAgent,
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"role":      map[string]any{"type": "string", "description": "Short role name (e.g. 'Codebase Researcher', 'Implementation Worker', 'Test Runner')."},
-				"task":      map[string]any{"type": "string", "description": "Clear instructions, scope, and what to return."},
-				"read_only": map[string]any{"type": "boolean", "description": "If true (default), worker can only read/search without editing or running mutating commands."},
-				"model":     map[string]any{"type": "string", "description": "Optional model ID override (e.g. 'claude/claude-sonnet-5-5', 'codex/gpt-6.2-sol', 'deepseek/deepseek-chat', or custom provider model)."},
-				"harness":   map[string]any{"type": "string", "enum": []string{"morphcode", "native"}, "description": "Optional worker harness override: 'morphcode' (fast Go Morph Harness) or 'native' (official claude/codex CLI). Omit to use configured workerHarnesses."},
+				"role":           map[string]any{"type": "string", "description": "Short role name (e.g. 'Codebase Researcher', 'Implementation Worker', 'Test Runner')."},
+				"task":           map[string]any{"type": "string", "description": "Clear instructions, scope, and what to return."},
+				"read_only":      map[string]any{"type": "boolean", "description": "Set true to restrict the worker to research. Code workers otherwise run with Bypass permissions outside Plan mode."},
+				"parallel_safe":  map[string]any{"type": "boolean", "description": "Set true when a writable worker owns disjoint files or tasks and may safely run in parallel with sibling subagent calls in the same step."},
+				"model":          map[string]any{"type": "string", "description": "Optional canonical model ID override (valid built-ins: 'claude/claude-opus-5-5', 'claude/claude-sonnet-5-5', 'claude/claude-fable-5-2', 'codex/gpt-6.3-astra', 'codex/gpt-6.2-sol', 'agy/gemini-4-neon-medium', 'agy/gemini-4-neon-high', 'agy/gemini-4-neon-xhigh', 'agy/gemini-helium-high', 'agy/gemini-3.8-flash-high', 'deepseek/deepseek-v4.1-flash-eco', 'deepseek/deepseek-v4.1-flash-ultrafast', or a registered custom provider '<provider>/<model>'). Omit to inherit the default worker model."},
+				"effort":         map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "xhigh", "max"}, "description": "Optional reasoning effort override for this worker turn."},
+				"workspace_path": map[string]any{"type": "string", "description": "Optional relative or absolute directory inside the thread workspace or a sibling git worktree of the same repository."},
+				"harness":        map[string]any{"type": "string", "enum": []string{"morphcode", "native"}, "description": "Optional worker harness override: 'morphcode' (fast Go Morph Harness for claude/codex) or 'native' (official claude/codex/agy CLI). Antigravity (agy) always runs on native CLI. Omit to use configured workerHarnesses."},
 			},
 			"required": []string{"task"},
 		},
@@ -193,6 +196,7 @@ func execAskUserTool(ctx context.Context, env ToolEnv, rawArgs json.RawMessage) 
 		if args.Questions[i].ID == "" {
 			args.Questions[i].ID = fmt.Sprintf("q%d", i+1)
 		}
+		normalizeQuestionOptionValues(args.Questions[i].Options)
 	}
 	if env.AskUser == nil {
 		return toolErr("interactive user questions are not available in this session; proceed with reasonable assumptions")
@@ -205,7 +209,34 @@ func execAskUserTool(ctx context.Context, env ToolEnv, rawArgs json.RawMessage) 
 		return toolOK("User dismissed the question without answering.")
 	}
 	raw, _ := json.Marshal(resp.Answers)
-	return toolOK("User answers: " + string(raw))
+	out := "User answers: " + string(raw)
+	if note := model.FormatQuestionAttachmentsNote(resp.Attachments); note != "" {
+		out += "\n\n" + note
+	}
+	return toolOK(out)
+}
+
+// normalizeQuestionOptionValues gives every option a unique, non-empty value.
+// The ask_user schema only exposes labels, and clients key options and answers by value.
+func normalizeQuestionOptionValues(opts []model.QuestionOption) {
+	seen := make(map[string]bool, len(opts))
+	for i := range opts {
+		v := strings.TrimSpace(opts[i].Value)
+		if v == "" {
+			v = strings.TrimSpace(opts[i].Label)
+		}
+		if v == "" {
+			v = fmt.Sprintf("option-%d", i+1)
+		}
+		if seen[v] {
+			base := v
+			for n := 2; seen[v]; n++ {
+				v = fmt.Sprintf("%s (%d)", base, n)
+			}
+		}
+		seen[v] = true
+		opts[i].Value = v
+	}
 }
 
 func execSubmitPlanTool(ctx context.Context, env ToolEnv, rawArgs json.RawMessage) ToolOutput {
@@ -247,11 +278,14 @@ func execSubmitPlanTool(ctx context.Context, env ToolEnv, rawArgs json.RawMessag
 
 func execSubagentTool(ctx context.Context, env ToolEnv, rawArgs json.RawMessage) ToolOutput {
 	var args struct {
-		Role     string `json:"role"`
-		Task     string `json:"task"`
-		ReadOnly *bool  `json:"read_only"`
-		Model    string `json:"model"`
-		Harness  string `json:"harness"`
+		Role          string `json:"role"`
+		Task          string `json:"task"`
+		ReadOnly      bool   `json:"read_only"`
+		ParallelSafe  bool   `json:"parallel_safe"`
+		Model         string `json:"model"`
+		Effort        string `json:"effort"`
+		WorkspacePath string `json:"workspace_path"`
+		Harness       string `json:"harness"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return toolErr("invalid arguments: %v", err)
@@ -259,27 +293,27 @@ func execSubagentTool(ctx context.Context, env ToolEnv, rawArgs json.RawMessage)
 	if strings.TrimSpace(args.Task) == "" {
 		return toolErr("task is required")
 	}
-	readOnly := true
-	if args.ReadOnly != nil {
-		readOnly = *args.ReadOnly
-	}
 	if env.RunSubagent == nil {
 		return toolErr("subagent delegation is not enabled at this recursion depth")
 	}
 	role := strings.TrimSpace(args.Role)
 	if role == "" {
-		if readOnly {
+		if args.ReadOnly {
 			role = "Researcher"
 		} else {
 			role = "Worker"
 		}
 	}
 	summary, err := env.RunSubagent(ctx, SubagentRequest{
-		Role:            role,
-		Task:            args.Task,
-		ReadOnly:        readOnly,
-		ModelOverride:   strings.TrimSpace(args.Model),
-		HarnessOverride: strings.ToLower(strings.TrimSpace(args.Harness)),
+		ParentToolCallID: env.ToolCallID,
+		Role:             role,
+		Task:             args.Task,
+		ReadOnly:         args.ReadOnly,
+		ModelOverride:    strings.TrimSpace(args.Model),
+		EffortOverride:   strings.ToLower(strings.TrimSpace(args.Effort)),
+		WorkspacePath:    strings.TrimSpace(args.WorkspacePath),
+		HarnessOverride:  strings.ToLower(strings.TrimSpace(args.Harness)),
+		AccessMode:       env.AccessMode,
 	})
 	if err != nil {
 		return toolErr("subagent (%s) failed: %v", role, err)

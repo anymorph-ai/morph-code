@@ -13,8 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/anymorph-ai/morph-code/morphcode/internal/i18n"
 	"github.com/anymorph-ai/morph-code/morphcode/internal/model"
 )
 
@@ -40,17 +42,19 @@ type AgyACPAdapter struct {
 	warm       *warmAgyWorker
 	starting   chan struct{}
 	models     []string
+	modelsGen  atomic.Uint64
 }
 
 type agySessionMeta struct {
-	sessionID       string
-	cwd             string
-	currentModelID  string
-	availableModels []string
-	currentModeID   string
-	availableModes  []string
-	plugins         pluginBinding
-	feedback        string
+	sessionID              string
+	cwd                    string
+	currentModelID         string
+	availableModels        []string
+	currentModeID          string
+	availableModes         []string
+	plugins                pluginBinding
+	feedback               string
+	globalInstructionsHash string
 }
 
 const (
@@ -65,6 +69,7 @@ var agyTransientRetryDelay = 1500 * time.Millisecond
 
 type warmAgyWorker struct {
 	client          *JSONRPCClient
+	profileDir      string
 	compactOverride string
 	mu              sync.Mutex
 	sessions        map[string]*agySessionState // sessionID -> active turn state
@@ -73,20 +78,122 @@ type warmAgyWorker struct {
 }
 
 type agySessionState struct {
-	ctx           context.Context
-	req           TurnRequest
-	emit          EmitFunc
-	threadID      string
-	text          strings.Builder
-	lastSegment   strings.Builder
-	warningErr    string
-	title         string
-	toolBlocks    map[string]*model.TurnBlock
-	meta          *agySessionMeta
-	contextUsed   int64
-	contextSize   int64
-	compactions   int
-	inCompactCall bool
+	ctx                context.Context
+	req                TurnRequest
+	emit               EmitFunc
+	threadID           string
+	text               strings.Builder
+	lastSegment        strings.Builder
+	warningErr         string
+	title              string
+	toolBlocks         map[string]*model.TurnBlock
+	toolCanonical      map[string]string
+	meta               *agySessionMeta
+	contextUsed        int64
+	contextSize        int64
+	compactions        int
+	inCompactCall      bool
+	inlineImageSeq     int
+	emittedImageCalls  map[string]bool
+	planAutoDenied     bool
+	planAutoDeniedTool string
+	subagentSessions   map[string]SubagentSession
+	subagentTailers    map[string]*agySubagentTranscriptTailer
+	subagentClaimer    *agySubagentClaimer
+}
+
+func (st *agySessionState) closeSubagents(w *warmAgyWorker) {
+	if st == nil {
+		return
+	}
+	var (
+		sessions map[string]SubagentSession
+		tailers  map[string]*agySubagentTranscriptTailer
+		emit     EmitFunc
+		tid      string
+	)
+	if w != nil {
+		w.mu.Lock()
+	}
+	sessions = st.subagentSessions
+	tailers = st.subagentTailers
+	st.subagentSessions = nil
+	st.subagentTailers = nil
+	emit = st.emit
+	tid = st.threadID
+	if w != nil {
+		w.mu.Unlock()
+	}
+	nowTS := time.Now().UTC().Format(time.RFC3339)
+	for callID, sess := range sessions {
+		var finalText string
+		if tailer := tailers[callID]; tailer != nil {
+			finalText = tailer.StopAndDrain()
+		}
+		var (
+			err     error
+			blkCopy *model.TurnBlock
+		)
+		if w != nil {
+			w.mu.Lock()
+		}
+		if blk := st.toolBlocks[callID]; blk != nil {
+			if finalText == "" {
+				finalText = strings.TrimSpace(blk.SubagentSummary)
+				if finalText == "" {
+					finalText = strings.TrimSpace(blk.Content)
+				}
+			}
+			if blk.Status == "error" || blk.SubagentStatus == "failed" {
+				err = fmt.Errorf("subagent failed")
+				blk.Status = "error"
+				blk.SubagentStatus = "failed"
+			} else {
+				blk.Status = "ok"
+				blk.SubagentStatus = "completed"
+			}
+			if finalText != "" {
+				blk.SubagentSummary = truncateStr(finalText, 600)
+			}
+			cp := *blk
+			blkCopy = &cp
+		}
+		if w != nil {
+			w.mu.Unlock()
+		}
+		sess.Finish(finalText, err)
+		if blkCopy != nil && emit != nil {
+			emit(model.StreamEvent{
+				Type:      "tool_call",
+				ThreadID:  tid,
+				Block:     blkCopy,
+				Timestamp: nowTS,
+			})
+		}
+	}
+}
+
+func isAgyToolNamed(toolName, rawTitle string, names ...string) bool {
+	for _, cand := range []string{toolName, rawTitle} {
+		cleaned := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(cand), "Run ")))
+		if cleaned == "" {
+			continue
+		}
+		for _, target := range names {
+			if cleaned == target {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isAgyAsyncSubagentTool(toolName, rawTitle string) bool {
+	return isAgyToolNamed(toolName, rawTitle, "invoke_subagent")
+}
+
+func isAgyManagementSubagentTool(toolName, rawTitle string) bool {
+	return isAgyToolNamed(toolName, rawTitle, "manage_subagents", "define_subagent", "send_message")
 }
 
 func NewAgyACPAdapter(binaryPath string) *AgyACPAdapter {
@@ -112,13 +219,17 @@ func (a *AgyACPAdapter) AvailableModels() []string {
 	return out
 }
 
-// WarmUp pre-starts a warm `agy acp` worker and discovers available models in the background.
-func (a *AgyACPAdapter) WarmUp(ctx context.Context, dataRoot string) {
-	ws := filepath.Join(dataRoot, "workspaces")
-	_ = os.MkdirAll(ws, 0o700)
-	req := TurnRequest{
-		DataRoot:      dataRoot,
-		WorkspacePath: ws,
+// ModelsGeneration returns a monotonic counter bumped whenever the live model list changes.
+func (a *AgyACPAdapter) ModelsGeneration() uint64 {
+	return a.modelsGen.Load()
+}
+
+// WarmUpWithRequest pre-starts a warm `agy acp` worker using req's settings and discovers live models.
+func (a *AgyACPAdapter) WarmUpWithRequest(ctx context.Context, req TurnRequest) {
+	if strings.TrimSpace(req.WorkspacePath) == "" {
+		ws := filepath.Join(req.DataRoot, "workspaces")
+		_ = os.MkdirAll(ws, 0o700)
+		req.WorkspacePath = ws
 	}
 	w, err := a.getOrStartWorker(req)
 	if err != nil {
@@ -127,18 +238,24 @@ func (a *AgyACPAdapter) WarmUp(ctx context.Context, dataRoot string) {
 	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	sessRaw, err := w.client.Call(probeCtx, "session/new", map[string]any{
-		"cwd":        ws,
+		"cwd":        req.WorkspacePath,
 		"mcpServers": []any{},
 	})
 	if err != nil {
 		return
 	}
-	meta := parseAgySessionNew(sessRaw, ws)
+	meta := parseAgySessionNew(sessRaw, req.WorkspacePath)
 	if len(meta.availableModels) > 0 {
 		a.mu.Lock()
 		a.models = meta.availableModels
 		a.mu.Unlock()
+		a.modelsGen.Add(1)
 	}
+}
+
+// WarmUp pre-starts a warm `agy acp` worker and discovers available models in the background.
+func (a *AgyACPAdapter) WarmUp(ctx context.Context, dataRoot string) {
+	a.WarmUpWithRequest(ctx, TurnRequest{DataRoot: dataRoot})
 }
 
 func (a *AgyACPAdapter) getOrStartWorker(req TurnRequest) (*warmAgyWorker, error) {
@@ -244,62 +361,7 @@ func (a *AgyACPAdapter) startWorker(req TurnRequest) (*warmAgyWorker, error) {
 	return w, nil
 }
 
-func agyToolKind(rawKind, name, title string) string {
-	switch strings.ToLower(strings.TrimSpace(rawKind)) {
-	case "read":
-		return model.ToolKindRead
-	case "edit", "write":
-		return model.ToolKindEdit
-	case "search", "grep", "find":
-		return model.ToolKindSearch
-	case "execute", "command", "bash", "shell":
-		return model.ToolKindExecute
-	case "fetch", "web":
-		return model.ToolKindWeb
-	}
-	if isBrowserTool(name, title) {
-		return model.ToolKindBrowser
-	}
-	if isAgentTool(name, title) {
-		return model.ToolKindAgent
-	}
-	lowName := strings.ToLower(strings.TrimSpace(name))
-	switch {
-	case strings.Contains(lowName, "read") || strings.Contains(lowName, "view_file"):
-		return model.ToolKindRead
-	case strings.Contains(lowName, "write") || strings.Contains(lowName, "edit") || strings.Contains(lowName, "replace"):
-		return model.ToolKindEdit
-	case strings.Contains(lowName, "grep") || strings.Contains(lowName, "search") || strings.Contains(lowName, "find") || strings.Contains(lowName, "list_dir"):
-		return model.ToolKindSearch
-	case strings.Contains(lowName, "command") || strings.Contains(lowName, "exec") || strings.Contains(lowName, "bash"):
-		return model.ToolKindExecute
-	}
-	return model.ToolKindOther
-}
 
-func humanizeAgyTitle(kind, name, title string, input map[string]any) string {
-	if t := strings.TrimSpace(title); t != "" {
-		return t
-	}
-	if cmd := firstStringField(input, "CommandLine", "command"); cmd != "" {
-		return truncateStr(cmd, 80)
-	}
-	if p := firstStringField(input, "AbsolutePath", "TargetFile", "FilePath", "Path", "path", "file_path"); p != "" {
-		base := filepath.Base(p)
-		switch kind {
-		case model.ToolKindRead:
-			return "Read " + base
-		case model.ToolKindEdit:
-			return "Edit " + base
-		default:
-			return base
-		}
-	}
-	if n := strings.TrimSpace(name); n != "" {
-		return n
-	}
-	return "Tool call"
-}
 
 func (a *AgyACPAdapter) handleAgyNotification(w *warmAgyWorker, method string, params json.RawMessage) {
 	if method != "session/update" {
@@ -323,6 +385,7 @@ func (a *AgyACPAdapter) handleAgyNotification(w *warmAgyWorker, method string, p
 		RawInput      map[string]any  `json:"rawInput"`
 		Args          map[string]any  `json:"args"`
 		RawOutput     any             `json:"rawOutput"`
+		Meta          map[string]any  `json:"_meta"`
 		Used          int64           `json:"used"`
 		Size          int64           `json:"size"`
 	}
@@ -346,6 +409,7 @@ func (a *AgyACPAdapter) handleAgyNotification(w *warmAgyWorker, method string, p
 	nowTS := time.Now().UTC().Format(time.RFC3339)
 
 	var emitEvs []model.StreamEvent
+	var deferredFinish []func()
 
 	switch update.SessionUpdate {
 	case "usage_update":
@@ -412,25 +476,54 @@ func (a *AgyACPAdapter) handleAgyNotification(w *warmAgyWorker, method string, p
 		emitEvs = append(emitEvs, model.StreamEvent{Type: "compaction", ThreadID: tid, Block: &blk, Timestamp: nowTS})
 	case "agent_message_chunk":
 		var c struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Data     string `json:"data"`
+			MimeType string `json:"mimeType"`
+			MimeAlt  string `json:"mime_type"`
 		}
-		if json.Unmarshal(update.Content, &c) == nil && c.Text != "" {
-			// agy acp emits upstream API errors (e.g. "⚠ NOT_FOUND (code 404): Requested entity was not found.")
-			// as an agent_message_chunk and then resolves session/prompt with no JSON-RPC error. Capture it
-			// instead of streaming it as normal assistant prose so RunTurn can retry cleanly.
-			if warnMsg, ok := extractAgyWarningError(c.Text); ok {
-				state.warningErr = warnMsg
-				break
+		if json.Unmarshal(update.Content, &c) == nil {
+			if strings.EqualFold(strings.TrimSpace(c.Type), "image") {
+				mt := c.MimeType
+				if mt == "" {
+					mt = c.MimeAlt
+				}
+				if validInlineImage(mt, c.Data) {
+					state.inlineImageSeq++
+					imgBlk := makeInlineImageBlock(
+						fmt.Sprintf("blk-img-agy-%d", state.inlineImageSeq),
+						"Image",
+						mt,
+						c.Data,
+					)
+					emitEvs = append(emitEvs, model.StreamEvent{
+						Type:      "image",
+						ThreadID:  tid,
+						Block:     &imgBlk,
+						Timestamp: nowTS,
+					})
+				}
+			} else if c.Text != "" {
+				// agy acp emits upstream API errors (e.g. "⚠ NOT_FOUND (code 404): Requested entity was not found.")
+				// as an agent_message_chunk and then resolves session/prompt with no JSON-RPC error. Capture it
+				// instead of streaming it as normal assistant prose so RunTurn can retry cleanly.
+				if warnMsg, ok := extractAgyWarningError(c.Text); ok {
+					state.warningErr = warnMsg
+					break
+				}
+				if state.warningErr != "" && isAgyWarningContinuationChunk(c.Text) {
+					state.warningErr = strings.TrimSpace(state.warningErr + "\n" + strings.TrimSpace(c.Text))
+					break
+				}
+				state.text.WriteString(c.Text)
+				state.lastSegment.WriteString(c.Text)
+				emitEvs = append(emitEvs, model.StreamEvent{
+					Type:      "delta",
+					ThreadID:  tid,
+					Delta:     c.Text,
+					Timestamp: nowTS,
+				})
 			}
-			state.text.WriteString(c.Text)
-			state.lastSegment.WriteString(c.Text)
-			emitEvs = append(emitEvs, model.StreamEvent{
-				Type:      "delta",
-				ThreadID:  tid,
-				Delta:     c.Text,
-				Timestamp: nowTS,
-			})
 		}
 	case "agent_thought_chunk":
 		var c struct {
@@ -474,6 +567,18 @@ func (a *AgyACPAdapter) handleAgyNotification(w *warmAgyWorker, method string, p
 			tKind := agyToolKind(update.Kind, update.Name, update.Title)
 			tProvider := webToolProvider(update.Name, update.Title)
 			title := humanizeAgyTitle(tKind, update.Name, update.Title, inputMap)
+			if pluginTool, effInput, ok := unwrapMorphPluginCall(update.Name, update.Title, inputMap); ok {
+				pLabel, pKind, pProv := describeMorphPluginTool(pluginTool, effInput)
+				if pLabel != "" {
+					title = pLabel
+				}
+				if pKind != "" && pKind != model.ToolKindOther {
+					tKind = pKind
+				}
+				if pProv != "" {
+					tProvider = pProv
+				}
+			}
 			blk = &model.TurnBlock{
 				ID:           "blk-" + sanitizeIdentifier(callID),
 				Kind:         kind,
@@ -492,6 +597,18 @@ func (a *AgyACPAdapter) handleAgyNotification(w *warmAgyWorker, method string, p
 		if update.Kind != "" || update.Name != "" || update.Title != "" || len(inputMap) > 0 {
 			blk.ToolKind = agyToolKind(update.Kind, blk.ToolName, update.Title)
 			blk.ToolProvider = webToolProvider(blk.ToolName, update.Title)
+			if pluginTool, effInput, ok := unwrapMorphPluginCall(blk.ToolName, update.Title, inputMap); ok {
+				pLabel, pKind, pProv := describeMorphPluginTool(pluginTool, effInput)
+				if pKind != "" && pKind != model.ToolKindOther {
+					blk.ToolKind = pKind
+				}
+				if pProv != "" {
+					blk.ToolProvider = pProv
+				}
+				if pLabel != "" {
+					blk.Title = pLabel
+				}
+			}
 		}
 		if update.Title != "" || len(inputMap) > 0 {
 			rawTitle := update.Title
@@ -514,14 +631,252 @@ func (a *AgyACPAdapter) handleAgyNotification(w *warmAgyWorker, method string, p
 			blk.ToolKind = model.ToolKindExecute
 			blk.Command = cmdStr
 		}
+		if canon := canonicalPreviewTool(blk.ToolName, update.Title, inputMap); canon != "" && (canon != "morph_plugin_call" || state.toolCanonical[callID] == "") {
+			if state.toolCanonical == nil {
+				state.toolCanonical = make(map[string]string)
+			}
+			state.toolCanonical[callID] = canon
+		}
 		if p := firstStringField(inputMap, "AbsolutePath", "TargetFile", "FilePath", "Path", "path", "file_path"); p != "" {
-			blk.FilePath = p
+			if !isSpacePluginTool(blk.ToolName, update.Title, inputMap) && !strings.HasPrefix(state.toolCanonical[callID], "space_") {
+				blk.FilePath = p
+			}
 		}
 		if outText := extractToolOutputText(update.RawOutput, update.Content); outText != "" {
 			if blk.Kind == model.BlockTerminal {
 				blk.Stdout = truncateStr(outText, 12000)
 			} else {
 				blk.Content = truncateStr(outText, 4000)
+				canon := state.toolCanonical[callID]
+				if canon == "" {
+					canon = canonicalPreviewTool(blk.ToolName, update.Title, inputMap)
+				}
+				if preview := extractToolPreviewByCanonical(canon, outText, blk.Status); len(preview) > 0 {
+					blk.ToolPreview = preview
+				}
+			}
+		}
+		if blk.ToolKind == model.ToolKindAgent {
+			if r := firstStringField(inputMap, "Role", "role", "subagent_type", "TypeName", "type"); r != "" {
+				blk.SubagentRole = r
+			}
+			switch blk.Status {
+			case "ok":
+				blk.SubagentStatus = "completed"
+			case "error":
+				blk.SubagentStatus = "failed"
+			default:
+				if blk.SubagentStatus == "" {
+					blk.SubagentStatus = "running"
+				}
+			}
+			outText := extractToolOutputText(update.RawOutput, update.Content)
+			if outText != "" && (blk.Status == "ok" || blk.Status == "error") {
+				blk.SubagentSummary = truncateStr(strings.TrimSpace(outText), 600)
+			}
+			isMorphWorker := false
+			if wTool, ok := morphWorkerToolName(blk.ToolName); ok && wTool == WorkerMCPToolName {
+				isMorphWorker = true
+			} else if wTool, ok := morphWorkerToolName(update.Title); ok && wTool == WorkerMCPToolName {
+				isMorphWorker = true
+			}
+			isMgmt := isAgyManagementSubagentTool(blk.ToolName, update.Title)
+			isAsyncLaunch := isAgyAsyncSubagentTool(blk.ToolName, update.Title)
+			if !isMorphWorker && !isMgmt && state.req.SubagentRecorder != nil {
+				if state.subagentSessions == nil {
+					state.subagentSessions = make(map[string]SubagentSession)
+				}
+				if state.subagentClaimer == nil {
+					state.subagentClaimer = newAgySubagentClaimer()
+				}
+				subSess := state.subagentSessions[callID]
+				taskText := firstStringField(inputMap, "Prompt", "prompt", "Task", "task", "Description", "description")
+				if subSess == nil && blk.SubagentThreadID == "" {
+					role := blk.SubagentRole
+					if role == "" {
+						role = blk.Title
+					}
+					if role == "" {
+						role = "Subagent"
+					}
+					if taskText == "" {
+						taskText = blk.Title
+					}
+					rawSubModel := firstStringField(inputMap, "Model", "model")
+					subModel := rawSubModel
+					var subEffort model.ReasoningEffort
+					if strings.EqualFold(rawSubModel, "inherit") || rawSubModel == "" {
+						if state.meta != nil && strings.TrimSpace(state.meta.currentModelID) != "" {
+							wire := strings.TrimSpace(state.meta.currentModelID)
+							if strings.Contains(wire, "/") {
+								subModel = wire
+							} else {
+								subModel = "agy/" + wire
+							}
+						} else {
+							subModel = turnModelID(state.req)
+						}
+						if state.req.ReasoningEffort.Valid() {
+							subEffort = state.req.ReasoningEffort
+						} else if tier, ok := explicitAgyTier(strings.TrimPrefix(subModel, "agy/")); ok {
+							subEffort = tier
+						}
+					} else if tier, ok := explicitAgyTier(strings.TrimPrefix(rawSubModel, "agy/")); ok {
+						subEffort = tier
+					}
+					title := blk.Title
+					if title == "" {
+						title = role
+					}
+					if created, err := state.req.SubagentRecorder(SubagentThreadSpec{
+						ParentThreadID:   tid,
+						ParentToolCallID: callID,
+						Role:             role,
+						Title:            title,
+						Task:             taskText,
+						ModelID:          subModel,
+						Provider:         state.req.Provider,
+						ReasoningEffort:  subEffort,
+						AccessMode:       state.req.AccessMode,
+						WorkspacePath:    state.req.WorkspacePath,
+					}); err == nil && created != nil {
+						subSess = created
+						state.subagentSessions[callID] = created
+						blk.SubagentThreadID = created.ThreadID()
+						blk.SubagentModel = subModel
+						blk.SubagentEffort = subEffort
+					}
+				}
+				if subSess != nil {
+					if state.subagentTailers == nil {
+						state.subagentTailers = make(map[string]*agySubagentTranscriptTailer)
+					}
+					subConvID := extractAgyConversationIDFromUpdate(update.RawOutput, update.Content, update.Meta, outText)
+					if existingTailer := state.subagentTailers[callID]; existingTailer != nil {
+						if subConvID != "" {
+							existingTailer.SetConversationID(subConvID)
+						}
+					} else if w.profileDir != "" {
+						parentSessID := ""
+						if state.meta != nil {
+							parentSessID = strings.TrimSpace(state.meta.sessionID)
+						}
+						if subConvID != "" || (isAsyncLaunch && parentSessID != "") {
+							tailerCallID := callID
+							tailer := startAgySubagentTranscriptTailer(state.ctx, agySubagentTailerConfig{
+								ProfileDir:      w.profileDir,
+								ParentSessionID: parentSessID,
+								SubConvID:       subConvID,
+								Role:            blk.SubagentRole,
+								Prompt:          taskText,
+								Claimer:         state.subagentClaimer,
+								Sess:            subSess,
+								OnModelResolved: func(resolvedModel string, resolvedEffort model.ReasoningEffort) {
+									w.mu.Lock()
+									activeSess := state.subagentSessions[tailerCallID]
+									parentBlk := state.toolBlocks[tailerCallID]
+									if activeSess == nil || parentBlk == nil {
+										w.mu.Unlock()
+										return
+									}
+									changed := false
+									if resolvedModel != "" && parentBlk.SubagentModel != resolvedModel {
+										parentBlk.SubagentModel = resolvedModel
+										changed = true
+									}
+									if resolvedEffort.Valid() && parentBlk.SubagentEffort != resolvedEffort {
+										parentBlk.SubagentEffort = resolvedEffort
+										changed = true
+									}
+									if !changed {
+										w.mu.Unlock()
+										return
+									}
+									cp := *parentBlk
+									evEmit := state.emit
+									evTid := state.threadID
+									w.mu.Unlock()
+									if updater, ok := activeSess.(subagentMetaUpdater); ok {
+										updater.UpdateMeta(resolvedModel, resolvedEffort)
+									}
+									if evEmit != nil {
+										evEmit(model.StreamEvent{
+											Type:      "tool_call",
+											ThreadID:  evTid,
+											Block:     &cp,
+											Timestamp: time.Now().UTC().Format(time.RFC3339),
+										})
+									}
+								},
+								OnComplete: func(finalText string, runErr error) {
+									w.mu.Lock()
+									activeSess := state.subagentSessions[tailerCallID]
+									if activeSess == nil {
+										w.mu.Unlock()
+										return
+									}
+									delete(state.subagentSessions, tailerCallID)
+									delete(state.subagentTailers, tailerCallID)
+									var cp *model.TurnBlock
+									if parentBlk := state.toolBlocks[tailerCallID]; parentBlk != nil {
+										if runErr != nil {
+											parentBlk.Status = "error"
+											parentBlk.SubagentStatus = "failed"
+										} else {
+											parentBlk.Status = "ok"
+											parentBlk.SubagentStatus = "completed"
+										}
+										if strings.TrimSpace(finalText) != "" {
+											parentBlk.SubagentSummary = truncateStr(strings.TrimSpace(finalText), 600)
+										}
+										bCopy := *parentBlk
+										cp = &bCopy
+									}
+									evEmit := state.emit
+									evTid := state.threadID
+									w.mu.Unlock()
+									activeSess.Finish(finalText, runErr)
+									if cp != nil && evEmit != nil {
+										evEmit(model.StreamEvent{
+											Type:      "tool_call",
+											ThreadID:  evTid,
+											Block:     cp,
+											Timestamp: time.Now().UTC().Format(time.RFC3339),
+										})
+									}
+								},
+							})
+							if tailer != nil {
+								state.subagentTailers[callID] = tailer
+							}
+						}
+					}
+					if state.subagentTailers[callID] != nil && blk.Status != "error" {
+						blk.Status = "running"
+						blk.SubagentStatus = "running"
+						blk.SubagentSummary = ""
+					} else if blk.Status == "error" || (blk.Status == "ok" && state.subagentTailers[callID] == nil) {
+						var finishErr error
+						if blk.Status == "error" {
+							if outText != "" {
+								finishErr = fmt.Errorf("%s", strings.TrimSpace(outText))
+							} else {
+								finishErr = fmt.Errorf("subagent failed")
+							}
+						}
+						stopTailer := state.subagentTailers[callID]
+						delete(state.subagentTailers, callID)
+						delete(state.subagentSessions, callID)
+						finishSess := subSess
+						finishText := strings.TrimSpace(outText)
+						deferredFinish = append(deferredFinish, func() {
+							if stopTailer != nil {
+								stopTailer.StopAndDrain()
+							}
+							finishSess.Finish(finishText, finishErr)
+						})
+					}
+				}
 			}
 		}
 		blkCopy := *blk
@@ -535,9 +890,38 @@ func (a *AgyACPAdapter) handleAgyNotification(w *warmAgyWorker, method string, p
 			Block:     &blkCopy,
 			Timestamp: nowTS,
 		})
+		if blk.Status == "ok" && blk.ToolKind != model.ToolKindRead && !state.emittedImageCalls[callID] {
+			imgs := extractToolResultImages(update.Content)
+			if len(imgs) == 0 {
+				imgs = extractToolResultImages(update.RawOutput)
+			}
+			if len(imgs) > 0 {
+				if state.emittedImageCalls == nil {
+					state.emittedImageCalls = make(map[string]bool)
+				}
+				state.emittedImageCalls[callID] = true
+				for idx, img := range imgs {
+					imgBlk := makeInlineImageBlock(
+						fmt.Sprintf("blk-img-%s-%d", sanitizeIdentifier(callID), idx),
+						blk.Title,
+						img.MimeType,
+						img.Data,
+					)
+					emitEvs = append(emitEvs, model.StreamEvent{
+						Type:      "image",
+						ThreadID:  tid,
+						Block:     &imgBlk,
+						Timestamp: nowTS,
+					})
+				}
+			}
+		}
 	}
 	w.mu.Unlock()
 
+	for _, fn := range deferredFinish {
+		fn()
+	}
 	if emit != nil {
 		for _, ev := range emitEvs {
 			emit(ev)
@@ -595,15 +979,29 @@ func (a *AgyACPAdapter) handleAgyRequest(w *warmAgyWorker, client *JSONRPCClient
 
 	decision := model.ApprovalAllowOnce
 	reason := ""
+	saveFeedback := true
 	if state != nil {
 		switch state.req.AccessMode {
 		case model.AccessFullAccess:
 			decision = model.ApprovalAllowThread
 		case model.AccessPlan:
-			if strings.EqualFold(req.ToolCall.Kind, "read") || strings.EqualFold(req.ToolCall.Kind, "search") {
+			if isAgyPlanReadOnlyCall(req.ToolCall.Kind, req.ToolCall.RawInput, req.ToolCall.Title) {
 				decision = model.ApprovalAllowOnce
 			} else {
 				decision = model.ApprovalDenied
+				saveFeedback = false
+				reason = i18n.T(state.ctx, "Plan 모드에서는 읽기 전용 작업만 허용됩니다.", "Only read-only actions are allowed in Plan mode.")
+				label := strings.TrimSpace(req.ToolCall.Title)
+				if cmd := firstStringField(req.ToolCall.RawInput, "CommandLine", "command"); cmd != "" {
+					label = NormalizeCommandPreview(cmd)
+				}
+				w.mu.Lock()
+				state.planAutoDenied = true
+				if label != "" {
+					state.planAutoDeniedTool = label
+				}
+				state.lastSegment.Reset()
+				w.mu.Unlock()
 			}
 		default:
 			if state.req.hasApprovalHandler() {
@@ -615,7 +1013,7 @@ func (a *AgyACPAdapter) handleAgyRequest(w *warmAgyWorker, client *JSONRPCClient
 				}
 				title := strings.TrimSpace(req.ToolCall.Title)
 				if title == "" {
-					title = "Tool execution approval"
+					title = i18n.T(state.ctx, "도구 실행 승인", "Tool execution approval")
 				}
 				payloadBytes, _ := json.Marshal(req.ToolCall.RawInput)
 				tar := ToolApprovalRequest{
@@ -625,7 +1023,7 @@ func (a *AgyACPAdapter) handleAgyRequest(w *warmAgyWorker, client *JSONRPCClient
 					Target:     state.req.ExecutionTarget,
 					ActionKind: actionKind,
 					Title:      title,
-					Summary:    fmt.Sprintf("Antigravity wants to run %s.", title),
+					Summary:    i18n.Tf(state.ctx, "Antigravity가 %s 작업을 실행하려고 합니다.", "Antigravity wants to run %s.", title),
 					Payload:    string(payloadBytes),
 				}
 				if cmd := firstStringField(req.ToolCall.RawInput, "CommandLine", "command"); cmd != "" {
@@ -655,7 +1053,7 @@ func (a *AgyACPAdapter) handleAgyRequest(w *warmAgyWorker, client *JSONRPCClient
 		optionID = pickOption("allow_once", "allow_always")
 	default:
 		optionID = pickOption("reject_once", "reject_always")
-		if reason != "" && state != nil {
+		if saveFeedback && reason != "" && state != nil {
 			w.mu.Lock()
 			if state.meta != nil {
 				state.meta.feedback = reason
@@ -671,7 +1069,11 @@ func (a *AgyACPAdapter) handleAgyRequest(w *warmAgyWorker, client *JSONRPCClient
 		},
 	}
 	if reason != "" {
-		response["_meta"] = map[string]any{"morph/rejectionReason": denialMessage(reason)}
+		var dctx context.Context
+		if state != nil {
+			dctx = state.ctx
+		}
+		response["_meta"] = map[string]any{"morph/rejectionReason": denialMessage(dctx, reason)}
 	}
 	_ = client.Respond(id, response)
 }
@@ -717,6 +1119,7 @@ func (a *AgyACPAdapter) handleAgyElicitation(w *warmAgyWorker, client *JSONRPCCl
 	}
 
 	content := encodeAgyElicitationAnswers(questions, otherFields, resp.Answers)
+	appendAgyAttachmentNote(content, resp.Attachments)
 	_ = client.Respond(id, map[string]any{
 		"action":  "accept",
 		"content": content,
@@ -1152,17 +1555,35 @@ func (a *AgyACPAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 	w.sessions[meta.sessionID] = state
 	feedback := meta.feedback
 	meta.feedback = ""
+	prevGIHash := meta.globalInstructionsHash
 	w.mu.Unlock()
 	defer func() {
 		w.mu.Lock()
 		delete(w.sessions, meta.sessionID)
 		w.mu.Unlock()
+		state.closeSubagents(w)
 	}()
+
+	giBlock := ""
+	giHash := ""
+	if !req.IsStaff && !req.IsInternalMemory {
+		giBlock = FormatGlobalInstructionsPrompt(req.GlobalInstructions, req.GlobalInstructionsSource)
+		giHash = GlobalInstructionsHash(req.GlobalInstructions)
+	}
 
 	buildPromptText := func(includeHistory bool) string {
 		text := req.Prompt
 		if includeHistory {
-			text = PromptWithHistory(req.HistorySummary, req.Prompt)
+			text = PromptWithHistoryCtx(ctx, req.HistorySummary, req.Prompt)
+			if mem := strings.TrimSpace(req.MemorySummaryPrompt); mem != "" {
+				text = mem + "\n\n" + text
+			}
+		}
+		if giBlock != "" && (includeHistory || prevGIHash != giHash) {
+			text = giBlock + "\n\n" + text
+		}
+		if hint := strings.TrimSpace(workerPromptHint(req)); hint != "" {
+			text = hint + "\n\n" + text
 		}
 		if feedback != "" {
 			text = "[Previous denial feedback] " + feedback + "\n\n" + text
@@ -1170,8 +1591,12 @@ func (a *AgyACPAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 		return text
 	}
 
+	turnImages := req.Images
+	if !reused && len(req.HistoryImages) > 0 {
+		turnImages = MergeTurnImages(req.HistoryImages, req.Images)
+	}
 	promptText := buildPromptText(!reused)
-	promptParts := buildAgyPromptParts(promptText, req.Images)
+	promptParts := buildAgyPromptParts(promptText, turnImages)
 
 	// Stopping sends the official `session/cancel` and waits for agy to answer the prompt, so the session is
 	// free when the thread's next prompt arrives, such as the continuation of a steered turn.
@@ -1211,7 +1636,10 @@ func (a *AgyACPAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 	var promptRaw json.RawMessage
 	err = nil
 	curParts := promptParts
-	for retry := 0; retry <= agyMaxInSessionTransientRetries; retry++ {
+	planDenialRetried := false
+	refreshedMCPForSchema := false
+	transientRetries := 0
+	for attempt := 0; attempt <= agyMaxInSessionTransientRetries+3; attempt++ {
 		promptRaw, err = runPromptCall(curParts)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -1230,18 +1658,66 @@ func (a *AgyACPAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 		}
 		toolSteps := len(state.toolBlocks)
 		hasRealText := strings.TrimSpace(state.text.String()) != ""
+		hasTextAfterTool := strings.TrimSpace(state.lastSegment.String()) != ""
+		planDenied := state.planAutoDenied
+		planDeniedTool := state.planAutoDeniedTool
 		w.mu.Unlock()
 
 		if err == nil && warnErr != "" {
 			err = fmt.Errorf("agy acp upstream error: %s", warnErr)
 		}
 		if err == nil {
+			var stopInfo struct {
+				StopReason string `json:"stopReason"`
+			}
+			_ = json.Unmarshal(promptRaw, &stopInfo)
+			abortedStop := strings.EqualFold(stopInfo.StopReason, "cancelled") || strings.EqualFold(stopInfo.StopReason, "refusal")
+			if planDenied && (!hasTextAfterTool || abortedStop) && !planDenialRetried {
+				planDenialRetried = true
+				log.Printf("agy: thread %s stopped after AccessPlan auto-denial (stopReason=%q, tool=%q); continuing in-session",
+					req.ThreadID, stopInfo.StopReason, planDeniedTool)
+				w.mu.Lock()
+				state.planAutoDenied = false
+				state.planAutoDeniedTool = ""
+				state.lastSegment.Reset()
+				w.mu.Unlock()
+				curParts = []map[string]any{{
+					"type": "text",
+					"text": "That tool call was blocked because this session is in read-only Plan mode. Do not run mutating commands or edit files; answer directly using only read-only exploration.",
+				}}
+				continue
+			}
 			break
 		}
 
-		if retry < agyMaxInSessionTransientRetries && isTransientAgyRetryableError(err) {
+		if !refreshedMCPForSchema && isAgyMCP400SchemaError(err) {
+			refreshedMCPForSchema = true
+			log.Printf("agy: thread %s hit MCP 400 schema error; resetting session to refresh tool schemas: %v", req.ThreadID, err)
+			w.mu.Lock()
+			state.warningErr = ""
+			state.lastSegment.Reset()
+			delete(w.sessionMap, req.ThreadID)
+			delete(w.sessions, meta.sessionID)
+			w.mu.Unlock()
+			if fresh, fErr := createNewSession(); fErr == nil {
+				if mErr := applyModelAndMode(fresh); mErr == nil {
+					meta = fresh
+					reused = false
+					state.meta = meta
+					w.mu.Lock()
+					w.sessions[meta.sessionID] = state
+					w.mu.Unlock()
+					promptText = buildPromptText(true)
+					curParts = buildAgyPromptParts(promptText, MergeTurnImages(req.HistoryImages, req.Images))
+					continue
+				}
+			}
+		}
+
+		if transientRetries < agyMaxInSessionTransientRetries && isTransientAgyRetryableError(err) {
+			transientRetries++
 			log.Printf("agy: thread %s transient upstream error (toolSteps=%d, retry=%d): %v",
-				req.ThreadID, toolSteps, retry+1, err)
+				req.ThreadID, toolSteps, transientRetries, err)
 			w.mu.Lock()
 			state.warningErr = ""
 			state.lastSegment.Reset()
@@ -1284,7 +1760,7 @@ func (a *AgyACPAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 				w.sessions[meta.sessionID] = state
 				w.mu.Unlock()
 				promptText = buildPromptText(true)
-				curParts = buildAgyPromptParts(promptText, req.Images)
+				curParts = buildAgyPromptParts(promptText, MergeTurnImages(req.HistoryImages, req.Images))
 			}
 			continue
 		}
@@ -1301,6 +1777,9 @@ func (a *AgyACPAdapter) RunTurn(ctx context.Context, req TurnRequest, emit EmitF
 	}
 
 	w.mu.Lock()
+	if !req.IsStaff && !req.IsInternalMemory {
+		meta.globalInstructionsHash = giHash
+	}
 	text := strings.TrimSpace(state.text.String())
 	title := strings.TrimSpace(state.title)
 	contextUsed, contextSize := state.contextUsed, state.contextSize
@@ -1422,6 +1901,46 @@ func (a *AgyACPAdapter) resumeSession(ctx context.Context, w *warmAgyWorker, req
 		return meta, nil
 	}
 	return nil, lastErr
+}
+
+// ForkThread copies the source agy session into a new one for req.ThreadID with ACP `session/fork`, which agy
+// announces under sessionCapabilities, so the copy continues the whole conversation natively.
+func (a *AgyACPAdapter) ForkThread(ctx context.Context, req TurnRequest, sourceSessionID string) (string, error) {
+	src := strings.TrimSpace(sourceSessionID)
+	if src == "" || req.ThreadID == "" {
+		return "", ErrForkUnsupported
+	}
+	w, err := a.getOrStartWorker(req)
+	if err != nil {
+		return "", err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, agyResumeTimeout)
+	defer cancel()
+	raw, err := w.client.Call(callCtx, "session/fork", map[string]any{
+		"sessionId":  src,
+		"cwd":        req.WorkspacePath,
+		"mcpServers": loadACPMCPServers(req),
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "rpc error -32601") {
+			return "", ErrForkUnsupported
+		}
+		return "", err
+	}
+	meta := parseAgySessionNew(raw, req.WorkspacePath)
+	if meta.sessionID == "" {
+		return "", errors.New("agy acp session/fork returned empty sessionId")
+	}
+	meta.plugins = pluginBindingOf(req)
+	if len(meta.availableModels) > 0 {
+		a.mu.Lock()
+		a.models = meta.availableModels
+		a.mu.Unlock()
+	}
+	w.mu.Lock()
+	w.sessionMap[req.ThreadID] = meta
+	w.mu.Unlock()
+	return meta.sessionID, nil
 }
 
 func (a *AgyACPAdapter) Close() error {
@@ -1627,15 +2146,15 @@ func isTransientAgyRetryableError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
 	}
-	if isRateLimitError(err) || isAgyAuthOrPermissionError(err) {
+	if isRateLimitError(err) || isAgyAuthOrPermissionError(err) || isAgyVerificationRequiredText(err.Error()) {
 		return false
 	}
-	return isAgyNotFoundError(err) || isAgyTransient5xxError(err)
+	return isAgyNotFoundError(err) || isAgyTransient5xxError(err) || isAgyTransientExecutorError(err)
 }
 
 // extractAgyWarningError detects official `agy acp` warning banners emitted as agent_message_chunk text
-// (e.g. "⚠ NOT_FOUND (code 404): Requested entity was not found.") when the agent executor aborts on an
-// upstream API/transport error without returning a JSON-RPC error.
+// (e.g. "⚠ NOT_FOUND (code 404): Requested entity was not found." or multiline executor errors)
+// when the agent executor aborts on an upstream API/transport error without returning a JSON-RPC error.
 func extractAgyWarningError(raw string) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if !strings.HasPrefix(trimmed, "⚠") {
@@ -1644,10 +2163,25 @@ func extractAgyWarningError(raw string) (string, bool) {
 	body := strings.TrimPrefix(trimmed, "⚠")
 	body = strings.TrimPrefix(body, "\uFE0F")
 	body = strings.TrimSpace(body)
-	if body == "" || len(body) > 600 || strings.Contains(body, "\n") {
+	if body == "" || len(body) > 1200 {
 		return "", false
 	}
 	lower := strings.ToLower(body)
+	if strings.HasPrefix(lower, "agent executor error:") ||
+		strings.HasPrefix(lower, "output retries exhausted") ||
+		strings.HasPrefix(lower, "a response attempt was discarded") ||
+		isAgyVerificationRequiredText(lower) {
+		return body, true
+	}
+	if firstLine, rest, hasNL := strings.Cut(lower, "\n"); hasNL {
+		if strings.HasPrefix(strings.TrimSpace(rest), "output retries exhausted") ||
+			strings.Contains(firstLine, "quota") ||
+			strings.Contains(firstLine, "usage limit") ||
+			strings.Contains(firstLine, "rate limit") {
+			return body, true
+		}
+		return "", false
+	}
 	for _, marker := range []string{
 		"not_found",
 		"requested entity was not found",

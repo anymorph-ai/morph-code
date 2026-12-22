@@ -16,10 +16,15 @@ targets:
     deploymentTarget: "15.0"
     sources:
       - path: Apps/Shared
+        excludes:
+          - "Resources/**"
+      - path: Apps/Shared/Resources
+        buildPhase: resources
       - path: Apps/MorphMac
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.anymorph.morphcode
+        MORPH_URL_SCHEME: morphcode
         PRODUCT_NAME: Morph Code
         SWIFT_VERSION: "6.0"
         INFOPLIST_FILE: Apps/MorphMac/Info.plist
@@ -29,6 +34,13 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Apps/MorphMac/MorphMac.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: ai.anymorph.morphcode.dev
+          MORPH_URL_SCHEME: morphcode-dev
+        Release:
+          PRODUCT_BUNDLE_IDENTIFIER: ai.anymorph.morphcode
+          MORPH_URL_SCHEME: morphcode
     dependencies:
       - package: MorphCore
     postCompileScripts:

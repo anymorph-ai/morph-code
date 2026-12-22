@@ -15,12 +15,7 @@ import AVFoundation
 @MainActor
 @Observable
 final class MorphVoiceDictator {
-    enum Phase: Equatable, Sendable {
-        case idle
-        case connecting
-        case recording
-        case finalizing
-    }
+    typealias Phase = MorphComposerDictation.Phase
 
     typealias SessionResolver = @Sendable (_ forceRefresh: Bool) async throws -> (session: VoiceTranscriptionSession, fromCache: Bool)
 
@@ -30,8 +25,14 @@ final class MorphVoiceDictator {
     private(set) var audioLevels: [Double] = Array(repeating: 0, count: MorphVoiceDictator.barCount)
     /// Whole seconds elapsed since recording started.
     private(set) var elapsedSeconds: Int = 0
-    /// What the recognizer heard in this recording so far (without the pre-existing composer prefix).
+    /// What the recognizer heard in the currently active (unfrozen) span so far.
     private(set) var liveTranscript = ""
+    /// True while finalizing trailing audio with an automatic submit queued right after completion.
+    private(set) var isSendingAfterFinalize = false
+    /// True when recording has run several seconds with zero audible microphone energy (e.g. muted input).
+    private(set) var isSilentWarning = false
+    /// True once audible speech or a non-empty transcript has been captured in this session.
+    private(set) var hasCapturedSpeech = false
     /// Why dictation could not start or stopped early. The view shows it and clears it.
     var errorMessage: String?
 
@@ -42,11 +43,15 @@ final class MorphVoiceDictator {
 
     static let barCount = 180
 
-    @ObservationIgnored private var onText: (@MainActor (String) -> Void)?
+    @ObservationIgnored private var onPatch: (@MainActor (VoiceDictationTextPatch) -> Void)?
+    @ObservationIgnored private var onSpeechInserted: (@MainActor () -> Void)?
+    @ObservationIgnored private var isComposingMarkedText: (@MainActor () -> Bool)?
+    @ObservationIgnored private var pendingSendAction: (@MainActor () -> Void)?
+    @ObservationIgnored private var deferredEventsWhileComposing: [RealtimeTranscriptionEvent] = []
     @ObservationIgnored private var sessionResolver: SessionResolver?
     @ObservationIgnored private var activeKeywords: [String] = []
     @ObservationIgnored private var activePrompt: String?
-    @ObservationIgnored private var accumulator = RealtimeTranscriptAccumulator()
+    @ObservationIgnored private var editorSession = VoiceDictationEditorSession()
     @ObservationIgnored private var levelMeter = VoiceLevelMeter(capacity: MorphVoiceDictator.barCount)
     /// Bumped on every start, confirm, cancel, and stop so stale callbacks from earlier sessions are dropped.
     @ObservationIgnored private var session = 0
@@ -54,9 +59,14 @@ final class MorphVoiceDictator {
     @ObservationIgnored private var finalizeTimeoutTask: Task<Void, Never>?
     @ObservationIgnored private var bytesSinceLastCommit: Int = 0
     @ObservationIgnored private var secondsSinceLastCommit: Int = 0
+    @ObservationIgnored private var speechFramesSinceLastCommit: Int = 0
+    @ObservationIgnored private var quietFramesAfterSpeech: Int = 0
+    @ObservationIgnored private var hasHeardAudibleEnergyInSession = false
     @ObservationIgnored private var usedCachedSession = false
     @ObservationIgnored private var hasReceivedSessionCreated = false
     @ObservationIgnored private var hasRetriedFreshSession = false
+    @ObservationIgnored private var isApplyingOwnPatch = false
+    private nonisolated let observerStore = MorphNotificationObserverStore()
 
     #if canImport(AVFoundation)
     private nonisolated let pipeline = MorphRealtimeAudioPipeline()
@@ -65,38 +75,55 @@ final class MorphVoiceDictator {
     init() {}
 
     deinit {
+        observerStore.clear()
         #if canImport(AVFoundation)
         pipeline.teardown()
         #endif
     }
 
-    /// Starts realtime dictation (appending after `baseText`), or confirms if already active.
+    /// Starts realtime dictation at `selection` (or end of `initialText`), or stops and keeps text if already active.
     func start(
-        baseText: String,
+        initialText: String,
+        selection: VoiceTextRange? = nil,
         keywords: [String] = [],
         prompt: String? = nil,
+        isComposingMarkedText: (@MainActor () -> Bool)? = nil,
         requestSession: @escaping SessionResolver,
-        onText: @escaping @MainActor (String) -> Void
+        onPatch: @escaping @MainActor (VoiceDictationTextPatch) -> Void,
+        onSpeechInserted: (@MainActor () -> Void)? = nil
     ) {
         if isActive {
-            confirm()
+            stopAndKeep()
             return
         }
         errorMessage = nil
         liveTranscript = ""
         elapsedSeconds = 0
+        isSendingAfterFinalize = false
+        isSilentWarning = false
+        hasCapturedSpeech = false
         bytesSinceLastCommit = 0
         secondsSinceLastCommit = 0
+        speechFramesSinceLastCommit = 0
+        quietFramesAfterSpeech = 0
+        hasHeardAudibleEnergyInSession = false
         usedCachedSession = false
         hasReceivedSessionCreated = false
         hasRetriedFreshSession = false
+        pendingSendAction = nil
+        deferredEventsWhileComposing.removeAll(keepingCapacity: false)
         activeKeywords = keywords
-        activePrompt = prompt
+        editorSession = VoiceDictationEditorSession(initialText: initialText, selection: selection)
+        activePrompt = VoiceDictationPromptBuilder.build(
+            basePrompt: prompt ?? "",
+            precedingText: editorSession.precedingContext
+        )
         sessionResolver = requestSession
-        accumulator = RealtimeTranscriptAccumulator(baseText: baseText)
         levelMeter.reset()
         audioLevels = levelMeter.bars
-        self.onText = onText
+        self.isComposingMarkedText = isComposingMarkedText
+        self.onPatch = onPatch
+        self.onSpeechInserted = onSpeechInserted
         session += 1
         let current = session
 
@@ -118,59 +145,147 @@ final class MorphVoiceDictator {
         }
     }
 
-    /// Finishes recording, commits the final audio turn for punctuation/polish, and keeps the transcript.
-    func confirm() {
+    /// Reconciles manual typing, deletion, paste, or undo inside the composer while dictation is active so live
+    /// ASR updates never overwrite or revert the user's edits.
+    func syncUserEdit(_ newText: String) {
+        guard isActive, !isApplyingOwnPatch else { return }
+        editorSession.reconcileUserEdit(newText: newText)
+        liveTranscript = editorSession.activeTranscript
+    }
+
+    /// Reconciles committed Korean/CJK IME text and replays any realtime events that arrived while marked text
+    /// was active, ensuring zero broken Hangul syllables and zero lost words.
+    func flushDeferredPatchAfterIMECommit(_ committedText: String) {
+        guard isActive, !isApplyingOwnPatch else { return }
+        editorSession.reconcileUserEdit(newText: committedText)
+        liveTranscript = editorSession.activeTranscript
+        guard !deferredEventsWhileComposing.isEmpty else { return }
+        let queued = deferredEventsWhileComposing
+        deferredEventsWhileComposing.removeAll(keepingCapacity: false)
+        let current = session
+        for event in queued {
+            guard self.session == current, phase == .recording || phase == .finalizing else { break }
+            applyTranscriptionEvent(event)
+        }
+    }
+
+    /// Relocates the dictation insertion point when the user moves the caret while no active speech span is open.
+    func syncUserSelection(_ selection: VoiceTextRange) {
+        guard isActive, !isApplyingOwnPatch else { return }
+        editorSession.relocateAnchorIfIdle(to: selection)
+    }
+
+    /// Stops the microphone, commits any trailing audio for punctuation polish, and keeps the draft in the composer
+    /// so the member can continue typing, attach files, or start another dictation burst.
+    func stopAndKeep() {
+        finalizeSession(sendAfter: nil)
+    }
+
+    /// Stops the microphone, commits any trailing audio (briefly waiting for the final words), and automatically
+    /// invokes `send` as soon as the final transcript lands. Tapping again while finalizing sends immediately.
+    func finishAndSend(_ send: @escaping @MainActor () -> Void) {
         switch phase {
         case .idle:
-            return
+            send()
         case .connecting:
-            cancel()
+            teardownState()
+            send()
         case .finalizing:
+            pendingSendAction = send
+            isSendingAfterFinalize = true
+            finishKeepingTranscript()
+        case .recording:
+            finalizeSession(sendAfter: send)
+        }
+    }
+
+    /// Legacy alias kept for any caller expecting confirm-without-send semantics.
+    func confirm() {
+        stopAndKeep()
+    }
+
+    private func finalizeSession(sendAfter: (@MainActor () -> Void)?) {
+        switch phase {
+        case .idle:
+            sendAfter?()
+        case .connecting:
+            if let sendAfter {
+                teardownState()
+                sendAfter()
+            } else {
+                cancel()
+            }
+        case .finalizing:
+            if let sendAfter {
+                pendingSendAction = sendAfter
+                isSendingAfterFinalize = true
+            }
             finishKeepingTranscript()
         case .recording:
             let current = session
             elapsedTask?.cancel()
             elapsedTask = nil
             #if canImport(AVFoundation)
-            pipeline.stopCaptureOnly()
+            let flushed = pipeline.stopCaptureOnly()
+            bytesSinceLastCommit += flushed.bytes
+            if flushed.peakLevel >= 0.045 {
+                hasHeardAudibleEnergyInSession = true
+                hasCapturedSpeech = true
+            }
             #endif
 
-            guard bytesSinceLastCommit > 0 else {
+            let needsCommit = bytesSinceLastCommit > 0 && (hasHeardAudibleEnergyInSession || hasCapturedSpeech)
+            guard needsCommit else {
+                pendingSendAction = sendAfter
                 finishKeepingTranscript()
                 return
             }
 
+            pendingSendAction = sendAfter
+            isSendingAfterFinalize = sendAfter != nil
             phase = .finalizing
             #if canImport(AVFoundation)
             pipeline.commitTurn(withTrailingSilenceMs: 240)
             #endif
             bytesSinceLastCommit = 0
             secondsSinceLastCommit = 0
+            speechFramesSinceLastCommit = 0
+            quietFramesAfterSpeech = 0
 
             finalizeTimeoutTask?.cancel()
+            // Keep send-after-finalize snappy (~1.8s cap; Azure normally completes in ~200-400ms).
+            let timeoutMs = sendAfter != nil ? 1800 : 3500
             finalizeTimeoutTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(4000))
+                try? await Task.sleep(for: .milliseconds(timeoutMs))
                 guard let self, self.session == current, self.phase == .finalizing else { return }
                 self.finishKeepingTranscript()
             }
         }
     }
 
-    /// Cancels recording immediately and restores whatever text was in the composer before dictation started.
+    /// Cancels recording immediately: restores exact pre-dictation text when no manual edits were made, or strips
+    /// only the active unedited dictation span so manual edits made during recording are preserved.
     func cancel() {
-        let base = accumulator.baseText
-        let handler = onText
-        let shouldRestore = phase != .idle
+        guard phase != .idle else { return }
+        let handler = onPatch
+        let patch = editorSession.cancelPatch()
         teardownState()
-        if shouldRestore {
-            handler?(base)
+        if let patch {
+            applyPatch(patch, via: handler)
         }
     }
 
-    /// Stops recording immediately (e.g. thread switch or submit), keeping whatever text has already streamed.
+    /// Stops recording immediately (e.g. thread switch or view disappear), keeping whatever text is already in composer.
     func stop() {
         guard phase != .idle else { return }
         teardownState()
+    }
+
+    private func applyPatch(_ patch: VoiceDictationTextPatch, via handler: (@MainActor (VoiceDictationTextPatch) -> Void)?) {
+        guard let handler else { return }
+        isApplyingOwnPatch = true
+        defer { isApplyingOwnPatch = false }
+        handler(patch)
     }
 
     // MARK: - Instant Capture + Parallel WebSocket Attach
@@ -178,7 +293,7 @@ final class MorphVoiceDictator {
     #if canImport(AVFoundation)
     private func beginCaptureAndConnect(session current: Int, forceRefresh: Bool) {
         guard Self.hasMicrophoneUsageDescription() else {
-            fail("앱에 마이크 권한 설명이 없어 받아쓰기를 시작할 수 없습니다.", preserveTranscript: false)
+            fail(L("Cannot start dictation because the app is missing a microphone usage description."), preserveTranscript: false)
             return
         }
         do {
@@ -193,10 +308,11 @@ final class MorphVoiceDictator {
                 }
             )
             phase = .recording
+            installAudioObservers(session: current)
             startElapsedClock(session: current)
         } catch {
             pipeline.teardown()
-            fail("실시간 음성 인식을 시작하지 못했습니다. \(error.localizedDescription)", preserveTranscript: false)
+            fail(L("Failed to start live voice dictation. %@", error.localizedDescription), preserveTranscript: false)
             return
         }
 
@@ -220,7 +336,7 @@ final class MorphVoiceDictator {
 
             guard let self, self.session == current, self.phase == .recording || self.phase == .finalizing else { return }
             guard let url = URL(string: resolved.session.wsUrl) else {
-                self.fail("음성 인식 서버 주소가 올바르지 않습니다.", preserveTranscript: !self.liveTranscript.isEmpty)
+                self.fail(L("Invalid voice dictation server URL."), preserveTranscript: !self.liveTranscript.isEmpty)
                 return
             }
 
@@ -256,7 +372,7 @@ final class MorphVoiceDictator {
     }
     #else
     private func beginCaptureAndConnect(session current: Int, forceRefresh: Bool) {
-        fail("이 기기에서는 실시간 받아쓰기를 지원하지 않습니다.", preserveTranscript: false)
+        fail(L("Live dictation is not supported on this device."), preserveTranscript: false)
     }
     #endif
 
@@ -268,6 +384,10 @@ final class MorphVoiceDictator {
                 guard !Task.isCancelled, let self, self.session == current, self.phase == .recording else { break }
                 self.elapsedSeconds += 1
                 self.secondsSinceLastCommit += 1
+                // Surface a subtle silent-mic hint if 6+ seconds pass with zero audible speech energy.
+                if self.elapsedSeconds >= 6, !self.hasHeardAudibleEnergyInSession, !self.isSilentWarning {
+                    self.isSilentWarning = true
+                }
                 // Safeguard very long continuous recordings so turns commit cleanly without hitting buffer caps.
                 if self.secondsSinceLastCommit >= 80, self.bytesSinceLastCommit > 0 {
                     #if canImport(AVFoundation)
@@ -275,9 +395,55 @@ final class MorphVoiceDictator {
                     #endif
                     self.bytesSinceLastCommit = 0
                     self.secondsSinceLastCommit = 0
+                    self.speechFramesSinceLastCommit = 0
+                    self.quietFramesAfterSpeech = 0
                 }
             }
         }
+    }
+
+    private func installAudioObservers(session current: Int) {
+        removeAudioObservers()
+        #if canImport(AVFoundation)
+        let routeToken = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.session == current, self.phase == .recording else { return }
+                self.handleAudioInterruption(reason: L("Audio input changed — kept what was transcribed so far."))
+            }
+        }
+        observerStore.add(routeToken)
+        #if os(iOS)
+        let interruptionToken = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let info = notification.userInfo,
+                  let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: rawType) == .began else {
+                return
+            }
+            MainActor.assumeIsolated {
+                guard let self, self.session == current, self.phase == .recording else { return }
+                self.handleAudioInterruption(reason: L("Audio interrupted — kept what was transcribed so far."))
+            }
+        }
+        observerStore.add(interruptionToken)
+        #endif
+        #endif
+    }
+
+    private func removeAudioObservers() {
+        observerStore.clear()
+    }
+
+    private func handleAudioInterruption(reason: String) {
+        teardownState()
+        errorMessage = reason
     }
 
     private func receiveAudioMetrics(session current: Int, byteCount: Int, level: Double) {
@@ -285,6 +451,31 @@ final class MorphVoiceDictator {
         bytesSinceLastCommit += byteCount
         levelMeter.push(level: level)
         audioLevels = levelMeter.bars
+
+        // Track audible speech vs natural sentence pause (~80ms per chunk -> ~12.5 chunks/sec).
+        if level >= 0.045 {
+            hasHeardAudibleEnergyInSession = true
+            hasCapturedSpeech = true
+            if isSilentWarning { isSilentWarning = false }
+            speechFramesSinceLastCommit += 1
+            quietFramesAfterSpeech = 0
+        } else if speechFramesSinceLastCommit > 0 {
+            quietFramesAfterSpeech += 1
+        }
+
+        // Natural sentence-boundary auto-commit: after >= ~2.4s of speech (30 frames) followed by ~1.6s of quiet
+        // (20 frames), commit the turn so punctuation polishes and earlier sentences lock for conflict-free editing.
+        if speechFramesSinceLastCommit >= 30, quietFramesAfterSpeech >= 20, bytesSinceLastCommit > 0 {
+            #if canImport(AVFoundation)
+            self.pipeline.commitTurn(withTrailingSilenceMs: 0)
+            #endif
+            bytesSinceLastCommit = 0
+            secondsSinceLastCommit = 0
+            speechFramesSinceLastCommit = 0
+            quietFramesAfterSpeech = 0
+            return
+        }
+
         // Soft mid-recording commit during a quiet breath after 50s of speech to keep latency snappy.
         if secondsSinceLastCommit >= 50, level < 0.05, bytesSinceLastCommit > 0 {
             #if canImport(AVFoundation)
@@ -292,6 +483,8 @@ final class MorphVoiceDictator {
             #endif
             bytesSinceLastCommit = 0
             secondsSinceLastCommit = 0
+            speechFramesSinceLastCommit = 0
+            quietFramesAfterSpeech = 0
         }
     }
 
@@ -303,16 +496,31 @@ final class MorphVoiceDictator {
             pipeline.markSessionEstablished()
             #endif
         }
-        if let errMessage = accumulator.apply(event) {
-            fail("음성 인식 오류: \(errMessage)", preserveTranscript: !liveTranscript.isEmpty)
+        // While Korean/CJK IME has active marked text, hold ASR events until the syllable commits so the text view
+        // and `editorSession` stay strictly synchronized without corrupting in-progress composition.
+        if phase == .recording, isComposingMarkedText?() == true {
+            deferredEventsWhileComposing.append(event)
             return
         }
-        let updated = accumulator.transcript
-        if updated != liveTranscript {
-            liveTranscript = updated
-            onText?(accumulator.composedText)
+        applyTranscriptionEvent(event)
+    }
+
+    private func applyTranscriptionEvent(_ event: RealtimeTranscriptionEvent) {
+        let hadSpeechBefore = editorSession.didInsertSpeech
+        let result = editorSession.apply(event)
+        if let errMessage = result.error {
+            fail(L("Voice recognition error: %@", errMessage), preserveTranscript: editorSession.didInsertSpeech || editorSession.didManualEdit)
+            return
         }
-        if case .completed = event, phase == .finalizing, accumulator.pendingItemCount == 0 {
+        liveTranscript = editorSession.activeTranscript
+        if let patch = result.patch {
+            if !hadSpeechBefore && editorSession.didInsertSpeech {
+                hasCapturedSpeech = true
+                onSpeechInserted?()
+            }
+            applyPatch(patch, via: onPatch)
+        }
+        if case .completed = event, phase == .finalizing, editorSession.pendingItemCount == 0 {
             finishKeepingTranscript()
         }
     }
@@ -337,24 +545,23 @@ final class MorphVoiceDictator {
         case .finalizing:
             finishKeepingTranscript()
         case .connecting, .recording:
-            let reason = (message?.isEmpty == false) ? message! : "실시간 음성 연결이 끊어졌습니다."
-            fail(reason, preserveTranscript: !liveTranscript.isEmpty)
+            let reason = (message?.isEmpty == false) ? message! : L("Live voice connection lost.")
+            fail(reason, preserveTranscript: editorSession.didInsertSpeech || editorSession.didManualEdit)
         }
     }
 
     private func finishKeepingTranscript() {
-        let finalText = accumulator.composedText
-        let handler = onText
+        let sendAction = pendingSendAction
         teardownState()
-        handler?(finalText)
+        sendAction?()
     }
 
     private func fail(_ message: String, preserveTranscript: Bool) {
-        let restoreText = preserveTranscript ? nil : accumulator.baseText
-        let handler = onText
+        let handler = onPatch
+        let patch = preserveTranscript ? nil : editorSession.cancelPatch()
         teardownState()
-        if let restoreText {
-            handler?(restoreText)
+        if let patch {
+            applyPatch(patch, via: handler)
         }
         errorMessage = message
     }
@@ -363,8 +570,14 @@ final class MorphVoiceDictator {
         session += 1
         phase = .idle
         elapsedSeconds = 0
+        isSendingAfterFinalize = false
+        isSilentWarning = false
+        hasCapturedSpeech = false
         bytesSinceLastCommit = 0
         secondsSinceLastCommit = 0
+        speechFramesSinceLastCommit = 0
+        quietFramesAfterSpeech = 0
+        hasHeardAudibleEnergyInSession = false
         usedCachedSession = false
         hasReceivedSessionCreated = false
         hasRetriedFreshSession = false
@@ -372,7 +585,12 @@ final class MorphVoiceDictator {
         elapsedTask = nil
         finalizeTimeoutTask?.cancel()
         finalizeTimeoutTask = nil
-        onText = nil
+        removeAudioObservers()
+        onPatch = nil
+        onSpeechInserted = nil
+        isComposingMarkedText = nil
+        pendingSendAction = nil
+        deferredEventsWhileComposing.removeAll(keepingCapacity: false)
         sessionResolver = nil
         levelMeter.reset()
         audioLevels = levelMeter.bars
@@ -384,13 +602,13 @@ final class MorphVoiceDictator {
     private static func friendlySessionError(_ error: Error) -> String {
         if case let SyncError.httpStatus(code, body) = error {
             if code == 503 || body?.contains("voice_transcription_not_configured") == true {
-                return "서버에 Azure 실시간 음성 인식이 설정되지 않았습니다."
+                return L("Azure live speech recognition is not configured on the server.")
             }
             if code == 401 || code == 403 {
-                return "로그인 세션을 확인한 뒤 음성 인식을 다시 시도해 주세요."
+                return L("Check your sign-in session and try voice input again.")
             }
         }
-        return "실시간 음성 인식 세션을 열지 못했습니다. \(error.localizedDescription)"
+        return L("Failed to open live voice session. %@", error.localizedDescription)
     }
 
     // MARK: - Microphone Permission
@@ -416,19 +634,19 @@ final class MorphVoiceDictator {
     nonisolated private static func authorizeMicrophone() async -> String? {
         #if canImport(AVFoundation)
         guard hasMicrophoneUsageDescription() else {
-            return "앱에 마이크 권한 설명이 없어 받아쓰기를 시작할 수 없습니다."
+            return L("Cannot start dictation because the app is missing a microphone usage description.")
         }
         let granted = await microphoneAuthorization()
         guard granted else {
             #if os(macOS)
-            return "마이크 권한이 꺼져 있습니다. 시스템 설정 > 개인정보 보호 및 보안 > 마이크에서 Morph를 허용해 주세요."
+            return L("Microphone access is turned off. Allow Morph in System Settings > Privacy & Security > Microphone.")
             #else
-            return "마이크 권한이 꺼져 있습니다. 설정 > Morph에서 마이크 접근을 허용해 주세요."
+            return L("Microphone access is turned off. Allow microphone access in Settings > Morph.")
             #endif
         }
         return nil
         #else
-        return "이 기기에서는 받아쓰기를 지원하지 않습니다."
+        return L("Dictation is not supported on this device.")
         #endif
     }
 
@@ -457,14 +675,26 @@ final class MorphVoiceDictator {
     #endif
 }
 
-#if DEBUG
-@MainActor
-@Observable
-final class MorphVoiceDictationQA {
-    static let shared = MorphVoiceDictationQA()
-    var overrideState: MorphComposerDictation?
+/// Thread-safe holder for NotificationCenter tokens so `MorphVoiceDictator.deinit` can remove observers under Swift 6.
+private final class MorphNotificationObserverStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tokens: [NSObjectProtocol] = []
+
+    func add(_ token: NSObjectProtocol) {
+        lock.withLock { tokens.append(token) }
+    }
+
+    func clear() {
+        let taken: [NSObjectProtocol] = lock.withLock {
+            let existing = tokens
+            tokens.removeAll()
+            return existing
+        }
+        for token in taken {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
 }
-#endif
 
 // MARK: - Off-Main-Actor Instant Capture + Pre-Buffered Realtime WebSocket Pipeline
 
@@ -478,8 +708,8 @@ final class MorphRealtimeAudioPipeline: @unchecked Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .noInput: return "사용할 수 있는 마이크 입력이 없습니다."
-            case .converterUnavailable: return "오디오 포맷 변환기를 초기화하지 못했습니다."
+            case .noInput: return L("No microphone input available.")
+            case .converterUnavailable: return L("Failed to initialize audio format converter.")
             }
         }
     }
@@ -701,7 +931,9 @@ final class MorphRealtimeAudioPipeline: @unchecked Sendable {
     }
 
     /// Stops microphone capture immediately while keeping the WebSocket open for final commit results.
-    func stopCaptureOnly() {
+    /// Returns the trailing PCM byte count and level flushed synchronously so short utterances are never dropped.
+    @discardableResult
+    func stopCaptureOnly() -> (bytes: Int, peakLevel: Double) {
         let taken: (AVAudioEngine?, MorphPCMChunker?) = lock.withLock {
             guard isCapturing else { return (nil, nil) }
             isCapturing = false
@@ -717,7 +949,7 @@ final class MorphRealtimeAudioPipeline: @unchecked Sendable {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             #endif
         }
-        taken.1?.flush()
+        return taken.1?.flush() ?? (0, 0)
     }
 
     /// Flushes optional trailing silence and commits the buffered audio turn (or queues the commit if still connecting).
@@ -875,7 +1107,8 @@ private final class MorphPCMChunker: @unchecked Sendable {
         }
     }
 
-    func flush() {
+    @discardableResult
+    func flush() -> (bytes: Int, peakLevel: Double) {
         let remaining: Data? = lock.withLock {
             guard !pending.isEmpty else { return nil }
             let ready = pending
@@ -883,8 +1116,11 @@ private final class MorphPCMChunker: @unchecked Sendable {
             return ready
         }
         if let remaining {
-            emit(remaining)
+            let level = VoiceLevelMeter.normalizedLevel(pcm16Data: remaining)
+            onChunk(remaining, level)
+            return (remaining.count, level)
         }
+        return (0, 0)
     }
 
     private func emit(_ chunk: Data) {

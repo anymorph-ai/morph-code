@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +15,12 @@ import (
 )
 
 const defaultOpenAIBaseURL = "https://api.openai.com/v1"
+
+const (
+	codexClientVersion = "0.177.3"
+	codexOriginator    = "codex_cli_rs"
+	codexUserAgent     = "codex_cli_rs/0.177.3 (Mac OS 15.0; arm64)"
+)
 
 func (c *ProviderClient) streamCodex(ctx context.Context, req LLMRequest, cb StreamCallbacks) (*LLMResponse, error) {
 	wireModel := strings.TrimSpace(req.WireModel)
@@ -40,7 +48,7 @@ func (c *ProviderClient) streamCodex(ctx context.Context, req LLMRequest, cb Str
 			"content": []map[string]any{{"type": "input_text", "text": sp}},
 		})
 	}
-	msgItems := buildCodexInputItems(req.Messages)
+	msgItems := buildCodexInputItemsForModel(prepareRequestImages(req.Messages), wireModel)
 	if len(msgItems) == 0 {
 		msgItems = []map[string]any{{
 			"type":    "message",
@@ -61,16 +69,18 @@ func (c *ProviderClient) streamCodex(ctx context.Context, req LLMRequest, cb Str
 
 	payload := map[string]any{
 		"model":        wireModel,
-		"store":        false,
 		"stream":       true,
 		"instructions": "You are Morph Code.",
 		"input":        inputItems,
-		"include":      []string{"reasoning.encrypted_content"},
 	}
-	if req.SessionID != "" {
-		payload["prompt_cache_key"] = req.SessionID
-	} else if req.ThreadID != "" {
-		payload["prompt_cache_key"] = req.ThreadID
+	if !isCustom {
+		payload["store"] = false
+		payload["include"] = []string{"reasoning.encrypted_content"}
+		if req.SessionID != "" {
+			payload["prompt_cache_key"] = req.SessionID
+		} else if req.ThreadID != "" {
+			payload["prompt_cache_key"] = req.ThreadID
+		}
 	}
 
 	// Keep the root reasoning.effort anchored to the session's initial effort so mid-session
@@ -139,32 +149,56 @@ func (c *ProviderClient) streamCodex(ctx context.Context, req LLMRequest, cb Str
 	if apiKey := strings.TrimSpace(req.APIKey); apiKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	applyCustomHeaders(httpReq.Header, req.Headers)
-
-	resp, err := c.httpClient().Do(httpReq)
-	if err != nil {
-		return nil, err
+	if !isCustom {
+		if req.SessionID != "" {
+			httpReq.Header.Set("session_id", req.SessionID)
+		} else if req.ThreadID != "" {
+			httpReq.Header.Set("session_id", req.ThreadID)
+		}
+		if ts := strings.TrimSpace(req.CodexTurnState); ts != "" {
+			httpReq.Header.Set("x-codex-turn-state", ts)
+		}
 	}
-	defer resp.Body.Close()
+	applyCustomHeaders(httpReq.Header, req.Headers)
 
 	prov := req.Provider
 	if prov == "" {
 		prov = model.ProviderCodex
 	}
+	resp, err := c.httpClient().Do(httpReq)
+	if err != nil {
+		return nil, classifyTransportError(ctx, prov, "codex request", err)
+	}
+	defer resp.Body.Close()
+
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		pErr := classifyHTTPError(prov, resp)
 		return &LLMResponse{RateLimited: pErr.RateLimited, ActualModel: wireModel}, pErr
 	}
 
-	return parseCodexSSE(resp.Body, prov, wireModel, cb)
+	res, parseErr := parseCodexSSE(resp.Body, prov, wireModel, cb)
+	if parseErr != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return res, parseErr
+	}
+	if res != nil {
+		if ts := strings.TrimSpace(resp.Header.Get("x-codex-turn-state")); ts != "" {
+			res.CodexTurnState = ts
+		}
+	}
+	return res, nil
 }
 
 func sanitizeCodexCallID(id string) string {
+	orig := id
 	if idx := strings.IndexAny(id, "|\n"); idx > 0 {
 		id = id[:idx]
 	}
 	if len(id) > 64 {
-		id = id[:64]
+		sum := sha256.Sum256([]byte(orig))
+		id = id[:55] + "_" + hex.EncodeToString(sum[:4])
 	}
 	if id == "" {
 		return "call_morph"
@@ -172,9 +206,31 @@ func sanitizeCodexCallID(id string) string {
 	return id
 }
 
+func normalizeCodexModelFamily(id string) string {
+	s := strings.ToLower(strings.TrimSpace(id))
+	s = strings.TrimPrefix(s, "codex/")
+	s = strings.TrimPrefix(s, "openai/")
+	for _, suf := range []string{"-low", "-medium", "-high", "-xhigh", "-max", "-fast"} {
+		s = strings.TrimSuffix(s, suf)
+	}
+	return s
+}
+
+func codexSameModelFamily(msgModel, wireModel string) bool {
+	if strings.TrimSpace(msgModel) == "" || strings.TrimSpace(wireModel) == "" {
+		return true
+	}
+	return normalizeCodexModelFamily(msgModel) == normalizeCodexModelFamily(wireModel)
+}
+
 func buildCodexInputItems(msgs []Message) []map[string]any {
+	return buildCodexInputItemsForModel(msgs, "")
+}
+
+func buildCodexInputItemsForModel(msgs []Message, wireModel string) []map[string]any {
+	lastUserIdx := lastUserMessageIndex(msgs)
 	var out []map[string]any
-	for _, m := range msgs {
+	for i, m := range msgs {
 		switch m.Role {
 		case RoleConfigUpdate:
 			if m.ReasoningEffort.Valid() {
@@ -183,6 +239,14 @@ func buildCodexInputItems(msgs []Message) []map[string]any {
 					"reasoning": map[string]any{
 						"effort": string(m.ReasoningEffort),
 					},
+				})
+			}
+		case RoleContextUpdate:
+			if txt := strings.TrimSpace(m.TextContent()); txt != "" {
+				out = append(out, map[string]any{
+					"type":    "message",
+					"role":    "developer",
+					"content": []map[string]any{{"type": "input_text", "text": txt}},
 				})
 			}
 		case RoleUser:
@@ -219,7 +283,10 @@ func buildCodexInputItems(msgs []Message) []map[string]any {
 			for _, b := range m.Content {
 				switch b.Type {
 				case BlockThinking:
-					if m.Provider == model.ProviderCodex && b.EncryptedContent != "" {
+					// Replay encrypted reasoning only within the active user turn's tool-call chain
+					// (and same model family); omitting completed prior-turn encrypted_content avoids
+					// sending multi-kilobyte opaque reasoning blobs on every subsequent turn.
+					if i > lastUserIdx && m.Provider == model.ProviderCodex && b.EncryptedContent != "" && codexSameModelFamily(m.ModelID, wireModel) {
 						item := map[string]any{
 							"type":              "reasoning",
 							"encrypted_content": b.EncryptedContent,
@@ -313,16 +380,22 @@ func buildCodexInputItems(msgs []Message) []map[string]any {
 	return out
 }
 
+type codexSSEError struct {
+	Type    string `json:"type"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
 type codexSSEEvent struct {
-	Type      string `json:"type"`
-	Delta     string `json:"delta"`
-	ItemID    string `json:"item_id"`
-	Arguments string `json:"arguments"`
-	Name      string `json:"name"`
-	Message   string `json:"message"`
-	Error     *struct {
-		Message string `json:"message"`
-	} `json:"error"`
+	Type      string         `json:"type"`
+	Code      string         `json:"code"`
+	Delta     string         `json:"delta"`
+	Refusal   string         `json:"refusal"`
+	ItemID    string         `json:"item_id"`
+	Arguments string         `json:"arguments"`
+	Name      string         `json:"name"`
+	Message   string         `json:"message"`
+	Error     *codexSSEError `json:"error"`
 	Item      *struct {
 		Type             string `json:"type"`
 		ID               string `json:"id"`
@@ -330,13 +403,19 @@ type codexSSEEvent struct {
 		Name             string `json:"name"`
 		Arguments        string `json:"arguments"`
 		EncryptedContent string `json:"encrypted_content"`
+		Content          []struct {
+			Type    string `json:"type"`
+			Text    string `json:"text"`
+			Refusal string `json:"refusal"`
+		} `json:"content"`
 	} `json:"item"`
-	Response  *struct {
-		ID    string `json:"id"`
-		Model string `json:"model"`
-		Error *struct {
-			Message string `json:"message"`
-		} `json:"error"`
+	Response *struct {
+		ID                string         `json:"id"`
+		Model             string         `json:"model"`
+		Error             *codexSSEError `json:"error"`
+		IncompleteDetails *struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
 		Usage *struct {
 			InputTokens        int64 `json:"input_tokens"`
 			OutputTokens       int64 `json:"output_tokens"`
@@ -352,7 +431,7 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 	sc := bufio.NewScanner(body)
 	bufPtr := getSSEBuf()
 	defer putSSEBuf(bufPtr)
-	sc.Buffer(*bufPtr, 8*1024*1024)
+	sc.Buffer(*bufPtr, maxSSEScannerBytes)
 
 	res := &LLMResponse{
 		Message:     Message{Role: RoleAssistant, Provider: provider, ModelID: defaultModel},
@@ -361,15 +440,44 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 	}
 
 	var textBuf strings.Builder
+	var refusalBuf strings.Builder
+	var sawRefusal bool
 	var thinkingBuf strings.Builder
 	var encryptedReasoning string
 
 	type pendingCall struct {
-		itemID string
-		callID string
-		name   string
-		args   strings.Builder
-		done   bool
+		itemID  string
+		callID  string
+		name    string
+		args    strings.Builder
+		done    bool
+		emitted bool
+	}
+	emitReadyToolCall := func(pc *pendingCall) {
+		if pc == nil || pc.emitted || !pc.done || cb.OnToolCall == nil || strings.TrimSpace(pc.name) == "" {
+			return
+		}
+		cid := pc.callID
+		if cid == "" {
+			cid = pc.itemID
+		}
+		if cid == "" {
+			return
+		}
+		argsStr := strings.TrimSpace(pc.args.String())
+		if argsStr == "" {
+			argsStr = "{}"
+		}
+		if !json.Valid([]byte(argsStr)) {
+			return
+		}
+		pc.emitted = true
+		cb.OnToolCall(ContentBlock{
+			Type:      BlockToolCall,
+			ID:        cid,
+			Name:      pc.name,
+			Arguments: json.RawMessage(argsStr),
+		})
 	}
 	callsByItem := make(map[string]*pendingCall, 4)
 	var callOrder []string
@@ -388,20 +496,26 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 		switch ev.Type {
 		case "error", "response.failed":
 			msg := string(dataBytes)
-			if ev.Response != nil && ev.Response.Error != nil && ev.Response.Error.Message != "" {
-				msg = ev.Response.Error.Message
-			} else if ev.Error != nil && ev.Error.Message != "" {
-				msg = ev.Error.Message
-			} else if ev.Message != "" {
-				msg = ev.Message
+			var errCode, errType string
+			if ev.Response != nil && ev.Response.Error != nil {
+				errCode = ev.Response.Error.Code
+				errType = ev.Response.Error.Type
+				if ev.Response.Error.Message != "" {
+					msg = ev.Response.Error.Message
+				}
+			} else if ev.Error != nil {
+				errCode = ev.Error.Code
+				errType = ev.Error.Type
+				if ev.Error.Message != "" {
+					msg = ev.Error.Message
+				}
+			} else {
+				errCode = ev.Code
+				if ev.Message != "" {
+					msg = ev.Message
+				}
 			}
-			return nil, &ProviderError{
-				Provider:        provider,
-				StatusCode:      500,
-				Message:         msg,
-				ContextOverflow: IsContextOverflowMessage(msg),
-				Retryable:       strings.Contains(strings.ToLower(msg), "server_error") || strings.Contains(strings.ToLower(msg), "overloaded"),
-			}
+			return nil, classifyCodexSSEError(provider, errCode, errType, msg)
 
 		case "response.output_text.delta":
 			if ev.Delta != "" {
@@ -409,6 +523,19 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 				if cb.OnTextDelta != nil {
 					cb.OnTextDelta(ev.Delta)
 				}
+			}
+
+		case "response.refusal.delta":
+			sawRefusal = true
+			if ev.Delta != "" {
+				refusalBuf.WriteString(ev.Delta)
+			}
+
+		case "response.refusal.done":
+			sawRefusal = true
+			if ev.Refusal != "" {
+				refusalBuf.Reset()
+				refusalBuf.WriteString(ev.Refusal)
 			}
 
 		case "response.reasoning_summary_text.delta":
@@ -452,6 +579,7 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 					pc.name = ev.Name
 				}
 				pc.done = true
+				emitReadyToolCall(pc)
 			}
 
 		case "response.output_item.done":
@@ -459,6 +587,15 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 				continue
 			}
 			switch ev.Item.Type {
+			case "message":
+				for _, part := range ev.Item.Content {
+					if strings.EqualFold(strings.TrimSpace(part.Type), "refusal") {
+						sawRefusal = true
+						if refusalBuf.Len() == 0 && part.Refusal != "" {
+							refusalBuf.WriteString(part.Refusal)
+						}
+					}
+				}
 			case "reasoning":
 				if ev.Item.EncryptedContent != "" {
 					encryptedReasoning = ev.Item.EncryptedContent
@@ -486,12 +623,18 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 					pc.args.WriteString(ev.Item.Arguments)
 				}
 				pc.done = true
+				emitReadyToolCall(pc)
 			}
 
 		case "response.completed", "response.done", "response.incomplete":
 			sawTerminal = true
 			if ev.Type == "response.incomplete" {
-				res.StopReason = StopMaxTokens
+				if ev.Response != nil && ev.Response.IncompleteDetails != nil &&
+					strings.EqualFold(strings.TrimSpace(ev.Response.IncompleteDetails.Reason), "content_filter") {
+					res.StopReason = StopRefusal
+				} else {
+					res.StopReason = StopMaxTokens
+				}
 			}
 			if ev.Response != nil {
 				if ev.Response.ID != "" {
@@ -518,7 +661,7 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("read codex stream: %w", err)
+		return nil, classifyTransportError(context.Background(), provider, "read codex stream", err)
 	}
 	if !sawTerminal {
 		return nil, &ProviderError{
@@ -535,6 +678,9 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 			Thinking:         thinkingBuf.String(),
 			EncryptedContent: encryptedReasoning,
 		})
+	}
+	if textBuf.Len() == 0 && refusalBuf.Len() > 0 {
+		textBuf.WriteString(refusalBuf.String())
 	}
 	if textBuf.Len() > 0 {
 		res.Message.Content = append(res.Message.Content, ContentBlock{
@@ -570,7 +716,8 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 		}
 		res.Message.Content = append(res.Message.Content, tc)
 		hasToolCalls = true
-		if cb.OnToolCall != nil {
+		if !pc.emitted && cb.OnToolCall != nil {
+			pc.emitted = true
 			cb.OnToolCall(tc)
 		}
 	}
@@ -585,8 +732,65 @@ func parseCodexSSE(body interface{ Read([]byte) (int, error) }, provider model.P
 		}
 	} else if hasToolCalls {
 		res.StopReason = StopToolUse
+	} else if sawRefusal {
+		res.StopReason = StopRefusal
 	}
 	return res, nil
+}
+
+func classifyCodexSSEError(provider model.Provider, errCode, errType, msg string) *ProviderError {
+	combined := strings.ToLower(strings.Join([]string{errCode, errType, msg}, " "))
+	payloadTooLarge := IsPayloadTooLargeMessage(combined)
+	contextOverflow := payloadTooLarge || IsContextOverflowMessage(combined)
+	rateLimited := strings.Contains(combined, "rate_limit") ||
+		strings.Contains(combined, "rate limit") ||
+		strings.Contains(combined, "too_many_requests") ||
+		strings.Contains(combined, "too many requests")
+
+	statusCode := http.StatusInternalServerError
+	if payloadTooLarge {
+		statusCode = http.StatusRequestEntityTooLarge
+	} else if rateLimited {
+		statusCode = http.StatusTooManyRequests
+	}
+
+	retryable := false
+	if !contextOverflow && !isNonRetryableOpenAIError(combined) && !strings.Contains(combined, "invalid_prompt") {
+		retryable = rateLimited || isRetryableCodexSSEMessage(combined)
+	}
+	return &ProviderError{
+		Provider:        provider,
+		StatusCode:      statusCode,
+		Message:         msg,
+		RateLimited:     rateLimited,
+		ContextOverflow: contextOverflow,
+		PayloadTooLarge: payloadTooLarge,
+		Retryable:       retryable,
+	}
+}
+
+func isRetryableCodexSSEMessage(lower string) bool {
+	for _, pat := range []string{
+		"server_error",
+		"internal_server_error",
+		"internal_error",
+		"overloaded",
+		"service_unavailable",
+		"bad_gateway",
+		"gateway_timeout",
+		"upstream_error",
+		"timed out",
+		"timeout",
+		"an error occurred while processing your request",
+		"you can retry",
+		"please retry",
+		"try again",
+	} {
+		if strings.Contains(lower, pat) {
+			return true
+		}
+	}
+	return false
 }
 
 func sanitizePathSegment(raw string) string {

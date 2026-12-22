@@ -134,3 +134,69 @@ func TestDecideApprovalWithReasonKeepsFeedbackAndBlocksSensitivePrefix(t *testin
 		t.Fatalf("a refused decision leaves the approval pending, got %s", stored.Status)
 	}
 }
+
+func TestDecideApprovalWithOptionsKeepsRunningOrAwaitingOtherPending(t *testing.T) {
+	st, err := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	proj, _ := st.CreateProject(model.Project{MemberID: "aaron", Name: "p", WorkspacePath: t.TempDir()})
+	th, _ := st.CreateThread(model.Thread{ProjectID: proj.ID, MemberID: "aaron"})
+	first, _ := st.CreateApproval(model.Approval{ThreadID: th.ID, MemberID: "aaron", ActionKind: "send_customer_message"})
+	second, _ := st.CreateApproval(model.Approval{ThreadID: th.ID, MemberID: "aaron", ActionKind: "send_customer_message"})
+
+	// While a second approval is still pending on the same thread, deciding the first keeps awaiting_approval.
+	if _, err := st.DecideApprovalWithOptions(first.ID, model.ApprovalDenied, "aaron", DecideApprovalOptions{
+		Reason:      "first reason",
+		KeepRunning: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if cur, _ := st.GetThread(th.ID); cur.Status != model.ThreadAwaitingApproval {
+		t.Fatalf("status with second pending approval = %q, want awaiting_approval", cur.Status)
+	}
+
+	// Deciding the last pending approval with KeepRunning transitions directly to running without flashing idle.
+	decided, err := st.DecideApprovalWithOptions(second.ID, model.ApprovalDenied, "aaron", DecideApprovalOptions{
+		Reason:      "second reason",
+		KeepRunning: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decided.DecisionReason != "second reason" {
+		t.Fatalf("expected reason stored atomically, got %+v", decided)
+	}
+	if cur, _ := st.GetThread(th.ID); cur.Status != model.ThreadRunning {
+		t.Fatalf("status with KeepRunning=true = %q, want running", cur.Status)
+	}
+}
+
+func TestDecidePendingApprovalWithOptionsIsIdempotent(t *testing.T) {
+	st, err := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	proj, _ := st.CreateProject(model.Project{MemberID: "aaron", Name: "p", WorkspacePath: t.TempDir()})
+	th, _ := st.CreateThread(model.Thread{ProjectID: proj.ID, MemberID: "aaron"})
+	apr, _ := st.CreateApproval(model.Approval{
+		ThreadID:   th.ID,
+		MemberID:   "aaron",
+		ActionKind: "send_customer_message",
+		Source:     model.ApprovalSourcePlugin,
+	})
+
+	first, decided, err := st.DecidePendingApprovalWithOptions(apr.ID, model.ApprovalAllowOnce, "aaron", DecideApprovalOptions{})
+	if err != nil || !decided || first.Status != model.ApprovalAllowOnce {
+		t.Fatalf("first decide = (%+v, %v, %v), want allow_once decided=true", first, decided, err)
+	}
+	second, decidedAgain, err := st.DecidePendingApprovalWithOptions(apr.ID, model.ApprovalDenied, "aaron", DecideApprovalOptions{Reason: "late retry"})
+	if err != nil || decidedAgain {
+		t.Fatalf("second decide = (%+v, %v, %v), want decided=false", second, decidedAgain, err)
+	}
+	if second.Status != model.ApprovalAllowOnce || second.DecisionReason != "" {
+		t.Fatalf("second decide overwrote existing decision: %+v", second)
+	}
+}

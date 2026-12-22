@@ -38,6 +38,7 @@ Morph Code is built natively from the ground up in **SwiftUI + AppKit** and **pu
   - **Live Web Preview (`⌘⇧P`):** native `WKWebView` preview right beside your agent with Desktop/Tablet/Mobile viewports, theme toggle, Dev Server launcher, Element Picker, screenshot-to-composer, and Console/Network drawer.
   - **Git Changes (`⌘⇧G`):** inline hunk diffs, stage/unstage, hunk discard, commits, branch switching, worktrees, and GitHub PR checks/logs (`gh`).
   - **PTY Terminal (`⌘⇧T`):** full interactive shell inside each project or worktree with split panes and agent command history.
+  - **Side Chat (`⌘⌥S`, `/side`, `/btw`):** ask about a thread while it keeps running. A side chat starts from the thread's conversation and its live progress, runs read-only, adds nothing to the thread, and can be continued as a thread of its own. Select text in an answer and choose **Ask in Side Chat** to quote it.
 - **Safety, Permissions & Extensibility**
   - Per-thread `Default Permissions`, `Plan`, or `Full Access` modes, inline tool approval cards, reusable command allowlists, `Allow / Ask / Deny` permission rules, lifecycle hooks (`PreToolUse`, `PostToolUse`, `Notification`, `Stop`), and network sandbox controls.
   - Local MCP servers (`stdio` / `http`), global & project `AGENTS.md`, reusable `/skill` prompts, project scripts, RRULE scheduled runs, and local Claude Code / Codex CLI session import (`⌘⇧I`).

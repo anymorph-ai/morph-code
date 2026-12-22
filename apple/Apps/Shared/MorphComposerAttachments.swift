@@ -1,11 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import MorphCore
-#if os(macOS)
 import AppKit
-#else
-import UIKit
-#endif
 
 // MARK: - Composer attachments
 //
@@ -36,11 +32,7 @@ struct MorphComposerAttachmentTray: View {
     let onOpen: (CodeImageAttachment) -> Void
     let onRemove: (CodeImageAttachment) -> Void
 
-    #if os(macOS)
     static let tileSize: CGFloat = 76
-    #else
-    static let tileSize: CGFloat = 68
-    #endif
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -113,10 +105,29 @@ private struct MorphComposerImageTile: View {
         }
         .onHover { hovered = $0 }
         .animation(AnymorphMotion.fast, value: hovered)
+        .contextMenu {
+            Button(action: onOpen) {
+                Label(L("Open Preview"), systemImage: "eye")
+            }
+            Button {
+                let target = attachment
+                Task { @MainActor in
+                    if let data = await MorphAttachmentDataLoader.loadData(for: target) {
+                        MorphImageActions.copy(data)
+                    }
+                }
+            } label: {
+                Label(L("Copy Image"), systemImage: "doc.on.doc")
+            }
+            Divider()
+            Button(role: .destructive, action: onRemove) {
+                Label(L("Remove__v2"), systemImage: "xmark")
+            }
+        }
         .help(attachment.name)
-        .accessibilityLabel("첨부한 이미지 \(attachment.name)")
-        .accessibilityHint("눌러서 크게 봅니다")
-        .accessibilityAction(named: "제거", onRemove)
+        .accessibilityLabel(L("Attached image %@", attachment.name))
+        .accessibilityHint(L("Opens full-size preview"))
+        .accessibilityAction(named: L("Remove__v2"), onRemove)
         .task(id: attachment.id) {
             thumbnail = await MorphAttachmentThumbnails.thumbnail(for: attachment, pointSize: size)
         }
@@ -125,7 +136,7 @@ private struct MorphComposerImageTile: View {
     private var removeButton: some View {
         Button(action: onRemove) {
             Image(systemName: "xmark")
-                .font(.system(size: 8, weight: .bold))
+                .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(AnymorphColor.mediaInk)
                 .frame(width: 18, height: 18)
                 .background(Circle().fill(hovered ? AnymorphColor.mediaChipFillHover : AnymorphColor.mediaChipFill))
@@ -134,8 +145,8 @@ private struct MorphComposerImageTile: View {
         }
         .buttonStyle(.morphPlain)
         .padding(5)
-        .help("제거")
-        .accessibilityLabel("\(attachment.name) 제거")
+        .help(L("Remove__v2"))
+        .accessibilityLabel(L("Remove %@__v2", attachment.name))
     }
 }
 
@@ -181,8 +192,8 @@ private struct MorphComposerFileChip: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.morphPlain)
-            .help("제거")
-            .accessibilityLabel("\(attachment.name) 제거")
+            .help(L("Remove__v2"))
+            .accessibilityLabel(L("Remove %@__v2", attachment.name))
         }
         .padding(.leading, 8)
         .padding(.trailing, 6)
@@ -193,12 +204,44 @@ private struct MorphComposerFileChip: View {
         .animation(AnymorphMotion.fast, value: hovered)
         .help(attachment.path ?? attachment.name)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("첨부한 파일 \(attachment.name)")
+        .accessibilityLabel(L("Attached file %@", attachment.name))
+    }
+}
+
+/// Loads raw attachment bytes (base64 or local file) off the main actor.
+enum MorphAttachmentDataLoader {
+    static func loadData(for attachment: CodeImageAttachment) async -> Data? {
+        let base64 = attachment.dataBase64
+        let path = attachment.path
+        return await Task.detached(priority: .userInitiated) {
+            if let base64, let data = Data(base64Encoded: base64) {
+                return data
+            }
+            if let path {
+                return try? Data(contentsOf: URL(fileURLWithPath: path))
+            }
+            return nil
+        }.value
     }
 }
 
 /// How the tray names a file other than an image: a symbol for its kind and "PDF · 1.2 MB".
+@MainActor
 enum MorphAttachmentKind {
+    private static let spreadsheetExtensions: Set<String> = ["csv", "tsv", "xls", "xlsx", "numbers"]
+    private static let archiveExtensions: Set<String> = ["zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar"]
+    private static let textExtensions: Set<String> = ["md", "markdown", "txt", "log", "rtf"]
+    private static let codeExtensions: Set<String> = [
+        "json", "yaml", "yml", "toml", "xml", "swift", "go", "ts", "tsx", "js", "jsx", "py", "rs", "sh", "sql",
+        "java", "kt", "c", "h", "cpp", "rb", "css", "html",
+    ]
+    private static let byteFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter
+    }()
+    private static var formattedSizeCache: [Int64: String] = [:]
+
     private static func fileExtension(_ attachment: CodeImageAttachment) -> String {
         (attachment.name as NSString).pathExtension.lowercased()
     }
@@ -209,27 +252,38 @@ enum MorphAttachmentKind {
         if ext == "pdf" || mime == "application/pdf" {
             return "doc.richtext"
         }
-        if ["csv", "tsv", "xls", "xlsx", "numbers"].contains(ext) {
+        if spreadsheetExtensions.contains(ext) {
             return "tablecells"
         }
-        if ["zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar"].contains(ext) || mime.contains("zip") {
+        if archiveExtensions.contains(ext) || mime.contains("zip") {
             return "archivebox"
         }
-        if ["md", "markdown", "txt", "log", "rtf"].contains(ext) {
+        if textExtensions.contains(ext) {
             return "doc.text"
         }
-        if ["json", "yaml", "yml", "toml", "xml", "swift", "go", "ts", "tsx", "js", "jsx", "py", "rs", "sh", "sql",
-            "java", "kt", "c", "h", "cpp", "rb", "css", "html"].contains(ext) || mime == "application/json" {
+        if codeExtensions.contains(ext) || mime == "application/json" {
             return "curlybraces"
         }
         return "doc"
     }
 
+    static func formattedByteCount(_ size: Int64) -> String {
+        if let cached = formattedSizeCache[size] {
+            return cached
+        }
+        let formatted = byteFormatter.string(fromByteCount: size)
+        if formattedSizeCache.count >= 256 {
+            formattedSizeCache.removeAll(keepingCapacity: true)
+        }
+        formattedSizeCache[size] = formatted
+        return formatted
+    }
+
     static func detail(for attachment: CodeImageAttachment) -> String {
         let ext = fileExtension(attachment)
-        let kind = ext.isEmpty ? "파일" : ext.uppercased()
+        let kind = ext.isEmpty ? L("Files") : ext.uppercased()
         guard let size = attachment.sizeBytes else { return kind }
-        return "\(kind) · \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))"
+        return "\(kind) · \(formattedByteCount(size))"
     }
 }
 
@@ -243,40 +297,70 @@ private struct MorphComposerImagePlaceholder: View {
             .overlay(RoundedRectangle(cornerRadius: AnymorphRadius.xl, style: .continuous).strokeBorder(AnymorphColor.strokeLight, lineWidth: 1))
             .overlay { ProgressView().controlSize(.small) }
             .frame(width: size, height: size)
-            .accessibilityLabel("이미지 읽는 중")
+            .accessibilityLabel(L("Loading image"))
     }
 }
 
 /// Small pictures of composer attachments, made off the main thread once per attachment.
 @MainActor
 enum MorphAttachmentThumbnails {
+    private static let maxEntries = 64
     private static var cache: [String: Image] = [:]
+    private static var lruOrder: [String] = []
+    private static var inFlight: [String: Task<Image?, Never>] = [:]
 
     static func thumbnail(for attachment: CodeImageAttachment, pointSize: CGFloat) async -> Image? {
-        if let cached = cache[attachment.id] {
+        let id = attachment.id
+        if let cached = cache[id] {
+            touchLRU(id)
             return cached
+        }
+        if let existingTask = inFlight[id] {
+            return await existingTask.value
         }
         guard let base64 = attachment.dataBase64 else { return nil }
         // Three pixels a point covers every display at the tile's size.
         let pixels = Int(pointSize * 3)
-        let cgImage = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-            guard let data = Data(base64Encoded: base64) else { return nil }
-            return CodeImageNormalizer.thumbnail(data, maxPixelSize: pixels)
-        }.value
-        guard let cgImage else { return nil }
-        let image = Image(decorative: cgImage, scale: 1)
-        if cache.count > 64 {
-            cache.removeAll()
+        let task = Task<Image?, Never> {
+            let cgImage = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+                guard let data = Data(base64Encoded: base64) else { return nil }
+                return CodeImageNormalizer.thumbnail(data, maxPixelSize: pixels)
+            }.value
+            inFlight.removeValue(forKey: id)
+            guard let cgImage else { return nil }
+            let image = Image(decorative: cgImage, scale: 1)
+            store(image, for: id)
+            return image
         }
-        cache[attachment.id] = image
-        return image
+        inFlight[id] = task
+        return await task.value
+    }
+
+    private static func touchLRU(_ id: String) {
+        if let index = lruOrder.firstIndex(of: id) {
+            if index != lruOrder.count - 1 {
+                lruOrder.remove(at: index)
+                lruOrder.append(id)
+            }
+        } else {
+            lruOrder.append(id)
+        }
+    }
+
+    private static func store(_ image: Image, for id: String) {
+        cache[id] = image
+        touchLRU(id)
+        while cache.count > maxEntries, !lruOrder.isEmpty {
+            let oldest = lruOrder.removeFirst()
+            cache.removeValue(forKey: oldest)
+        }
     }
 }
 
 /// The veil over the composer card while a drag carrying images or files is over the conversation or the composer.
 struct MorphComposerDropOverlay: View {
     let cornerRadius: CGFloat
-    var label = "이미지를 놓아 첨부하세요"
+    var label = L("Drop images to attach")
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -293,9 +377,7 @@ struct MorphComposerDropOverlay: View {
                 .foregroundStyle(AnymorphColor.fgPrimary)
                 .padding(.horizontal, 14)
                 .frame(height: 32)
-                .background(Capsule().fill(AnymorphColor.menuSurface))
-                .overlay(Capsule().strokeBorder(AnymorphColor.menuStroke, lineWidth: 1))
-                .shadow(color: AnymorphColor.composerShadow, radius: 10, x: 0, y: 3)
+                .morphFloatingGlass(.capsule, in: Capsule())
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -320,7 +402,7 @@ struct MorphImageDropDelegate: DropDelegate {
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        validateDrop(info: info) ? DropProposal(operation: .copy) : nil
+        isTargeted ? DropProposal(operation: .copy) : nil
     }
 
     func dropExited(info: DropInfo) {

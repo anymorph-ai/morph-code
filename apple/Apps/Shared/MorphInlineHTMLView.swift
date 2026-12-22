@@ -1,4 +1,5 @@
 import SwiftUI
+import MorphCore
 import WebKit
 #if os(macOS)
 import AppKit
@@ -8,29 +9,101 @@ import UIKit
 
 // MARK: - Inline HTML / Chart / Diagram Card
 
+/// Bounded cache of measured inline HTML card heights keyed by `(ByteExactKey(source), widthBucket, isDark)`
+/// so reopening a thread or toggling appearance starts at the exact height without scroll jumps.
+@MainActor
+final class MorphInlineHTMLHeightCache {
+    static let shared = MorphInlineHTMLHeightCache()
+
+    private struct Key: Hashable {
+        let sourceKey: ByteExactKey
+        let widthBucket: Int
+        let isDark: Bool
+    }
+
+    private var cache = MorphBoundedCache<Key, CGFloat>(maxEntries: 256)
+
+    private static func bucket(for width: CGFloat) -> Int {
+        guard width.isFinite, width > 0 else { return 704 }
+        return max(200, min(1600, Int((width / 16).rounded()) * 16))
+    }
+
+    func height(for html: String, width: CGFloat, isDark: Bool) -> CGFloat? {
+        let key = Key(sourceKey: ByteExactKey(html), widthBucket: Self.bucket(for: width), isDark: isDark)
+        return cache.value(forKey: key)
+    }
+
+    func store(_ height: CGFloat, for html: String, width: CGFloat, isDark: Bool) {
+        let key = Key(sourceKey: ByteExactKey(html), widthBucket: Self.bucket(for: width), isDark: isDark)
+        cache.insert(height, forKey: key)
+    }
+
+    func trim(aggressive: Bool) {
+        if aggressive {
+            cache.removeAll()
+        } else {
+            cache.trim()
+        }
+    }
+}
+
+/// Lightweight cache/reload key for `MorphRenderedHTMLRepresentable` so HTML documents are assembled lazily
+/// inside `MorphInlineHTMLCoordinator.loadIfNeeded` only when source, theme, variant, or reloadNonce changes.
+struct MorphRenderedHTMLDocumentKey: Equatable, Hashable, Sendable {
+    let sourceKey: ByteExactKey
+    let isDark: Bool
+    let variant: Int
+    let reloadNonce: Int
+
+    init(source: String, isDark: Bool, variant: Int = 0, reloadNonce: Int = 0) {
+        self.sourceKey = ByteExactKey(source)
+        self.isDark = isDark
+        self.variant = variant
+        self.reloadNonce = reloadNonce
+    }
+
+    init(sourceKey: ByteExactKey, isDark: Bool, variant: Int = 0, reloadNonce: Int = 0) {
+        self.sourceKey = sourceKey
+        self.isDark = isDark
+        self.variant = variant
+        self.reloadNonce = reloadNonce
+    }
+}
+
 /// Sandboxed inline HTML renderer for charts, diagrams, mockups, and `html_preview` turn blocks.
 /// Injects Anymorph monochrome `:root` CSS variables matching the active Light/Dark appearance,
 /// disables navigation hijacking, measures content height cleanly (80–1200 pt), and offers a fullscreen/sheet toggle.
-public struct MorphInlineHTMLCardView: View {
+public struct MorphInlineHTMLCardView: View, Equatable {
     public let html: String
     public let title: String?
     public let requestedHeight: CGFloat?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
-    @State private var measuredHeight: CGFloat
+    @State private var measuredHeight: CGFloat?
+    @State private var containerWidth: CGFloat
     @State private var isExpanded = false
     @State private var reloadNonce = 0
 
     private static let minHeight: CGFloat = 80
     private static let maxHeight: CGFloat = 1200
 
+    public nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.html.isByteEqual(to: rhs.html)
+            && lhs.title == rhs.title
+            && lhs.requestedHeight == rhs.requestedHeight
+    }
+
     public init(html: String, title: String? = nil, requestedHeight: CGFloat? = nil) {
         self.html = html
         self.title = title
         self.requestedHeight = requestedHeight
-        let initial = requestedHeight.map { Self.clampHeight($0) } ?? 280
-        _measuredHeight = State(initialValue: initial)
+        _measuredHeight = State(initialValue: nil)
+        #if os(macOS)
+        _containerWidth = State(initialValue: 704)
+        #else
+        _containerWidth = State(initialValue: 360)
+        #endif
     }
 
     private static func clampHeight(_ value: CGFloat) -> CGFloat {
@@ -39,21 +112,35 @@ public struct MorphInlineHTMLCardView: View {
 
     private var displayTitle: String {
         let trimmed = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "시각화 미리보기" : trimmed
+        return trimmed.isEmpty ? L("Visual Preview") : trimmed
+    }
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    private var effectiveHeight: CGFloat {
+        if let measuredHeight {
+            return measuredHeight
+        }
+        if let cached = MorphInlineHTMLHeightCache.shared.height(for: html, width: containerWidth, isDark: isDark) {
+            return cached
+        }
+        return requestedHeight.map { Self.clampHeight($0) } ?? 280
     }
 
     public var body: some View {
+        let currentHeight = effectiveHeight
         VStack(alignment: .leading, spacing: 0) {
             headerBar
             AnymorphDivider()
             MorphRenderedHTMLWebView(
                 html: html,
-                isDark: colorScheme == .dark,
+                isDark: isDark,
                 scrollEnabled: false,
                 reloadNonce: reloadNonce,
                 onHeightChange: { next in
                     let clamped = Self.clampHeight(next)
-                    if abs(clamped - measuredHeight) > 2 {
+                    MorphInlineHTMLHeightCache.shared.store(clamped, for: html, width: containerWidth, isDark: isDark)
+                    if abs(clamped - currentHeight) > 2 {
                         measuredHeight = clamped
                     }
                 },
@@ -62,7 +149,7 @@ public struct MorphInlineHTMLCardView: View {
                 }
             )
             .frame(maxWidth: .infinity)
-            .frame(height: measuredHeight)
+            .frame(height: currentHeight)
             .background(AnymorphColor.bgBase)
         }
         .clipShape(RoundedRectangle(cornerRadius: AnymorphRadius.xxxl, style: .continuous))
@@ -70,11 +157,24 @@ public struct MorphInlineHTMLCardView: View {
             RoundedRectangle(cornerRadius: AnymorphRadius.xxxl, style: .continuous)
                 .strokeBorder(AnymorphColor.strokeBase, lineWidth: 1)
         )
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            (proxy.size.width / 16).rounded() * 16
+        } action: { quantizedWidth in
+            if quantizedWidth > 0, abs(quantizedWidth - containerWidth) >= 16 {
+                containerWidth = quantizedWidth
+            }
+        }
+        .onChange(of: html) { _, _ in
+            measuredHeight = nil
+        }
+        .onChange(of: colorScheme) { _, _ in
+            measuredHeight = nil
+        }
         .sheet(isPresented: $isExpanded) {
             MorphInlineHTMLExpandedSheet(
                 html: html,
                 title: displayTitle,
-                isDark: colorScheme == .dark
+                isDark: isDark
             )
         }
     }
@@ -96,7 +196,7 @@ public struct MorphInlineHTMLCardView: View {
                     .foregroundStyle(AnymorphColor.fgTertiary)
             }
             .anymorphButton(size: .inline, appearance: .ghost, iconOnly: true)
-            .help("다시 불러오기")
+            .help(L("Reload"))
 
             Button {
                 isExpanded = true
@@ -104,13 +204,13 @@ public struct MorphInlineHTMLCardView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 10, weight: .medium))
-                    Text("크게 보기")
+                    Text(L("Expand__v2"))
                         .anymorphText(.caption, weight: .base, color: AnymorphColor.fgSecondary)
                 }
                 .foregroundStyle(AnymorphColor.fgSecondary)
             }
             .anymorphButton(size: .inline, appearance: .ghost)
-            .help("전체 화면으로 보기")
+            .help(L("View Full Screen"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -142,9 +242,9 @@ private struct MorphInlineHTMLExpandedSheet: View {
                         .foregroundStyle(AnymorphColor.fgSecondary)
                 }
                 .anymorphButton(size: .md, appearance: .ghost, iconOnly: true)
-                .help("다시 불러오기")
+                .help(L("Reload"))
 
-                Button("닫기") { dismiss() }
+                Button(L("Close")) { dismiss() }
                     .morphPill(.primary)
             }
             .padding(.horizontal, 16)
@@ -185,269 +285,219 @@ struct MorphRenderedHTMLWebView: View {
     var onHeightChange: ((CGFloat) -> Void)? = nil
     var onExternalLink: ((URL) -> Void)? = nil
 
+    private var previewScripts: [WKUserScript] { [] }
     var body: some View {
+        let documentKey = MorphRenderedHTMLDocumentKey(
+            source: html,
+            isDark: isDark,
+            variant: isSVG ? 1 : 0,
+            reloadNonce: reloadNonce
+        )
         MorphRenderedHTMLRepresentable(
-            document: Self.buildDocument(html: html, isDark: isDark, isSVG: isSVG),
+            documentKey: documentKey,
+            buildDocument: { Self.buildDocument(html: html, isDark: isDark, isSVG: isSVG) },
             isDark: isDark,
             scrollEnabled: scrollEnabled,
-            reloadNonce: reloadNonce,
+            userScripts: previewScripts,
             onHeightChange: onHeightChange,
             onExternalLink: onExternalLink
         )
     }
 
     /// Injects Anymorph monochrome `:root` tokens and height measurement script into raw HTML or SVG.
+    /// Authored full documents keep their own colors (light paper canvas) so inherited text never turns white
+    /// on author-provided white pages in Dark appearance (MR-0001).
     static func buildDocument(html: String, isDark: Bool, isSVG: Bool) -> String {
-        let tokensCSS = anmorphThemeCSS(isDark: isDark)
-        let heightScript = heightMeasurementScript
-
-        if isSVG {
-            return """
-            <!doctype html>
-            <html data-theme="\(isDark ? "dark" : "light")">
-            <head>
-            <meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <style>
-            \(tokensCSS)
-            html, body {
-              margin: 0;
-              padding: 16px;
-              min-height: 100%;
-              box-sizing: border-box;
-              background: var(--background);
-              color: var(--foreground);
-              display: flex;
-              align-items: center;
-              justify-content: center;
-            }
-            svg {
-              max-width: 100%;
-              height: auto;
-              display: block;
-            }
-            </style>
-            </head>
-            <body>
-            \(html)
-            <script>\(heightScript)</script>
-            </body>
-            </html>
-            """
-        }
-
-        let trimmed = html.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        let injection = "<style id=\"anymorph-theme-tokens\">\n\(tokensCSS)\n</style>"
-        let scriptTag = "<script id=\"anymorph-height-observer\">\n\(heightScript)\n</script>"
-
-        if lower.contains("<html") || lower.contains("<!doctype") {
-            var doc = trimmed
-            if let headClose = doc.range(of: "</head>", options: .caseInsensitive) {
-                doc.insert(contentsOf: "\n\(injection)\n", at: headClose.lowerBound)
-            } else if let headOpen = doc.range(of: "<head>", options: .caseInsensitive) {
-                doc.insert(contentsOf: "\n\(injection)\n", at: headOpen.upperBound)
-            } else if let bodyOpen = doc.range(of: "<body", options: .caseInsensitive) {
-                doc.insert(contentsOf: "<head>\(injection)</head>\n", at: bodyOpen.lowerBound)
-            } else {
-                doc = injection + "\n" + doc
-            }
-            if let bodyClose = doc.range(of: "</body>", options: .caseInsensitive) {
-                doc.insert(contentsOf: "\n\(scriptTag)\n", at: bodyClose.lowerBound)
-            } else {
-                doc += "\n\(scriptTag)"
-            }
-            return doc
-        }
-
-        return """
-        <!doctype html>
-        <html data-theme="\(isDark ? "dark" : "light")">
-        <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        \(injection)
-        </head>
-        <body>
-        \(trimmed)
-        \(scriptTag)
-        </body>
-        </html>
-        """
+        MorphInlineHTMLDocument.build(html: html, isDark: isDark, isSVG: isSVG)
     }
+}
 
-    private static func anmorphThemeCSS(isDark: Bool) -> String {
-        if isDark {
-            return """
-            :root {
-              color-scheme: dark;
-              --background: #000000;
-              --foreground: #FAFAFA;
-              --muted: #161616;
-              --muted-foreground: rgba(250, 250, 250, 0.56);
-              --card: #0F0F0F;
-              --card-foreground: #FAFAFA;
-              --popover: #161616;
-              --popover-foreground: #FAFAFA;
-              --secondary: #262626;
-              --secondary-foreground: #FAFAFA;
-              --border: rgba(164, 164, 164, 0.15);
-              --ring: rgba(250, 250, 250, 0.72);
-              --primary: #FAFAFA;
-              --primary-foreground: #161616;
-              --accent: #1C1C1C;
-              --accent-foreground: #FAFAFA;
-              --chart-1: #FAFAFA;
-              --chart-2: #BDBDBD;
-              --chart-3: #8E8E8E;
-              --chart-4: #666666;
-              --chart-5: #474747;
-              --chart-6: #D9D9D9;
-              --radius: 10px;
-              --font-sans: -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', sans-serif;
-              --font-mono: ui-monospace, 'SF Mono', Menlo, monospace;
-            }
-            html, body {
-              margin: 0;
-              padding: 12px;
-              height: auto !important;
-              background: var(--background);
-              color: var(--foreground);
-              font-family: var(--font-sans);
-              font-size: 14px;
-              line-height: 1.5;
-              -webkit-font-smoothing: antialiased;
-              box-sizing: border-box;
-            }
-            *, *::before, *::after { box-sizing: inherit; }
-            """
-        } else {
-            return """
-            :root {
-              color-scheme: light;
-              --background: #FFFFFF;
-              --foreground: #161616;
-              --muted: #F2F2F2;
-              --muted-foreground: rgba(22, 22, 22, 0.56);
-              --card: #FFFFFF;
-              --card-foreground: #161616;
-              --popover: #FFFFFF;
-              --popover-foreground: #161616;
-              --secondary: #E7E7E7;
-              --secondary-foreground: #161616;
-              --border: rgba(164, 164, 164, 0.20);
-              --ring: rgba(22, 22, 22, 0.72);
-              --primary: #161616;
-              --primary-foreground: #FAFAFA;
-              --accent: #EDEDED;
-              --accent-foreground: #161616;
-              --chart-1: #161616;
-              --chart-2: #4A4A4A;
-              --chart-3: #737373;
-              --chart-4: #9E9E9E;
-              --chart-5: #C7C7C7;
-              --chart-6: #333333;
-              --radius: 10px;
-              --font-sans: -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', sans-serif;
-              --font-mono: ui-monospace, 'SF Mono', Menlo, monospace;
-            }
-            html, body {
-              margin: 0;
-              padding: 12px;
-              height: auto !important;
-              background: var(--background);
-              color: var(--foreground);
-              font-family: var(--font-sans);
-              font-size: 14px;
-              line-height: 1.5;
-              -webkit-font-smoothing: antialiased;
-              box-sizing: border-box;
-            }
-            *, *::before, *::after { box-sizing: inherit; }
-            """
-        }
-    }
-
-    private static let heightMeasurementScript = #"""
-    (function () {
-      var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.morphInlineHeight;
-      if (!handler) { return; }
-      var last = 0;
-      function report() {
-        try {
-          var body = document.body;
-          if (!body) { return; }
-          var rectH = body.getBoundingClientRect ? body.getBoundingClientRect().height : 0;
-          var h = Math.ceil(Math.max(rectH, body.scrollHeight, body.offsetHeight));
-          if (h > 0 && Math.abs(h - last) > 1) {
-            last = h;
-            handler.postMessage({ height: h });
-          }
-        } catch (e) {}
-      }
-      window.addEventListener('load', report);
-      setTimeout(report, 60);
-      setTimeout(report, 260);
-      if (window.ResizeObserver && document.body) {
-        new ResizeObserver(report).observe(document.body);
-      }
-    })();
-    """#
+struct MorphWebViewScriptCommand: Equatable {
+    let id: UUID
+    let script: String
 }
 
 #if os(macOS)
-private struct MorphRenderedHTMLRepresentable: NSViewRepresentable {
-    let document: String
+final class MorphInlineWKWebView: WKWebView {
+    var forwardsScrollWheel = false
+    var horizontalScrollOnly = false
+    var onMagnify: ((CGFloat, CGPoint) -> Void)?
+    var onSmartMagnify: ((CGPoint) -> Void)?
+
+    convenience init(frame: CGRect = .zero, configuration: WKWebViewConfiguration, forwardsScrollWheel: Bool) {
+        self.init(frame: frame, configuration: configuration)
+        self.forwardsScrollWheel = forwardsScrollWheel
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if forwardsScrollWheel {
+            nextResponder?.scrollWheel(with: event)
+            return
+        }
+        if horizontalScrollOnly {
+            let dx = abs(event.scrollingDeltaX)
+            let dy = abs(event.scrollingDeltaY)
+            if dy >= dx || dx < 0.5 {
+                nextResponder?.scrollWheel(with: event)
+                return
+            }
+        }
+        super.scrollWheel(with: event)
+    }
+
+    override func magnify(with event: NSEvent) {
+        if let onMagnify {
+            let pt = convert(event.locationInWindow, from: nil)
+            let jsPoint = CGPoint(x: pt.x, y: isFlipped ? pt.y : bounds.height - pt.y)
+            onMagnify(event.magnification, jsPoint)
+            return
+        }
+        super.magnify(with: event)
+    }
+
+    override func smartMagnify(with event: NSEvent) {
+        if let onSmartMagnify {
+            let pt = convert(event.locationInWindow, from: nil)
+            let jsPoint = CGPoint(x: pt.x, y: isFlipped ? pt.y : bounds.height - pt.y)
+            onSmartMagnify(jsPoint)
+            return
+        }
+        super.smartMagnify(with: event)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if MorphMacLiveScrollCoordinator.isAnyConversationLiveScrolling { return }
+        guard morphIsTopmostHitTarget(for: event) else { return }
+        super.cursorUpdate(with: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        if MorphMacLiveScrollCoordinator.isAnyConversationLiveScrolling { return }
+        guard morphIsTopmostHitTarget(for: event) else { return }
+        super.mouseMoved(with: event)
+    }
+}
+
+struct MorphRenderedHTMLRepresentable: NSViewRepresentable {
+    let documentKey: MorphRenderedHTMLDocumentKey
+    let buildDocument: () -> String
     let isDark: Bool
     let scrollEnabled: Bool
-    let reloadNonce: Int
+    var horizontalScrollOnly: Bool = false
+    var userScripts: [WKUserScript] = []
+    var scriptCommand: MorphWebViewScriptCommand? = nil
+    var interceptsMagnify: Bool = false
     let onHeightChange: ((CGFloat) -> Void)?
+    var onStatus: ((String, String?) -> Void)? = nil
+    var onAction: ((String, [String: Any]) -> Void)? = nil
     let onExternalLink: ((URL) -> Void)?
 
     func makeCoordinator() -> MorphInlineHTMLCoordinator {
-        MorphInlineHTMLCoordinator(onHeightChange: onHeightChange, onExternalLink: onExternalLink)
+        MorphInlineHTMLCoordinator(
+            onHeightChange: onHeightChange,
+            onStatus: onStatus,
+            onAction: onAction,
+            onExternalLink: onExternalLink
+        )
     }
 
     func makeNSView(context: Context) -> WKWebView {
         let controller = WKUserContentController()
-        controller.add(MorphInlineHTMLWeakHandler(target: context.coordinator), name: "morphInlineHeight")
+        for script in userScripts {
+            controller.addUserScript(script)
+        }
+        let weakHandler = MorphInlineHTMLWeakHandler(target: context.coordinator)
+        controller.add(weakHandler, name: "morphInlineHeight")
+        controller.add(weakHandler, name: "morphInlineStatus")
+        controller.add(weakHandler, name: "morphInlineAction")
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController = controller
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = MorphInlineWKWebView(frame: .zero, configuration: config, forwardsScrollWheel: !scrollEnabled)
+        webView.horizontalScrollOnly = horizontalScrollOnly
+        applyMagnifyHandlers(to: webView)
         webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
-        context.coordinator.loadIfNeeded(webView: webView, document: document, reloadNonce: reloadNonce)
+        context.coordinator.loadIfNeeded(webView: webView, key: documentKey, buildDocument: buildDocument)
+        context.coordinator.runCommandIfNeeded(webView: webView, command: scriptCommand)
         return webView
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {
         context.coordinator.onHeightChange = onHeightChange
+        context.coordinator.onStatus = onStatus
+        context.coordinator.onAction = onAction
         context.coordinator.onExternalLink = onExternalLink
-        context.coordinator.loadIfNeeded(webView: nsView, document: document, reloadNonce: reloadNonce)
+        if let inlineWebView = nsView as? MorphInlineWKWebView {
+            inlineWebView.forwardsScrollWheel = !scrollEnabled
+            inlineWebView.horizontalScrollOnly = horizontalScrollOnly
+            applyMagnifyHandlers(to: inlineWebView)
+        }
+        context.coordinator.loadIfNeeded(webView: nsView, key: documentKey, buildDocument: buildDocument)
+        context.coordinator.runCommandIfNeeded(webView: nsView, command: scriptCommand)
+    }
+
+    private func applyMagnifyHandlers(to webView: MorphInlineWKWebView) {
+        if interceptsMagnify {
+            webView.onMagnify = { [weak webView] delta, point in
+                webView?.evaluateJavaScript(
+                    "window.__morphMermaid && window.__morphMermaid.magnify(\(delta), \(point.x), \(point.y));",
+                    completionHandler: nil
+                )
+            }
+            webView.onSmartMagnify = { [weak webView] point in
+                webView?.evaluateJavaScript(
+                    "window.__morphMermaid && window.__morphMermaid.smartMagnify(\(point.x), \(point.y));",
+                    completionHandler: nil
+                )
+            }
+        } else {
+            webView.onMagnify = nil
+            webView.onSmartMagnify = nil
+        }
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: MorphInlineHTMLCoordinator) {
-        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "morphInlineHeight")
+        let controller = nsView.configuration.userContentController
+        controller.removeScriptMessageHandler(forName: "morphInlineHeight")
+        controller.removeScriptMessageHandler(forName: "morphInlineStatus")
+        controller.removeScriptMessageHandler(forName: "morphInlineAction")
         nsView.navigationDelegate = nil
     }
 }
 #else
-private struct MorphRenderedHTMLRepresentable: UIViewRepresentable {
-    let document: String
+struct MorphRenderedHTMLRepresentable: UIViewRepresentable {
+    let documentKey: MorphRenderedHTMLDocumentKey
+    let buildDocument: () -> String
     let isDark: Bool
     let scrollEnabled: Bool
-    let reloadNonce: Int
+    var horizontalScrollOnly: Bool = false
+    var userScripts: [WKUserScript] = []
+    var scriptCommand: MorphWebViewScriptCommand? = nil
+    var interceptsMagnify: Bool = false
     let onHeightChange: ((CGFloat) -> Void)?
+    var onStatus: ((String, String?) -> Void)? = nil
+    var onAction: ((String, [String: Any]) -> Void)? = nil
     let onExternalLink: ((URL) -> Void)?
 
     func makeCoordinator() -> MorphInlineHTMLCoordinator {
-        MorphInlineHTMLCoordinator(onHeightChange: onHeightChange, onExternalLink: onExternalLink)
+        MorphInlineHTMLCoordinator(
+            onHeightChange: onHeightChange,
+            onStatus: onStatus,
+            onAction: onAction,
+            onExternalLink: onExternalLink
+        )
     }
 
     func makeUIView(context: Context) -> WKWebView {
         let controller = WKUserContentController()
-        controller.add(MorphInlineHTMLWeakHandler(target: context.coordinator), name: "morphInlineHeight")
+        for script in userScripts {
+            controller.addUserScript(script)
+        }
+        let weakHandler = MorphInlineHTMLWeakHandler(target: context.coordinator)
+        controller.add(weakHandler, name: "morphInlineHeight")
+        controller.add(weakHandler, name: "morphInlineStatus")
+        controller.add(weakHandler, name: "morphInlineAction")
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController = controller
@@ -457,46 +507,115 @@ private struct MorphRenderedHTMLRepresentable: UIViewRepresentable {
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.isScrollEnabled = scrollEnabled
-        context.coordinator.loadIfNeeded(webView: webView, document: document, reloadNonce: reloadNonce)
+        webView.scrollView.bounces = scrollEnabled
+        webView.scrollView.bouncesZoom = false
+        if horizontalScrollOnly {
+            webView.scrollView.alwaysBounceVertical = false
+            webView.scrollView.showsVerticalScrollIndicator = false
+        }
+        context.coordinator.loadIfNeeded(webView: webView, key: documentKey, buildDocument: buildDocument)
+        context.coordinator.runCommandIfNeeded(webView: webView, command: scriptCommand)
         return webView
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
         context.coordinator.onHeightChange = onHeightChange
+        context.coordinator.onStatus = onStatus
+        context.coordinator.onAction = onAction
         context.coordinator.onExternalLink = onExternalLink
-        uiView.scrollView.isScrollEnabled = scrollEnabled
-        context.coordinator.loadIfNeeded(webView: uiView, document: document, reloadNonce: reloadNonce)
+        if uiView.scrollView.isScrollEnabled != scrollEnabled {
+            uiView.scrollView.isScrollEnabled = scrollEnabled
+        }
+        if uiView.scrollView.bounces != scrollEnabled {
+            uiView.scrollView.bounces = scrollEnabled
+        }
+        if horizontalScrollOnly {
+            if uiView.scrollView.alwaysBounceVertical {
+                uiView.scrollView.alwaysBounceVertical = false
+            }
+            if uiView.scrollView.showsVerticalScrollIndicator {
+                uiView.scrollView.showsVerticalScrollIndicator = false
+            }
+        }
+        context.coordinator.loadIfNeeded(webView: uiView, key: documentKey, buildDocument: buildDocument)
+        context.coordinator.runCommandIfNeeded(webView: uiView, command: scriptCommand)
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: MorphInlineHTMLCoordinator) {
-        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "morphInlineHeight")
+        let controller = uiView.configuration.userContentController
+        controller.removeScriptMessageHandler(forName: "morphInlineHeight")
+        controller.removeScriptMessageHandler(forName: "morphInlineStatus")
+        controller.removeScriptMessageHandler(forName: "morphInlineAction")
         uiView.navigationDelegate = nil
     }
 }
 #endif
 
 @MainActor
-private final class MorphInlineHTMLCoordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+final class MorphInlineHTMLCoordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     var onHeightChange: ((CGFloat) -> Void)?
+    var onStatus: ((String, String?) -> Void)?
+    var onAction: ((String, [String: Any]) -> Void)?
     var onExternalLink: ((URL) -> Void)?
-    private var lastKey: String?
+    private var lastDocumentKey: MorphRenderedHTMLDocumentKey?
+    private var lastCommandId: UUID?
 
-    init(onHeightChange: ((CGFloat) -> Void)?, onExternalLink: ((URL) -> Void)?) {
+    init(
+        onHeightChange: ((CGFloat) -> Void)?,
+        onStatus: ((String, String?) -> Void)? = nil,
+        onAction: ((String, [String: Any]) -> Void)? = nil,
+        onExternalLink: ((URL) -> Void)?
+    ) {
         self.onHeightChange = onHeightChange
+        self.onStatus = onStatus
+        self.onAction = onAction
         self.onExternalLink = onExternalLink
     }
 
-    func loadIfNeeded(webView: WKWebView, document: String, reloadNonce: Int) {
-        let key = "\(reloadNonce):\(document.hashValue):\(document.utf8.count)"
-        guard lastKey != key else { return }
-        lastKey = key
-        webView.loadHTMLString(document, baseURL: nil)
+    func loadIfNeeded(webView: WKWebView, key: MorphRenderedHTMLDocumentKey, buildDocument: () -> String) {
+        guard lastDocumentKey != key else { return }
+        lastDocumentKey = key
+        webView.loadHTMLString(buildDocument(), baseURL: nil)
+    }
+
+    func runCommandIfNeeded(webView: WKWebView, command: MorphWebViewScriptCommand?) {
+        guard let command, command.id != lastCommandId else { return }
+        lastCommandId = command.id
+        webView.evaluateJavaScript(command.script, completionHandler: nil)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any],
-              let num = body["height"] as? NSNumber else { return }
-        onHeightChange?(CGFloat(num.doubleValue))
+        guard let body = message.body as? [String: Any] else { return }
+        switch message.name {
+        case "morphInlineHeight":
+            if let num = body["height"] as? NSNumber {
+                onHeightChange?(CGFloat(num.doubleValue))
+            }
+        case "morphInlineStatus":
+            if let status = body["status"] as? String {
+                onStatus?(status, body["message"] as? String)
+            }
+        case "morphInlineAction":
+            if let action = body["action"] as? String {
+                onAction?(action, body)
+            }
+        default:
+            break
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        reportNavigationError(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        reportNavigationError(error)
+    }
+
+    private func reportNavigationError(_ error: any Error) {
+        let nsError = error as NSError
+        guard !(nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) else { return }
+        onStatus?("error", nsError.localizedDescription)
     }
 
     func webView(

@@ -9,7 +9,7 @@ public struct MorphCodeNotice: Codable, Equatable, Sendable {
         case turnFailed = "turn_failed"
         case approvalRequired = "approval_required"
         case questionRequired = "question_required"
-        case teamChatMessage = "team_chat_message"
+        case snoozeWakeup = "snooze_wakeup"
     }
 
     /// Where the thread lives, which says where an answer from the notification goes.
@@ -67,18 +67,35 @@ public struct MorphCodeNotice: Codable, Equatable, Sendable {
         self = notice
     }
 
-    /// Whether the thread runs on the member's Mac, reached through the server's relay.
+    /// Whether the thread runs on the local Mac daemon.
     public var isOnMac: Bool { host == .mac }
 }
 
-/// The notification categories and actions the iOS app registers. morphcode names the category in each payload.
+/// The destination a delivered notification opens when clicked.
+public enum MorphNotificationTarget: Equatable, Sendable {
+    case codeThread(String)
+
+    /// Parses either a `MorphCodeNotice` payload (`userInfo["morph"]`) or a local notification's
+    /// flat `userInfo` (`threadId`).
+    public init?(userInfo: [AnyHashable: Any]) {
+        if let notice = MorphCodeNotice(userInfo: userInfo), !notice.threadId.isEmpty {
+            self = .codeThread(notice.threadId)
+            return
+        }
+        guard let threadId = userInfo["threadId"] as? String, !threadId.isEmpty else {
+            return nil
+        }
+        self = .codeThread(threadId)
+    }
+}
+
+/// Notification categories and actions for Morph Code.
 public enum MorphCodeNotificationCategory {
     public static let thread = "MORPH_CODE_THREAD"
     public static let approval = "MORPH_CODE_APPROVAL"
     public static let question = "MORPH_CODE_QUESTION"
-    public static let teamChat = "MORPH_TEAM_CHAT"
 
-    /// Allows the step once. Allowing for the whole thread stays in the app, where the member sees the request.
+    /// Allows the step once. Allowing for the whole thread stays in the app.
     public static let allowOnceAction = "MORPH_CODE_ALLOW_ONCE"
     public static let denyAction = "MORPH_CODE_DENY"
 }
@@ -419,5 +436,51 @@ public struct BridgeFeedParser: Sendable {
             event = nil
         }
         return nil
+    }
+}
+
+/// Sound and foreground presentation policy for local notifications delivered via `UNUserNotificationCenter`.
+/// All platforms delegate sound to Notification Center (`content.sound = .default` + foreground `.sound`
+/// presentation) instead of playing `NSSound` directly, so macOS Focus mode, Notification Center sound
+/// settings, Alert volume, and the "Play sound effects through" output device setting are always respected.
+public enum MorphLocalNotificationPolicy {
+    public struct ForegroundPresentation: Equatable, Sendable {
+        public let banner: Bool
+        public let list: Bool
+        public let sound: Bool
+
+        public init(banner: Bool, list: Bool, sound: Bool) {
+            self.banner = banner
+            self.list = list
+            self.sound = sound
+        }
+    }
+
+    public static func usesDefaultSystemSound(soundEnabled: Bool) -> Bool {
+        soundEnabled
+    }
+
+    public static func foregroundPresentation(hasNotificationSound: Bool) -> ForegroundPresentation {
+        ForegroundPresentation(banner: true, list: true, sound: hasNotificationSound)
+    }
+}
+
+/// Computes the app icon badge from only what the user gets notified about.
+public enum AppBadgeCountPolicy {
+    public static func countsCode(_ status: CodeThreadVisualStatus, preferences: PushNotificationPreferences) -> Bool {
+        guard preferences.codeEnabled else { return false }
+        switch status {
+        case .awaitingAction: return preferences.codeAttention
+        case .failed: return preferences.codeTurnFailed
+        case .completedUnread: return preferences.codeTurnDone
+        case .running, .idle: return false
+        }
+    }
+
+    public static func total(
+        codeStatuses: [CodeThreadVisualStatus],
+        preferences: PushNotificationPreferences
+    ) -> Int {
+        codeStatuses.filter { countsCode($0, preferences: preferences) }.count
     }
 }
