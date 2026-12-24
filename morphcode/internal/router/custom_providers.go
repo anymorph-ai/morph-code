@@ -321,6 +321,8 @@ func (r *CustomProviderRegistry) saveLocked() error {
 
 // DiscoverCustomProviderModels queries `<BaseURL>/models` (OpenAI-compatible & Ollama formats)
 // so users can populate models with one click after entering a BaseURL and API key.
+// The context window comes from `context_length` (OpenRouter style) or, for self-hosted
+// OpenAI-compatible servers such as vLLM and SGLang, from `max_model_len`.
 func DiscoverCustomProviderModels(ctx context.Context, cp *model.CustomProvider) ([]model.CustomModelSpec, error) {
 	if cp == nil || cp.BaseURL == "" {
 		return nil, errors.New("provider baseUrl is empty")
@@ -362,6 +364,7 @@ func DiscoverCustomProviderModels(ctx context.Context, cp *model.CustomProvider)
 			ID            string `json:"id"`
 			Name          string `json:"name"`
 			ContextLength int64  `json:"context_length"`
+			MaxModelLen   int64  `json:"max_model_len"`
 		} `json:"data"`
 		Models []struct {
 			ID   string `json:"id"`
@@ -384,10 +387,14 @@ func DiscoverCustomProviderModels(ctx context.Context, cp *model.CustomProvider)
 		if name == "" {
 			name = id
 		}
+		window := d.ContextLength
+		if window <= 0 {
+			window = d.MaxModelLen
+		}
 		out = append(out, model.CustomModelSpec{
 			ID:            id,
 			Name:          name,
-			ContextWindow: d.ContextLength,
+			ContextWindow: window,
 		})
 	}
 	for _, m := range doc.Models {
