@@ -20,7 +20,7 @@ type CustomModelSpec struct {
 }
 
 // CustomProvider defines any user-configured OpenAI- or Anthropic-compatible LLM endpoint
-// (OpenRouter, Groq, xAI, Together, Ollama, vLLM, Z.AI, Kimi, Mistral, self-hosted gateways).
+// (OpenRouter, TrustedRouter, Groq, xAI, Together, Ollama, vLLM, Z.AI, Kimi, Mistral, self-hosted gateways).
 type CustomProvider struct {
 	ID        string                 `json:"id"`
 	Name      string                 `json:"name"`
@@ -42,6 +42,7 @@ type ProviderPreset struct {
 	Protocol      CustomProviderProtocol `json:"protocol"`
 	BaseURL       string                 `json:"baseUrl"`
 	RequiresKey   bool                   `json:"requiresKey"`
+	Headers       map[string]string      `json:"headers,omitempty"` // Extra headers saved with the provider when its preset base URL is kept
 	DefaultModels []CustomModelSpec      `json:"defaultModels,omitempty"`
 }
 
@@ -60,6 +61,19 @@ func BuiltinCustomProviderPresetsForLang(lang i18n.Lang) []ProviderPreset {
 				{ID: "anthropic/claude-sonnet-4", Name: "OpenRouter · Claude Sonnet 4", ContextWindow: 200_000},
 				{ID: "google/gemini-2.5-pro", Name: "OpenRouter · Gemini 2.5 Pro", ContextWindow: 1_000_000},
 				{ID: "deepseek/deepseek-chat-v3-0324", Name: "OpenRouter · DeepSeek V3", ContextWindow: 128_000},
+			},
+		},
+		{
+			ID: "trustedrouter", Name: "TrustedRouter", Protocol: ProtocolOpenAIChat,
+			BaseURL: "https://api.trustedrouter.com/v1", RequiresKey: true,
+			Headers: map[string]string{"X-Title": "Morph Code"},
+			DefaultModels: []CustomModelSpec{
+				{ID: "anthropic/claude-sonnet-5.6", Name: "TrustedRouter · Claude Sonnet 5.6", ContextWindow: 1_000_000},
+				{ID: "openai/gpt-6.2-sol", Name: "TrustedRouter · GPT-6.2 Sol", ContextWindow: 1_050_000},
+				{ID: "google/gemini-3.8-flash", Name: "TrustedRouter · Gemini 3.8 Flash", ContextWindow: 1_048_576},
+				{ID: "deepseek/deepseek-v4.1-flash", Name: "TrustedRouter · DeepSeek V4.1 Flash", ContextWindow: 1_048_576},
+				{ID: "moonshotai/kimi-k3.1-pro", Name: "TrustedRouter · Kimi K3.1 Pro", ContextWindow: 1_048_576},
+				{ID: "z-ai/glm-5.3", Name: "TrustedRouter · GLM 5.3", ContextWindow: 1_048_576},
 			},
 		},
 		{

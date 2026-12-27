@@ -20,7 +20,7 @@ Morph Code is built natively from the ground up in **SwiftUI + AppKit** and **pu
 | **Backend Daemon** | Single zero-CGO pure-Go binary (`~22 MB` RSS) | Node.js runtime & dependency tree |
 | **Live Web Preview** | Built-in native `WKWebView` + viewports + Element Picker + Console/Network | Chromium WebView / external browser |
 | **Execution Engine** | Built-in pure-Go **Morph Harness** + official `agy` / `claude` / `codex` CLIs | External CLI wrapper |
-| **Model Providers** | Antigravity (`agy`), Claude, Codex, DeepSeek, OpenRouter, Ollama, Groq, xAI, any custom endpoint | CLI-bound providers |
+| **Model Providers** | Antigravity (`agy`), Claude, Codex, DeepSeek, OpenRouter, TrustedRouter, Ollama, Groq, xAI, any custom endpoint | CLI-bound providers |
 | **Local Storage & Search** | Embedded SQLite WAL + FTS5 instant rendering | Web / Node state layer |
 | **Parallel Orchestration** | Configurable Orchestrator + per-provider Worker harnesses & worktrees | Thread-level CLI execution |
 
@@ -30,7 +30,7 @@ Morph Code is built natively from the ground up in **SwiftUI + AppKit** and **pu
 
 - **Bring Your Own CLI or API Keys**
   - Works out of the box with your locally installed **`agy`** (Antigravity ACP), **`claude`** (Claude Code), and **`codex`** (`codex app-server`) CLIs using your own local authentication.
-  - Or run directly through Morph Code's built-in pure-Go agent harness (**Morph Harness**) using `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, or custom OpenAI/Anthropic-compatible endpoints (OpenRouter, Ollama, Groq, xAI, etc.).
+  - Or run directly through Morph Code's built-in pure-Go agent harness (**Morph Harness**) using `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, or custom OpenAI/Anthropic-compatible endpoints (OpenRouter, TrustedRouter, Ollama, Groq, xAI, etc.).
 - **Parallel Multi-Thread & Worktree Workspace**
   - Run independent coding threads across multiple local repositories and isolated Git worktrees in parallel.
   - Queue follow-ups, steer active turns mid-run, fork threads, rewind/revert file changes via automatic per-turn Git checkpoints, and auto-compact long contexts.
