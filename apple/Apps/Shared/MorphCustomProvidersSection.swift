@@ -513,12 +513,14 @@ struct MorphCustomProvidersSection: View {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .map { CustomModelSpec(id: $0) }
+        let trimmedBaseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let req = UpsertCustomProviderRequest(
             id: providerId.trimmingCharacters(in: .whitespacesAndNewlines),
             name: providerName.trimmingCharacters(in: .whitespacesAndNewlines),
             protocolKind: protocolKind,
-            baseUrl: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            baseUrl: trimmedBaseURL,
             apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            headers: state.customProviderPresets.first { $0.baseUrl == trimmedBaseURL }?.headers,
             models: parsedModels.isEmpty ? nil : parsedModels,
             enabled: true,
             discoverModels: parsedModels.isEmpty

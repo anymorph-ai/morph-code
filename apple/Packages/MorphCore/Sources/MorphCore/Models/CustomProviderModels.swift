@@ -78,10 +78,11 @@ public struct CustomProviderPreset: Codable, Equatable, Sendable, Identifiable {
     public let protocolKind: CustomProviderProtocol
     public let baseUrl: String
     public let requiresKey: Bool
+    public let headers: [String: String]?
     public let defaultModels: [CustomModelSpec]?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, baseUrl, requiresKey, defaultModels
+        case id, name, baseUrl, requiresKey, headers, defaultModels
         case protocolKind = "protocol"
     }
 }

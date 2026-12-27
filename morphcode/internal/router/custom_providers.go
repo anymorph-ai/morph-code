@@ -349,7 +349,7 @@ func DiscoverCustomProviderModels(ctx context.Context, cp *model.CustomProvider)
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024)) // Router catalogs can exceed 2 MiB.
 	if err != nil {
 		return nil, err
 	}
